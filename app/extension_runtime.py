@@ -205,17 +205,24 @@ class ChartExtensionRuntime:
         render_target = call_extension(ext_state.name, extension.render_target)
         if render_target is None:
             return None
+        return call_extension(ext_state.name, self._record_render, ext_state, render, render_target)
+
+    def _record_render(
+        self, ext_state: ChartExtensionState, render: ChartExtensionRender, render_target: str,
+    ) -> ChartExtensionRenderPass:
         if render.pending_history_start_ms is None:
             self._pending_history_ms.pop(ext_state.name, None)
         else:
             self._pending_history_ms[ext_state.name] = (
                 render.pending_history_start_ms
             )
-        ext_state.series_keys = [
-            primitive.key
-            for primitive in render.iter_primitives()
-            if not isinstance(primitive, MarkerRender)
-        ]
+        keys: list[str] = []
+        for primitive in render.iter_primitives():
+            if not isinstance(primitive.key, str):
+                raise TypeError("A render key must be a string")
+            if not isinstance(primitive, MarkerRender):
+                keys.append(primitive.key)
+        ext_state.series_keys = keys
         # Content omitted while history loads keeps its saved visibility;
         # keys of an extension with nothing pending are pruned.
         if self._history_complete and render.pending_history_start_ms is None:
@@ -235,11 +242,13 @@ class ChartExtensionRuntime:
         """The render target an extension last rendered to, if it has rendered."""
         return self._render_targets.get(extension_name)
 
-    def release_turned_off_drag(self) -> None:
-        """Drop the drag session of an extension that was turned off."""
+    def release_turned_off_drag(self) -> bool:
+        """Report whether a turned-off extension's drag session was dropped."""
         if self._drag_state is not None and is_disabled(self._drag_state.name):
             self._drag_state = None
             self._drag_session = None
+            return True
+        return False
 
     def chart_event(
         self,
@@ -506,8 +515,20 @@ class ChartExtensionRuntime:
         render_target = call_extension(name, extension.render_target)
         if render_target is None:
             return None
+        return call_extension(name, self._preview_render_pass, session, render, render_target)
+
+    def _preview_render_pass(
+        self, session: DrawingSession, render: ChartExtensionRender, render_target: str,
+    ) -> ChartExtensionRenderPass:
         return ChartExtensionRenderPass(
-            state=self._drawing_state(session, render),
+            state=ChartExtensionState(
+                name=session.extension_name,
+                params=session.working_params,
+                series_keys=[
+                    primitive.key for primitive in render.iter_primitives()
+                    if not isinstance(primitive, MarkerRender)
+                ],
+            ),
             render=render,
             render_target=render_target,
         )
@@ -745,22 +766,6 @@ class ChartExtensionRuntime:
         if daily_reference_start is not None:
             params["_daily_reference_start"] = daily_reference_start
         return params
-
-    def _drawing_state(
-        self,
-        session: DrawingSession,
-        render: ChartExtensionRender,
-    ) -> ChartExtensionState:
-        keys = [
-            primitive.key
-            for primitive in render.iter_primitives()
-            if not isinstance(primitive, MarkerRender)
-        ]
-        return ChartExtensionState(
-            name=session.extension_name,
-            params=session.working_params,
-            series_keys=keys,
-        )
 
     def daily_references_changed(self, series: OHLCVSeries) -> bool:
         if series.timeframe == Timeframe.DAILY or not self._day_based_extension_names():

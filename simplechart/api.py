@@ -30,6 +30,9 @@ Dialog-added indicators are limited to one instance per registered name by
 default. Override identity_params() to name the settings that distinguish
 instances, such as ("days",). ChoiceParam and FloatParam compare by value.
 Render keys must start with the extension's name.
+Line series and fill boundaries align one value per loaded bar. When an
+extension's drawing data causes a failure, the host turns off the extension
+for the session and clears its drawings.
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 EXTENSION CATEGORIES
@@ -138,6 +141,7 @@ EXPORTS
   ToolIconLine                 One line segment in a toolbar icon
   ToolIconSpec                 Declarative spec for a tool's toolbar icon
   MarkerRender                 Render description for a price-chart marker
+  FillBetweenRender            Legend-free shading between two bar-aligned arrays
   ChartExtensionRender         Render output produced by an extension
   ChartEvent                   Generic chart interaction event
   ChartExtensionAction         User-triggered extension action
@@ -182,6 +186,7 @@ from simplechart.extensions._base import (
     DrawingSession,             # active toolbar drawing-tool state
     DrawingToolResult,          # drawing-tool advance result
     DragSession,                # active extension drag state
+    FillBetweenRender,          # shaded region render primitive
     FloatParam,                 # float param with range/step/decimals
     HitTestResult,              # interactive handle hit-test result
     HorizontalLineRender,       # full-width horizontal line render primitive
@@ -238,6 +243,7 @@ __all__: list[str] = [
     "DrawingStore",
     "DrawingToolResult",
     "DragSession",
+    "FillBetweenRender",
     "FloatParam",
     "HitTestResult",
     "HorizontalLineRender",

@@ -76,7 +76,7 @@ the existing one.
 """
 
 from abc import ABC, abstractmethod
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Protocol
@@ -250,6 +250,23 @@ class MarkerRender:
     anchor: tuple[float, float] = (0.5, 0.72)
 
 
+@dataclass
+class FillBetweenRender:
+    """Shade between two bar-aligned value arrays without a legend entry.
+
+    Color at index i applies from bar i-1 to i. None or a NaN endpoint
+    leaves that stretch empty. Opacity ranges from 0 (clear) to 1 (opaque).
+    """
+
+    key: str
+    first: np.ndarray
+    second: np.ndarray
+    color: str | Sequence[str | None] | np.ndarray
+    opacity: float
+    render_target: str = RENDER_CHART
+    visible: bool = True
+
+
 class _RenderPrimitive(Protocol):
     key: str
     visible: bool
@@ -270,6 +287,7 @@ class ChartExtensionRender:
     # Short text the chart shows in its status bar, e.g. why content is not
     # drawn on this chart. None when there is nothing to say.
     notice: str | None = None
+    fills: list[FillBetweenRender] = field(default_factory=list)
 
     def iter_primitives(self) -> Iterator[_RenderPrimitive]:
         """Yield the current render items in chart draw order."""
@@ -280,6 +298,7 @@ class ChartExtensionRender:
         yield from self.polylines
         yield from self.axis_price_labels
         yield from self.markers
+        yield from self.fills
 
 
 @dataclass(frozen=True)

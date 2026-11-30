@@ -28,6 +28,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import partial
 from itertools import count
+from sys import float_info
 from typing import Any, Callable, Protocol, cast
 
 import finplot as fplt
@@ -37,6 +38,7 @@ import pyqtgraph as pg
 from PyQt6.QtCore import QPointF, Qt
 from PyQt6.QtGui import QFont, QFontInfo, QPainter
 
+from chart._fill_between import FillBetweenItem
 from chart.panel import ExtensionPanelSlot, Panel
 from chart.styles import (
     ChartColors,
@@ -55,6 +57,7 @@ from chart.viewport import (
 from data.models import OHLCVSeries, Timeframe
 from simplechart.api import (
     AxisPriceLabelRender,
+    FillBetweenRender,
     HorizontalLineRender,
     HorizontalSegmentRender,
     MarkerRender,
@@ -72,6 +75,8 @@ _LINE_STYLES: dict[str, Qt.PenStyle] = {
     "dash_dot": Qt.PenStyle.DashDotLine,
 }
 
+type RenderAddress = tuple[str, type[_RenderPrimitive]]
+
 
 @dataclass
 class _DrawnItem:
@@ -79,6 +84,8 @@ class _DrawnItem:
     owner: Any
     order: int
     remove: Callable[[], None]
+    extension_name: str | None = None
+    owns_legend: bool = False
 
 
 @dataclass(frozen=True)
@@ -181,6 +188,7 @@ class PlotManager:
             PolylineRender: _render_handler(self.update_polyline, _reference_legend),
             AxisPriceLabelRender: _render_handler(self.update_axis_price_label),
             MarkerRender: _render_handler(self.update_marker),
+            FillBetweenRender: _RenderHandler(self._draw_fill),
         }
 
         # Keep the newest bar's (index, close) while its chart-level marker
@@ -341,17 +349,55 @@ class PlotManager:
         *,
         state_visible: bool | None = None,
         update_legend: bool = False,
+        extension_name: str | None = None,
     ) -> tuple[str, str, bool] | None:
-        handler = next(
-            self._handlers[kind] for kind in type(primitive).__mro__ if kind in self._handlers
+        key, kind = self.render_address(primitive)
+        if not isinstance(key, str):
+            raise TypeError("A render key must be a string")
+        handler = self._handlers[kind]
+        previous = self._drawn.get(key, {}).get(kind)
+        try:
+            visible = handler.draw(primitive, state_visible)
+        finally:
+            drawn = self._drawn.get(key, {}).get(kind)
+            if drawn is not None:
+                drawn.extension_name = extension_name
+                if previous is not None:
+                    drawn.owns_legend = previous.owns_legend
+        if not update_legend:
+            return None
+        entry = handler.legend(primitive) if handler.legend is not None else None
+        if drawn is not None:
+            drawn.owns_legend = entry is not None
+        if entry is None:
+            return None
+        label, color = entry
+        if label is not None and not isinstance(label, str):
+            raise TypeError("A legend label must be a string")
+        return label, color, visible
+
+    def render_address(self, primitive: _RenderPrimitive) -> RenderAddress:
+        kind = next(
+            (kind for kind in type(primitive).__mro__ if kind in self._handlers), type(primitive),
         )
-        visible = handler.draw(primitive, state_visible)
-        if update_legend and handler.legend is not None:
-            entry = handler.legend(primitive)
-            if entry is not None:
-                label, color = entry
-                return label, color, visible
-        return None
+        return primitive.key, kind
+
+    def drawn_renders(self, names: frozenset[str] | None = None) -> list[RenderAddress]:
+        return [
+            (key, kind)
+            for key, items in self._drawn.items()
+            for kind, handle in items.items()
+            if names is None or handle.extension_name in names
+        ]
+
+    def has_legend_owner(self, key: str) -> bool:
+        return any(handle.owns_legend for handle in self._drawn.get(key, {}).values())
+
+    def remove_primitive(self, key: str, kind: type[_RenderPrimitive]) -> None:
+        if kind is MarkerRender:
+            self.remove_marker(key)
+        else:
+            self._remove_item(key, kind)
 
     def _draw_series(self, series: SeriesRender, state_visible: bool | None) -> bool:
         visible = series.visible
@@ -364,6 +410,27 @@ class PlotManager:
         # Series draws have always applied visibility to the whole key.
         self.set_visible(series.key, visible)
         return visible
+
+    def _draw_fill(self, fill: FillBetweenRender, state_visible: bool | None) -> bool:
+        target_ax = cast(Any, self._resolve_ax(fill.render_target))
+        times = self._bar_index.asi8 if self._bar_index is not None else None
+        drawn = self._drawn.get(fill.key, {}).get(FillBetweenRender)
+        if drawn is None or drawn.owner is not target_ax:
+            item = FillBetweenItem(target_ax.vb, fill, times)
+            self._remove_item(fill.key, FillBetweenRender)
+
+            def remove() -> None:
+                item.disconnect_view()
+                target_ax.removeItem(item)
+
+            self._remember_item(fill.key, FillBetweenRender, item, target_ax, remove)
+            target_ax.addItem(item, ignoreBounds=True)
+            item.setZValue(-1)
+        else:
+            item = drawn.item
+            item.set_fill(fill, times)
+        item.setVisible(state_visible is not False)
+        return item.isVisible()
 
     def _remember_item(
         self,
@@ -410,7 +477,10 @@ class PlotManager:
         values is a numpy array aligned to the current bar series. NaN
         values are not drawn — finplot skips them automatically.
         """
-        pen_style = _LINE_STYLES.get(style, Qt.PenStyle.SolidLine)
+        _validate_series_values(values, len(self._bar_index) if self._bar_index is not None else None)
+        # finplot attaches its data source before creating the plot's pen.
+        # Resolve the pen first to keep invalid styles out of that data source.
+        pen = pg.mkPen(color=color, width=width, style=_LINE_STYLES.get(style, Qt.PenStyle.SolidLine))
 
         # Wrap the numpy array in a pandas Series with the same DatetimeIndex
         # as the candles. Without this, finplot uses integer array positions
@@ -429,9 +499,7 @@ class PlotManager:
             # finplot's _start_visual_update → pg setData → updateItems with
             # styleUpdate=True, which reads opts['pen']. Setting the pen first
             # ensures the new color is in opts['pen'] when that re-render runs.
-            handle.setPen(
-                pg.mkPen(color=color, width=width, style=pen_style)
-            )
+            handle.setPen(pen)
             handle.opts["handed_color"] = color
             handle.update_data(data)
         else:
@@ -442,10 +510,20 @@ class PlotManager:
                 color=color,
                 width=width,
             ))
-            handle.setPen(
-                pg.mkPen(color=color, width=width, style=pen_style)
+            self._remember_item(
+                series_key, SeriesRender, handle, handle.ax, partial(self._remove_series, handle),
             )
-            self._remember_item(series_key, SeriesRender, handle, handle.ax)
+            handle.setPen(pen)
+
+    def _remove_series(self, item: Any) -> None:
+        # finplot merges the line into the axis data source. Keep the column
+        # positions used by the other plots, and drop this line from autoscale.
+        source = item.ax.vb.datasrc
+        column = item.datasrc.col_data_offset
+        if source is not None and column in source.scale_cols:
+            source.scale_cols.remove(column)
+            source.cache_hilo.clear()
+        item.ax.removeItem(item)
 
     def update_horizontal_segment(self, segment: HorizontalSegmentRender) -> None:
         xs = [self._x_value_for_index(segment.x_start), self._x_value_for_index(segment.x_end)]
@@ -463,6 +541,9 @@ class PlotManager:
         xs: list[float],
         ys: list[float],
     ) -> None:
+        values = np.asarray(ys)
+        if values.ndim != 1 or values.dtype.kind not in "biuf":
+            raise TypeError("Path values must be real numbers")
         target_ax = self._resolve_ax(path.render_target)
         pen = pg.mkPen(
             color=path.color,
@@ -470,18 +551,17 @@ class PlotManager:
             style=_LINE_STYLES.get(path.line_style, Qt.PenStyle.SolidLine),
         )
         drawn = self._drawn.get(path.key, {}).get(kind)
-        if drawn is not None:
-            if drawn.owner is target_ax:
-                drawn.item.setPen(pen)
-                drawn.item.setData(xs, ys)
-                drawn.item.setVisible(path.visible)
-                return
-            self._remove_item(path.key, kind)
+        if drawn is not None and drawn.owner is target_ax:
+            drawn.item.setPen(pen)
+            drawn.item.setData(xs, values)
+            drawn.item.setVisible(path.visible)
+            return
 
-        item = pg.PlotDataItem(xs, ys, pen=pen)
+        item = pg.PlotDataItem(xs, values, pen=pen)
         item.setVisible(path.visible)
-        target_ax.addItem(item)  # type: ignore[attr-defined]
+        self._remove_item(path.key, kind)
         self._remember_item(path.key, kind, item, target_ax)
+        target_ax.addItem(item)  # type: ignore[attr-defined]
 
     def update_vertical_line(self, line: VerticalLineRender) -> None:
         self._update_infinite_line(VerticalLineRender, line, self._x_value_for_index(line.x_index), 90)
@@ -496,7 +576,6 @@ class PlotManager:
         position: float,
         angle: int,
     ) -> None:
-        self._remove_item(line.key, kind)
         target_ax = self._resolve_ax(line.render_target)
         item = pg.InfiniteLine(
             pos=position,
@@ -509,11 +588,11 @@ class PlotManager:
             ),
         )
         item.setVisible(line.visible)
-        target_ax.addItem(item)  # type: ignore[attr-defined]
+        self._remove_item(line.key, kind)
         self._remember_item(line.key, kind, item, target_ax)
+        target_ax.addItem(item)  # type: ignore[attr-defined]
 
     def update_axis_price_label(self, label: AxisPriceLabelRender) -> None:
-        self._remove_item(label.key, AxisPriceLabelRender)
         target_ax = self._resolve_ax(label.render_target)
         text_item = pg.TextItem(
             text=label.text,
@@ -522,12 +601,13 @@ class PlotManager:
             fill=pg.mkBrush(label.fill_color),
             border=pg.mkPen(label.fill_color),
         )
+        text_item.setVisible(label.visible)
         handle = self._add_axis_price_label(
             target_ax.vb,  # type: ignore[attr-defined]
             label.y_value,
             text_item,
         )
-        text_item.setVisible(label.visible)
+        self._remove_item(label.key, AxisPriceLabelRender)
         self._remember_item(
             label.key, AxisPriceLabelRender, text_item, handle.scene,
             partial(self._discard_axis_price_label, handle),
@@ -545,12 +625,13 @@ class PlotManager:
         view pans, zooms and resizes. on_view_changed runs after each
         reposition.
         """
+        point = QPointF(0.0, y_value)
         scene = viewbox.scene()
         scene.addItem(text_item)
 
         def reposition(*_args: object) -> None:
             scene_x = viewbox.sceneBoundingRect().right()
-            scene_y = viewbox.mapViewToScene(QPointF(0.0, y_value)).y()
+            scene_y = viewbox.mapViewToScene(point).y()
             text_item.setPos(scene_x, scene_y)
             if on_view_changed is not None:
                 on_view_changed(text_item)
@@ -601,9 +682,7 @@ class PlotManager:
         removes an extension entirely.
         """
         for kind in self._handlers:
-            if kind is not MarkerRender:
-                self._remove_item(series_key, kind)
-        self.remove_marker(series_key)
+            self.remove_primitive(series_key, kind)
 
     def set_visible(self, series_key: str, visible: bool) -> None:
         """Show or hide the whole key, keeping its handles alive.
@@ -675,6 +754,7 @@ class PlotManager:
         )
         drawn = self._drawn.get(marker.key, {}).get(MarkerRender)
         if drawn is not None:
+            drawn.extension_name = None
             item = drawn.item
             item.setText(marker.text, color=marker.color)
             font = QFont()
@@ -744,6 +824,21 @@ class PlotManager:
 # ------------------------------------------------------------------
 # Private helpers — candle colors and data formatting for finplot
 # ------------------------------------------------------------------
+
+def _validate_series_values(values: np.ndarray, bar_count: int | None) -> None:
+    array = np.asarray(values)
+    if array.ndim != 1 or (bar_count is not None and len(array) != bar_count):
+        raise ValueError("Series must have one value per bar")
+    if array.dtype.kind not in "biuf":
+        raise TypeError("Series values must have a real numeric dtype")
+    # Autoscale pads the span between extrema and finplot's crosshair adds
+    # that span to the magnitude of the low. A panel can keep the input dtype.
+    if array.dtype.kind == "f":
+        largest = np.fmax.reduce(np.abs(array), initial=0.0)
+        limit = min(float_info.max, float(np.finfo(array.dtype).max)) / 4
+        if float(largest) > limit:
+            raise ValueError("Series values exceed the range supported by finplot")
+
 
 def _hollow_candle_colorfilter(
     item: fplt.CandlestickItem,

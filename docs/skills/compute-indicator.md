@@ -347,9 +347,10 @@ After all steps are complete:
 - Build only what is needed — no speculative parameters or future-proofing
 - Prefer simple, readable code over clever code
 - Errors are handled by the host. Do not catch exceptions just to keep the
-  app alive: if any extension or store-handler method raises, SimpleChart logs
-  the failure with secrets removed (exception type names and code locations,
-  never the message text) and turns that extension off until restart, along
+  app alive. When an extension or store-handler method raises, or an extension's
+  drawing fails, SimpleChart logs the failure with secrets removed (exception
+  type names and code locations, never the message text) and turns that
+  extension off until restart, along
   with every extension registered by the same module when its store handler
   raises. Other extensions keep working. A plugin that raises while loading is
   rolled back and skipped. The exception's text is never displayed; the user

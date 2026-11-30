@@ -125,6 +125,7 @@ def test_controller_skips_vertical_line_legend_during_preview() -> None:
 
 
 class _ControllerStub:
+    _draw_render_primitives = MainWindow._draw_render_primitives
 
     def __init__(
         self,
@@ -218,7 +219,7 @@ def _render_pass(
     )
 
 
-def test_stale_render_keeps_same_key_line_and_tag_when_marker_is_dropped(
+def test_stale_render_drops_tag_and_marker_and_keeps_the_shared_line(
     render_window: MainWindow,
 ) -> None:
     pm = render_window._chart.plot_manager
@@ -244,8 +245,9 @@ def test_stale_render_keeps_same_key_line_and_tag_when_marker_is_dropped(
 
     assert line_item in ax.items
     assert marker_item not in ax.items and marker_item.scene() is None
-    assert tag_item.scene() is scene  # Non-markers survive as long as the key is active.
-    assert pm.active_series_keys() == ["shared", "shared"]
+    assert tag_item.scene() is None
+    assert pm.active_series_keys() == ["shared"]
+    assert "shared" in render_window._chart.legend._labels
 
     markers_only = _render_pass(ChartExtensionRender(markers=[marker]))
     render_window._draw_extension_render(markers_only)
@@ -253,10 +255,9 @@ def test_stale_render_keeps_same_key_line_and_tag_when_marker_is_dropped(
     assert new_marker in ax.items
     render_window._remove_stale_extension_renders([markers_only])
 
-    # When the last non-marker disappears, stale cleanup removes the whole key.
     assert line_item not in ax.items and line_item.scene() is None
-    assert new_marker not in ax.items and new_marker.scene() is None
-    assert tag_item.scene() is None
+    assert new_marker in ax.items and new_marker.scene() is scene
+    assert "shared" not in render_window._chart.legend._labels
 
 
 def test_hide_and_show_keep_the_drawn_handles(render_window: MainWindow) -> None:
@@ -300,9 +301,9 @@ def test_preview_staleness_and_cancel_remove_items_from_the_scene(
     marker_item = pm._drawn["old"][MarkerRender].item
 
     render_window._draw_preview_render(_render_pass(ChartExtensionRender(vertical_lines=[line])))
-    assert marker_item in ax.items
+    assert marker_item not in ax.items and marker_item.scene() is None
     old_items = [item for item in ax.items if item not in before]
-    assert len(old_items) == 2
+    assert len(old_items) == 1
     render_window._draw_preview_render(_render_pass(ChartExtensionRender(polylines=[next_line])))
     assert all(item not in ax.items and item.scene() is None for item in old_items)
     remaining = [item for item in ax.items if item not in before]

@@ -1,8 +1,8 @@
 """
 simplechart/extensions/_guard.py
 
-The one boundary through which the host calls extension code (internal; not
-part of simplechart.api).
+The host's internal boundary for calling extensions and drawing their
+returned primitives.
 
 A call that raises is logged with describe() (never the exception's text),
 its extension is turned off for the rest of the session, and one notice is

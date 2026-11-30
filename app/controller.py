@@ -101,6 +101,7 @@ from app.window_chrome import (
     WindowResizeController,
     is_wayland_platform,
 )
+from chart.plot_manager import RenderAddress
 from chart.styles import ChartColors
 from chart.window import INITIAL_VISIBLE_BARS, ChartWidget
 from data.adjustment import (
@@ -2762,7 +2763,7 @@ class MainWindow(QMainWindow):
         )
         self._active_drawing_tool: str | None = None
         self._drawing_session: DrawingSession | None = None
-        self._preview_keys: set[str] = set()
+        self._preview_keys: set[RenderAddress] = set()
         # Extensions turned off since the last cleanup pass.
         self._turned_off_extensions: set[str] = set()
         self._extension_cleanup_scheduled = False
@@ -4196,6 +4197,9 @@ class MainWindow(QMainWindow):
         """
         Push one runtime render result to the PlotManager and legend.
         """
+        name = render_pass.state.name
+        if is_disabled(name):
+            return
         # For panel extensions, claim a slot before drawing. If all three
         # slots are occupied, warn the user and skip this extension.
         if render_pass.render_target != RENDER_CHART:
@@ -4229,51 +4233,60 @@ class MainWindow(QMainWindow):
         *,
         drag: bool = False,
     ) -> None:
+        result = call_extension(ind_state.name, self._draw_render_primitives, render, ind_state, drag)
+        if result is None:
+            return
+        entries, stale_markers = result
+        for key, label, color, visible in entries:
+            self._chart.legend.add_extension(key, label, color)
+            self._chart.legend.update_color(key, color)
+            self._chart.legend.set_extension_visible(key, visible)
+        for key in stale_markers:
+            self._chart.plot_manager.remove_marker(key)
+
+    def _draw_render_primitives(
+        self, render: ChartExtensionRender, ind_state: ChartExtensionState, drag: bool,
+    ) -> tuple[list[tuple[str, str, str, bool]], set[str]]:
         pm = self._chart.plot_manager
+        entries: list[tuple[str, str, str, bool]] = []
         rendered_keys: set[str] = set()
         marker_keys: set[str] = set()
         for primitive in render.iter_primitives():
             key = primitive.key
-            (marker_keys if isinstance(primitive, MarkerRender) else rendered_keys).add(key)
+            if drag:
+                (marker_keys if isinstance(primitive, MarkerRender) else rendered_keys).add(key)
             visible = ind_state.series_visibility.get(key, ind_state.visible)
             legend_entry = pm.draw_primitive(
-                primitive, state_visible=visible, update_legend=not drag,
+                primitive, state_visible=visible, update_legend=not drag, extension_name=ind_state.name,
             )
             if legend_entry is not None:
-                label, color, visible = legend_entry
-                self._chart.legend.add_extension(key, label, color)
-                self._chart.legend.update_color(key, color)
-                self._chart.legend.set_extension_visible(key, visible)
-
-        cleanup_keys = rendered_keys if drag else ind_state.series_keys
-        for key in cleanup_keys:
-            if key not in marker_keys:
-                pm.remove_marker(key)
+                entries.append((key, *legend_entry))
+        return entries, rendered_keys - marker_keys
 
     def _draw_preview_render(self, render_pass: ChartExtensionRenderPass) -> None:
         pm = self._chart.plot_manager
-        render = render_pass.render
-        new_keys = self._render_keys(render)
-        for stale_key in self._preview_keys - new_keys:
-            pm.remove_extension(stale_key)
-
         with pm.preserving_viewport():
-            for primitive in render.iter_primitives():
-                pm.draw_primitive(primitive)
-        self._preview_keys = new_keys
+            new_keys = call_extension(render_pass.state.name, self._draw_preview_content, render_pass)
+            if new_keys is not None:
+                self._remove_render_items(self._preview_keys - new_keys)
+                self._preview_keys = new_keys
+
+    def _draw_preview_content(self, render_pass: ChartExtensionRenderPass) -> set[RenderAddress]:
+        pm = self._chart.plot_manager
+        new_keys = set()
+        for primitive in render_pass.render.iter_primitives():
+            new_keys.add(pm.render_address(primitive))
+            pm.draw_primitive(primitive, extension_name=render_pass.state.name)
+        return new_keys
 
     def _clear_preview_render(self) -> None:
         if not self._preview_keys:
             return
         pm = self._chart.plot_manager
         with pm.preserving_viewport():
-            for key in self._preview_keys:
-                pm.remove_extension(key)
+            self._remove_render_items(self._preview_keys)
         self._preview_keys.clear()
         pm.refresh(preserve_view=True)
-
-    def _render_keys(self, render: ChartExtensionRender) -> set[str]:
-        return {primitive.key for primitive in render.iter_primitives()}
 
     # ------------------------------------------------------------------
     # Chart interaction workflow
@@ -4322,19 +4335,21 @@ class MainWindow(QMainWindow):
             pixel_size_x=px_x, pixel_size_y=px_y,
         )
         if self._drawing_session is None:
+            name = self._active_drawing_tool
             result = self._extension_runtime.start_drawing(
-                self._active_drawing_tool,
+                name,
                 series,
                 event,
             )
-            self._handle_drawing_result(result)
+            self._handle_drawing_result(name, result)
             return
+        name = self._drawing_session.extension_name
         result = self._extension_runtime.advance_drawing(
             series,
             self._drawing_session,
             event,
         )
-        self._handle_drawing_result(result)
+        self._handle_drawing_result(name, result)
 
     def _on_mouse_move(self, x_pos: float, y_pos: float, px_x: float, px_y: float) -> None:
         series = self._interactive_series()
@@ -4363,18 +4378,16 @@ class MainWindow(QMainWindow):
         if render_pass is not None:
             self._draw_preview_render(render_pass)
 
-    def _handle_drawing_result(self, result: DrawingToolResult) -> None:
+    def _handle_drawing_result(self, name: str, result: DrawingToolResult) -> None:
         if result.render is not None and self._current_series is not None:
             render_pass = ChartExtensionRenderPass(
-                state=ChartExtensionState(
-                    name=self._drawing_session.extension_name if self._drawing_session else "",
-                    params=self._drawing_session.working_params if self._drawing_session else {},
-                    series_keys=list(self._render_keys(result.render)),
-                ),
+                state=ChartExtensionState(name=name, params={}),
                 render=result.render,
                 render_target=RENDER_CHART,
             )
             self._draw_preview_render(render_pass)
+            if is_disabled(name):
+                return
         if result.cancel or result.done:
             self._clear_pending_drawing_preview()
             self._drawing_session = None
@@ -4390,11 +4403,12 @@ class MainWindow(QMainWindow):
     def _on_commit_shortcut(self) -> None:
         if self._drawing_session is None or self._current_series is None:
             return
+        name = self._drawing_session.extension_name
         result = self._extension_runtime.commit_drawing(
             self._current_series,
             self._drawing_session,
         )
-        self._handle_drawing_result(result)
+        self._handle_drawing_result(name, result)
 
     def _on_cancel_shortcut(self) -> None:
         if self._drawing_session is None:
@@ -4445,6 +4459,8 @@ class MainWindow(QMainWindow):
         self._flush_held_history_merge()
 
     def _on_drag_cancel(self) -> None:
+        if not self._extension_runtime.drag_active:
+            return
         self._extension_runtime.cancel_drag()
         self._reload_extensions(draw_bars=False, preserve_view=True)
         self._flush_held_history_merge()
@@ -4667,7 +4683,7 @@ class MainWindow(QMainWindow):
         notices = [
             render_pass.render.notice
             for render_pass in render_passes
-            if render_pass.render.notice
+            if render_pass.render.notice and not is_disabled(render_pass.state.name)
         ]
         notice = " ".join(notices) if notices else None
         if notice is None:
@@ -4684,22 +4700,30 @@ class MainWindow(QMainWindow):
         self,
         render_passes: list[ChartExtensionRenderPass],
     ) -> None:
-        active_series_keys: set[str] = set()
-        active_marker_keys: set[str] = set()
-        for render_pass in render_passes:
-            for primitive in render_pass.render.iter_primitives():
-                keys = active_marker_keys if isinstance(primitive, MarkerRender) else active_series_keys
-                keys.add(primitive.key)
-        active_marker_keys.update(self._refresh_chart_event_markers())
         pm = self._chart.plot_manager
-        for series_key in pm.active_series_keys():
-            if series_key not in active_series_keys:
-                pm.remove_extension(series_key)
-                self._chart.legend.remove_extension(series_key)
-        for marker_key in pm.active_marker_keys():
-            if marker_key not in active_marker_keys:
-                pm.remove_marker(marker_key)
-        pm.scrub_orphan_markers(active_marker_keys)
+        active: set[RenderAddress] = set()
+        for render_pass in render_passes:
+            if not is_disabled(render_pass.state.name):
+                active.update(pm.render_address(primitive) for primitive in render_pass.render.iter_primitives())
+        active.update((key, MarkerRender) for key in self._refresh_chart_event_markers())
+        drawn = pm.drawn_renders()
+        self._remove_render_items(
+            (address for address in drawn if address not in active),
+            updated_keys=(key for key, _ in drawn),
+        )
+        pm.scrub_orphan_markers({key for key, kind in active if kind is MarkerRender})
+
+    def _remove_render_items(
+        self, addresses: Iterable[RenderAddress], *, updated_keys: Iterable[str] = (),
+    ) -> None:
+        pm = self._chart.plot_manager
+        keys = set(updated_keys)
+        for key, kind in addresses:
+            pm.remove_primitive(key, kind)
+            keys.add(key)
+        for key in keys:
+            if not pm.has_legend_owner(key):
+                self._chart.legend.remove_extension(key)
 
     # ------------------------------------------------------------------
     # ChartExtension toggle and configuration
@@ -5284,10 +5308,12 @@ class MainWindow(QMainWindow):
 
     def _on_extensions_turned_off(self, names: frozenset[str]) -> None:
         """
-        Runs inside the failing extension call: clear the host's interaction
-        state for the turned-off extensions now, without calling plugin
-        code, and redraw and announce once the call has unwound.
+        Runs inside the failing extension call: clear its items and interaction
+        state now, then redraw and announce once the call has unwound.
         """
+        if names:
+            self._remove_render_items(self._chart.plot_manager.drawn_renders(names))
+            self._release_unused_panels(names)
         session = self._drawing_session
         if (
             session is not None and session.extension_name in names
@@ -5296,7 +5322,8 @@ class MainWindow(QMainWindow):
             self._drawing_session = None
             self._clear_preview_render()
             self._set_active_drawing_tool(None)
-        self._extension_runtime.release_turned_off_drag()
+        if self._extension_runtime.release_turned_off_drag():
+            self._chart.interactions.cancel_drag()
         self._turned_off_extensions.update(names)
         self._schedule_extension_cleanup()
 
@@ -5313,14 +5340,11 @@ class MainWindow(QMainWindow):
         if self._closing or self._stopping_data_workers:
             return
         if names and self._current_series is not None and self._state.symbol is not None:
-            # Re-rendering without the turned-off extensions removes their
-            # series, markers and legend entries.
             self._reload_extensions(draw_bars=False, preserve_view=True)
-            self._release_unused_panels(names)
             self._flush_held_history_merge()
         self._show_extension_notices()
 
-    def _release_unused_panels(self, names: set[str]) -> None:
+    def _release_unused_panels(self, names: frozenset[str]) -> None:
         runtime = self._extension_runtime
         in_use = {
             runtime.rendered_target(state.name)

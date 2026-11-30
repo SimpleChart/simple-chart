@@ -535,7 +535,9 @@ def test_panel_limit_dialog_shows_guidance_and_shields_other_errors(
     monkeypatch.setattr(window._chart, "ensure_extension_panel", ensure_panel)
     _capture_logs(caplog)
 
-    window._draw_extension_render(cast(Any, SimpleNamespace(render_target="stochastic")))
+    window._draw_extension_render(cast(Any, SimpleNamespace(
+        render_target="stochastic", state=SimpleNamespace(name="stochastic"),
+    )))
 
     assert [(item.title, item.message) for item in shown] == [
         ("Panel Limit Reached", expected),
