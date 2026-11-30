@@ -250,9 +250,15 @@ Required methods:
 - `compute(self, series, params) -> dict[str, np.ndarray]` — returns named
   arrays aligned to `series.bars` (same length); use `np.nan` for invalid bars
 
+By default, only one dialog-added instance per registered name is allowed.
+Override `identity_params(self) -> tuple[str, ...]` to name the settings that
+distinguish instances, such as `("days",)`. `ChoiceParam` and `FloatParam`
+compare by value. Add and Configure check identity before rendering.
+
 Key rules for `compute()`:
-- Series keys must be stable and unique across calls — if a key changes between
-  calls, the chart creates a new plot line instead of updating the existing one
+- Render keys must start with the extension's name. Series keys must be stable
+  and unique across calls — if a key changes between calls, the chart creates
+  a new plot line instead of updating the existing one
 - Use the pattern `f"{name}_{param}"` for keys (e.g. `"sma_50"`)
 - Day-based settings count trading sessions. Half days count as one session,
   and closures and weekends are skipped. The Daily chart calculates from

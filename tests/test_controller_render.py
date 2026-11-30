@@ -1,16 +1,32 @@
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, cast
 
 import finplot as fplt
+import numpy as np
 import pytest
 from pytestqt.qtbot import QtBot
 
 from app.controller import MainWindow
+from app.extension_runtime import ChartExtensionRenderPass
 from app.state import ChartExtensionState
+from chart.panel import Panel, PanelType
+from chart.plot_manager import PlotManager
 from data.models import Bar, OHLCVSeries, Timeframe
 from data.provider.registry import ProviderRegistry
-from simplechart.api import VerticalLineRender
+from simplechart.api import (
+    AxisPriceLabelRender,
+    ChartExtensionRender,
+    DrawingSession,
+    HorizontalLineRender,
+    HorizontalSegmentRender,
+    MarkerRender,
+    PolylineRender,
+    RENDER_CHART,
+    SeriesRender,
+    VerticalLineRender,
+)
 
 
 def test_main_window_renders_hollow_red_candle(
@@ -68,10 +84,10 @@ def test_controller_adds_vertical_line_render_to_legend() -> None:
         line_style="dash",
     )
 
-    draw_vertical_line = cast(Any, MainWindow._draw_vertical_line)
-    draw_vertical_line(
+    draw_render = cast(Any, MainWindow._draw_render_content)
+    draw_render(
         controller,
-        line,
+        ChartExtensionRender(vertical_lines=[line]),
         ChartExtensionState(name="example", params={}),
     )
 
@@ -94,12 +110,12 @@ def test_controller_skips_vertical_line_legend_during_preview() -> None:
         line_style="dash",
     )
 
-    draw_vertical_line = cast(Any, MainWindow._draw_vertical_line)
-    draw_vertical_line(
+    draw_render = cast(Any, MainWindow._draw_render_content)
+    draw_render(
         controller,
-        line,
+        ChartExtensionRender(vertical_lines=[line]),
         ChartExtensionState(name="example", params={}),
-        False,
+        drag=True,
     )
 
     assert plot_manager.lines == [line]
@@ -129,9 +145,14 @@ class _ChartStub:
         self.legend = legend
 
 
-class _RecordingPlotManager:
+class _RecordingPlotManager(PlotManager):
 
     def __init__(self) -> None:
+        super().__init__(
+            Panel(SimpleNamespace(items=[]), PanelType.PRICE),
+            Panel(None, PanelType.VOLUME),
+            [],
+        )
         self.lines: list[VerticalLineRender] = []
 
     def update_vertical_line(self, line: VerticalLineRender) -> None:
@@ -153,3 +174,190 @@ class _RecordingLegend:
 
     def set_extension_visible(self, key: str, visible: bool) -> None:
         self.visibility.append((key, visible))
+
+
+@pytest.fixture
+def render_window(
+    qtbot: QtBot,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    provider_registry: ProviderRegistry,
+    isolated_credentials: None,
+) -> MainWindow:
+    def skip_request(_window: MainWindow) -> None:
+        pass
+
+    def skip_earnings(_window: MainWindow, _symbol: str) -> None:
+        pass
+
+    monkeypatch.setattr(fplt, "windows", [])
+    monkeypatch.setattr(fplt, "master_data", {})
+    monkeypatch.setattr(fplt, "last_ax", None)
+    monkeypatch.setattr(MainWindow, "_refresh_watchlist_snapshots", skip_request)
+    monkeypatch.setattr(MainWindow, "_refresh_level1", skip_request)
+    monkeypatch.setattr(MainWindow, "_select_earnings_symbol", skip_earnings)
+    with monkeypatch.context() as startup:
+        startup.setattr(MainWindow, "_load", skip_request)
+        window = MainWindow(str(tmp_path / "render.db"), provider_registry=provider_registry)
+    qtbot.addWidget(window)
+    series = OHLCVSeries("SPY", Timeframe.DAILY, [
+        Bar(datetime(2026, 11, 24, tzinfo=timezone.utc), 100.0, 102.0, 98.0, 101.0, 1_000),
+        Bar(datetime(2026, 11, 25, tzinfo=timezone.utc), 101.0, 103.0, 99.0, 102.0, 1_000),
+    ])
+    window._state.extensions.clear()
+    window._current_series = series
+    window._render(series)
+    return window
+
+
+def _render_pass(
+    render: ChartExtensionRender, *keys: str, target: str = RENDER_CHART,
+) -> ChartExtensionRenderPass:
+    return ChartExtensionRenderPass(
+        ChartExtensionState(name="example", params={}, series_keys=list(keys)), render, target,
+    )
+
+
+def test_stale_render_keeps_same_key_line_and_tag_when_marker_is_dropped(
+    render_window: MainWindow,
+) -> None:
+    pm = render_window._chart.plot_manager
+    ax = pm._price_panel.ax
+    line = SeriesRender("shared", np.array([101.0, 102.0]), "Line", "#ff0000", 1.0)
+    marker = MarkerRender("shared", 1.0, 102.0, "M", "#ff0000")
+    tag = AxisPriceLabelRender("shared", 102.0, "102", "#ff0000", "#ffffff")
+    full = _render_pass(
+        ChartExtensionRender(series=[line], axis_price_labels=[tag], markers=[marker]),
+        "shared", "shared",
+    )
+    render_window._draw_extension_render(full)
+    drawn = pm._drawn["shared"]
+    line_item = drawn[SeriesRender].item
+    marker_item = drawn[MarkerRender].item
+    tag_item = drawn[AxisPriceLabelRender].item
+    scene = ax.scene()
+    assert line_item in ax.items and marker_item in ax.items and tag_item.scene() is scene
+
+    remaining = _render_pass(ChartExtensionRender(series=[line]), "shared")
+    render_window._draw_extension_render(remaining)
+    render_window._remove_stale_extension_renders([remaining])
+
+    assert line_item in ax.items
+    assert marker_item not in ax.items and marker_item.scene() is None
+    assert tag_item.scene() is scene  # Non-markers survive as long as the key is active.
+    assert pm.active_series_keys() == ["shared", "shared"]
+
+    markers_only = _render_pass(ChartExtensionRender(markers=[marker]))
+    render_window._draw_extension_render(markers_only)
+    new_marker = drawn[MarkerRender].item
+    assert new_marker in ax.items
+    render_window._remove_stale_extension_renders([markers_only])
+
+    # When the last non-marker disappears, stale cleanup removes the whole key.
+    assert line_item not in ax.items and line_item.scene() is None
+    assert new_marker not in ax.items and new_marker.scene() is None
+    assert tag_item.scene() is None
+
+
+def test_hide_and_show_keep_the_drawn_handles(render_window: MainWindow) -> None:
+    pm = render_window._chart.plot_manager
+    ax = pm._price_panel.ax
+    render = ChartExtensionRender(
+        series=[SeriesRender("shared", np.array([101.0, 102.0]), "Line", "#ff0000", 1.0)],
+        markers=[MarkerRender("shared", 1.0, 102.0, "M", "#ff0000")],
+    )
+    render_window._draw_extension_render(_render_pass(render, "shared"))
+    line = pm._drawn["shared"][SeriesRender].item
+    marker = pm._drawn["shared"][MarkerRender].item
+    pm.set_visible("shared", False)
+    assert line in ax.items and marker in ax.items
+    assert not line.isVisible() and not marker.isVisible()
+
+    pm.set_visible("shared", True)
+    assert line.isVisible() and marker.isVisible()
+    render_window._draw_extension_render(_render_pass(render, "shared"))
+    assert pm._drawn["shared"][SeriesRender].item is line
+    assert pm._drawn["shared"][MarkerRender].item is marker
+    assert line.isVisible() and marker.isVisible()
+
+
+def test_preview_staleness_and_cancel_remove_items_from_the_scene(
+    render_window: MainWindow,
+) -> None:
+    pm = render_window._chart.plot_manager
+    ax = pm._price_panel.ax
+    line = VerticalLineRender("old", 0.0, "Line", "#ff0000", 1.0)
+    marker = MarkerRender("old", 0.0, 101.0, "M", "#ff0000")
+    next_line = PolylineRender("new", ((0.0, 100.0), (1.0, 102.0)), "Path", "#ff0000", 1.0)
+    render_window._drawing_session = DrawingSession("vertical_line", "preview", {}, {})
+    before = list(ax.items)
+    render_window._draw_preview_render(
+        _render_pass(ChartExtensionRender(vertical_lines=[line], markers=[marker])),
+    )
+    old_items = [item for item in ax.items if item not in before]
+    assert len(old_items) == 2
+    assert all(item.scene() is ax.scene() for item in old_items)
+    marker_item = pm._drawn["old"][MarkerRender].item
+
+    render_window._draw_preview_render(_render_pass(ChartExtensionRender(vertical_lines=[line])))
+    assert marker_item in ax.items
+    old_items = [item for item in ax.items if item not in before]
+    assert len(old_items) == 2
+    render_window._draw_preview_render(_render_pass(ChartExtensionRender(polylines=[next_line])))
+    assert all(item not in ax.items and item.scene() is None for item in old_items)
+    remaining = [item for item in ax.items if item not in before]
+    assert len(remaining) == 1
+
+    render_window._on_cancel_shortcut()
+    assert render_window._drawing_session is None
+    assert remaining[0].scene() is None
+    assert ax.items == before
+
+
+def test_symbol_change_clears_all_drawn_items(render_window: MainWindow) -> None:
+    pm = render_window._chart.plot_manager
+    ax = pm._price_panel.ax
+    render_window._draw_extension_render(_render_pass(
+        ChartExtensionRender(
+            series=[SeriesRender("series", np.array([101.0, 102.0]), "Line", "#ff0000", 1.0)],
+            segments=[HorizontalSegmentRender("segment", 0.0, 1.0, 101.0, "Segment", "#ff0000", 1.0)],
+            vertical_lines=[VerticalLineRender("vertical", 0.0, "Vertical", "#ff0000", 1.0)],
+            horizontal_lines=[HorizontalLineRender("horizontal", 101.0, "Horizontal", "#ff0000", 1.0)],
+            polylines=[PolylineRender(
+                "path", ((0.0, 100.0), (1.0, 102.0)), "Path", "#ff0000", 1.0, render_target="panel",
+            )],
+            axis_price_labels=[AxisPriceLabelRender("horizontal", 101.0, "101", "#ff0000", "#ffffff")],
+            markers=[MarkerRender("series", 1.0, 102.0, "M", "#ff0000")],
+        ),
+        "series", "segment", "vertical", "horizontal", "path", "horizontal", target="panel",
+    ))
+    panel_ax = render_window._chart.ensure_extension_panel("panel").ax
+    assert pm.active_series_keys() == ["series", "segment", "vertical", "horizontal", "path", "horizontal"]
+    assert pm.active_marker_keys() == ["series"]
+    price_items: list[Any] = [pm._candle_plot, pm._last_price_line]
+    price_items.extend(
+        handle.item for group in pm._drawn.values() for handle in group.values() if handle.owner is ax
+    )
+    volume_ax = pm._volume_panel.ax
+    assert all(item in ax.items for item in price_items)
+    volume_item = cast(Any, pm._volume_plot)
+    assert volume_item in volume_ax.items
+    panel_item = pm._drawn["path"][PolylineRender].item
+    assert panel_item in panel_ax.items
+    tag = pm._drawn["horizontal"][AxisPriceLabelRender].item
+    last_price_tag = pm._last_price_label
+    assert tag.scene() is ax.scene()
+    assert last_price_tag is not None
+
+    render_window._on_symbol_changed("QQQ")
+    render_window._chart_load_timer.stop()
+
+    assert pm.active_series_keys() == [] and pm.active_marker_keys() == []
+    assert [item for item in price_items if item in ax.items or item.scene() is not None] == []
+    assert volume_item not in volume_ax.items and volume_item.scene() is None
+    assert panel_item not in panel_ax.items and panel_item.scene() is None
+    assert tag.scene() is None
+    assert cast(Any, last_price_tag.text_item).scene() is None
+    assert pm._candle_plot is None and pm._volume_plot is None
+    assert pm._last_price_line is None and pm._last_price_label is None
+    assert render_window._chart.legend._labels == {}

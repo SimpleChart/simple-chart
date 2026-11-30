@@ -26,7 +26,9 @@ Note on pandas:
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Any, Callable, cast
+from functools import partial
+from itertools import count
+from typing import Any, Callable, Protocol, cast
 
 import finplot as fplt
 import numpy as np
@@ -57,9 +59,11 @@ from simplechart.api import (
     HorizontalSegmentRender,
     MarkerRender,
     PolylineRender,
+    SeriesRender,
     VerticalLineRender,
     series_arrays,
 )
+from simplechart.extensions._base import _RenderPrimitive
 
 _LINE_STYLES: dict[str, Qt.PenStyle] = {
     "solid":    Qt.PenStyle.SolidLine,
@@ -67,6 +71,43 @@ _LINE_STYLES: dict[str, Qt.PenStyle] = {
     "dot":      Qt.PenStyle.DotLine,
     "dash_dot": Qt.PenStyle.DashDotLine,
 }
+
+
+@dataclass
+class _DrawnItem:
+    item: Any
+    owner: Any
+    order: int
+    remove: Callable[[], None]
+
+
+@dataclass(frozen=True)
+class _RenderHandler:
+    draw: Callable[[Any, bool | None], bool]
+    legend: Callable[[Any], tuple[str, str] | None] | None = None
+
+
+class _ReferenceLine(Protocol):
+    label: str
+    color: str
+    reference: bool
+
+
+def _reference_legend(line: _ReferenceLine) -> tuple[str, str] | None:
+    return None if line.reference else (line.label, line.color)
+
+
+def _render_handler(
+    update: Callable[[Any], None],
+    legend: Callable[[Any], tuple[str, str] | None] | None = None,
+) -> _RenderHandler:
+    def draw(primitive: _RenderPrimitive, state_visible: bool | None) -> bool:
+        if state_visible is not None:
+            primitive.visible = state_visible and primitive.visible
+        update(primitive)
+        return primitive.visible
+
+    return _RenderHandler(draw, legend)
 
 
 @dataclass
@@ -126,19 +167,24 @@ class PlotManager:
         self._volume_panel    = volume_panel
         self._extension_slots = extension_slots
 
-        # Keys follow the render keys produced by extensions.
-        self._plots: dict[str, object] = {}
-        self._segments: dict[str, tuple[object, object]] = {}
-        self._vertical_lines: dict[str, tuple[object, object]] = {}
-        self._horizontal_lines: dict[str, tuple[object, object]] = {}
-        self._polylines: dict[str, tuple[object, object]] = {}
-        self._axis_price_labels: dict[str, _AxisPriceLabelHandle] = {}
-        self._markers: dict[str, object] = {}
+        self._drawn: dict[str, dict[type[_RenderPrimitive], _DrawnItem]] = {}
+        self._draw_order = count()
+        self._handlers: dict[type[_RenderPrimitive], _RenderHandler] = {
+            SeriesRender: _RenderHandler(self._draw_series, _reference_legend),
+            HorizontalSegmentRender: _render_handler(
+                self.update_horizontal_segment, _reference_legend,
+            ),
+            VerticalLineRender: _render_handler(
+                self.update_vertical_line, lambda line: (line.label, line.color),
+            ),
+            HorizontalLineRender: _render_handler(self.update_horizontal_line),
+            PolylineRender: _render_handler(self.update_polyline, _reference_legend),
+            AxisPriceLabelRender: _render_handler(self.update_axis_price_label),
+            MarkerRender: _render_handler(self.update_marker),
+        }
 
-        # The last-price line and its axis tag belong to the chart, not to an
-        # extension, so they stay out of the registries above (stale
-        # extension renders are pruned from those). The newest bar's
-        # (index, close) is kept while the marker is turned off.
+        # Keep the newest bar's (index, close) while its chart-level marker
+        # is turned off. The line and tag have their own lifetime.
         self._last_price_visible = True
         self._last_price: tuple[int, float] | None = None
         self._last_price_line: pg.PlotDataItem | None = None
@@ -289,6 +335,58 @@ class PlotManager:
     # Extensions
     # ------------------------------------------------------------------
 
+    def draw_primitive(
+        self,
+        primitive: _RenderPrimitive,
+        *,
+        state_visible: bool | None = None,
+        update_legend: bool = False,
+    ) -> tuple[str, str, bool] | None:
+        handler = next(
+            self._handlers[kind] for kind in type(primitive).__mro__ if kind in self._handlers
+        )
+        visible = handler.draw(primitive, state_visible)
+        if update_legend and handler.legend is not None:
+            entry = handler.legend(primitive)
+            if entry is not None:
+                label, color = entry
+                return label, color, visible
+        return None
+
+    def _draw_series(self, series: SeriesRender, state_visible: bool | None) -> bool:
+        visible = series.visible
+        if state_visible is not None:
+            visible = state_visible if series.reference else state_visible and visible
+        self.update_extension(
+            series.key, series.values, series.color, series.line_width,
+            series.line_style, series.render_target,
+        )
+        # Series draws have always applied visibility to the whole key.
+        self.set_visible(series.key, visible)
+        return visible
+
+    def _remember_item(
+        self,
+        key: str,
+        kind: type[_RenderPrimitive],
+        item: Any,
+        owner: Any,
+        remove: Callable[[], None] | None = None,
+    ) -> None:
+        self._drawn.setdefault(key, {})[kind] = _DrawnItem(
+            item, owner, next(self._draw_order), remove or partial(owner.removeItem, item),
+        )
+
+    def _remove_item(self, key: str, kind: type[_RenderPrimitive]) -> None:
+        items = self._drawn.get(key)
+        if items is None:
+            return
+        handle = items.pop(kind, None)
+        if not items:
+            del self._drawn[key]
+        if handle is not None:
+            handle.remove()
+
     def update_extension(
         self,
         series_key: str,
@@ -324,8 +422,9 @@ class PlotManager:
         else:
             data = values
 
-        if series_key in self._plots:
-            handle = cast(Any, self._plots[series_key])
+        drawn = self._drawn.get(series_key, {}).get(SeriesRender)
+        if drawn is not None:
+            handle = drawn.item
             # Update pen BEFORE update_data. Internally, update_data calls
             # finplot's _start_visual_update → pg setData → updateItems with
             # styleUpdate=True, which reads opts['pen']. Setting the pen first
@@ -346,101 +445,75 @@ class PlotManager:
             handle.setPen(
                 pg.mkPen(color=color, width=width, style=pen_style)
             )
-            self._plots[series_key] = handle
+            self._remember_item(series_key, SeriesRender, handle, handle.ax)
 
     def update_horizontal_segment(self, segment: HorizontalSegmentRender) -> None:
-        target_ax = self._resolve_ax(segment.render_target)
-        x_start = self._x_value_for_index(segment.x_start)
-        x_end = self._x_value_for_index(segment.x_end)
-        pen_style = _LINE_STYLES.get(segment.line_style, Qt.PenStyle.SolidLine)
-        pen = pg.mkPen(
-            color=segment.color,
-            width=segment.line_width,
-            style=pen_style,
-        )
-        if segment.key in self._segments:
-            item, current_ax = self._segments[segment.key]
-            if current_ax is target_ax:
-                handle = cast(Any, item)
-                handle.setPen(pen)
-                handle.setData([x_start, x_end], [segment.y_value, segment.y_value])
-                handle.setVisible(segment.visible)
-                return
-            self.remove_horizontal_segment(segment.key)
-
-        item = pg.PlotDataItem(
-            [x_start, x_end],
-            [segment.y_value, segment.y_value],
-            pen=pen,
-        )
-        item.setVisible(segment.visible)
-        target_ax.addItem(item)  # type: ignore[attr-defined]
-        self._segments[segment.key] = (item, target_ax)
+        xs = [self._x_value_for_index(segment.x_start), self._x_value_for_index(segment.x_end)]
+        self._update_path(HorizontalSegmentRender, segment, xs, [segment.y_value, segment.y_value])
 
     def update_polyline(self, polyline: PolylineRender) -> None:
-        target_ax = self._resolve_ax(polyline.render_target)
         xs = [self._x_value_for_index(x) for x, _ in polyline.points]
         ys = [y for _, y in polyline.points]
-        pen_style = _LINE_STYLES.get(polyline.line_style, Qt.PenStyle.SolidLine)
+        self._update_path(PolylineRender, polyline, xs, ys)
+
+    def _update_path(
+        self,
+        kind: type[_RenderPrimitive],
+        path: HorizontalSegmentRender | PolylineRender,
+        xs: list[float],
+        ys: list[float],
+    ) -> None:
+        target_ax = self._resolve_ax(path.render_target)
         pen = pg.mkPen(
-            color=polyline.color,
-            width=polyline.line_width,
-            style=pen_style,
+            color=path.color,
+            width=path.line_width,
+            style=_LINE_STYLES.get(path.line_style, Qt.PenStyle.SolidLine),
         )
-        if polyline.key in self._polylines:
-            item, current_ax = self._polylines[polyline.key]
-            if current_ax is target_ax:
-                handle = cast(Any, item)
-                handle.setPen(pen)
-                handle.setData(xs, ys)
-                handle.setVisible(polyline.visible)
+        drawn = self._drawn.get(path.key, {}).get(kind)
+        if drawn is not None:
+            if drawn.owner is target_ax:
+                drawn.item.setPen(pen)
+                drawn.item.setData(xs, ys)
+                drawn.item.setVisible(path.visible)
                 return
-            self.remove_polyline(polyline.key)
+            self._remove_item(path.key, kind)
 
         item = pg.PlotDataItem(xs, ys, pen=pen)
-        item.setVisible(polyline.visible)
+        item.setVisible(path.visible)
         target_ax.addItem(item)  # type: ignore[attr-defined]
-        self._polylines[polyline.key] = (item, target_ax)
+        self._remember_item(path.key, kind, item, target_ax)
 
     def update_vertical_line(self, line: VerticalLineRender) -> None:
-        self.remove_vertical_line(line.key)
-        target_ax = self._resolve_ax(line.render_target)
-        x_value = self._x_value_for_index(line.x_index)
-        pen_style = _LINE_STYLES.get(line.line_style, Qt.PenStyle.SolidLine)
-        item = pg.InfiniteLine(
-            pos=x_value,
-            angle=90,
-            movable=False,
-            pen=pg.mkPen(
-                color=line.color,
-                width=line.line_width,
-                style=pen_style,
-            ),
-        )
-        item.setVisible(line.visible)
-        target_ax.addItem(item)  # type: ignore[attr-defined]
-        self._vertical_lines[line.key] = (item, target_ax)
+        self._update_infinite_line(VerticalLineRender, line, self._x_value_for_index(line.x_index), 90)
 
     def update_horizontal_line(self, line: HorizontalLineRender) -> None:
-        self.remove_horizontal_line(line.key)
+        self._update_infinite_line(HorizontalLineRender, line, line.y_value, 0)
+
+    def _update_infinite_line(
+        self,
+        kind: type[_RenderPrimitive],
+        line: HorizontalLineRender | VerticalLineRender,
+        position: float,
+        angle: int,
+    ) -> None:
+        self._remove_item(line.key, kind)
         target_ax = self._resolve_ax(line.render_target)
-        pen_style = _LINE_STYLES.get(line.line_style, Qt.PenStyle.SolidLine)
         item = pg.InfiniteLine(
-            pos=line.y_value,
-            angle=0,
+            pos=position,
+            angle=angle,
             movable=False,
             pen=pg.mkPen(
                 color=line.color,
                 width=line.line_width,
-                style=pen_style,
+                style=_LINE_STYLES.get(line.line_style, Qt.PenStyle.SolidLine),
             ),
         )
         item.setVisible(line.visible)
         target_ax.addItem(item)  # type: ignore[attr-defined]
-        self._horizontal_lines[line.key] = (item, target_ax)
+        self._remember_item(line.key, kind, item, target_ax)
 
     def update_axis_price_label(self, label: AxisPriceLabelRender) -> None:
-        self.remove_axis_price_label(label.key)
+        self._remove_item(label.key, AxisPriceLabelRender)
         target_ax = self._resolve_ax(label.render_target)
         text_item = pg.TextItem(
             text=label.text,
@@ -455,7 +528,10 @@ class PlotManager:
             text_item,
         )
         text_item.setVisible(label.visible)
-        self._axis_price_labels[label.key] = handle
+        self._remember_item(
+            label.key, AxisPriceLabelRender, text_item, handle.scene,
+            partial(self._discard_axis_price_label, handle),
+        )
 
     def _add_axis_price_label(
         self,
@@ -524,37 +600,20 @@ class PlotManager:
         Called when the user deletes an extension-owned render item or
         removes an extension entirely.
         """
-        if series_key in self._plots:
-            handle = self._plots.pop(series_key)
-            handle.ax.removeItem(handle)  # type: ignore[attr-defined]
-        self.remove_horizontal_segment(series_key)
-        self.remove_vertical_line(series_key)
-        self.remove_horizontal_line(series_key)
-        self.remove_polyline(series_key)
-        self.remove_axis_price_label(series_key)
+        for kind in self._handlers:
+            if kind is not MarkerRender:
+                self._remove_item(series_key, kind)
         self.remove_marker(series_key)
 
     def set_visible(self, series_key: str, visible: bool) -> None:
-        """
-        Show or hide an extension render item without removing it.
+        """Show or hide the whole key, keeping its handles alive.
 
-        Used by the legend toggle — hiding keeps the plot handle alive
-        so it can be shown again without recomputing.
+        The legend can show a hidden item again without recomputing it.
         """
-        if series_key in self._plots:
-            self._plots[series_key].setVisible(visible)  # type: ignore[attr-defined]
-        if series_key in self._segments:
-            self._segments[series_key][0].setVisible(visible)  # type: ignore[attr-defined]
-        if series_key in self._vertical_lines:
-            self._vertical_lines[series_key][0].setVisible(visible)  # type: ignore[attr-defined]
-        if series_key in self._horizontal_lines:
-            self._horizontal_lines[series_key][0].setVisible(visible)  # type: ignore[attr-defined]
-        if series_key in self._polylines:
-            self._polylines[series_key][0].setVisible(visible)  # type: ignore[attr-defined]
-        if series_key in self._axis_price_labels:
-            self._axis_price_labels[series_key].text_item.setVisible(visible)  # type: ignore[attr-defined]
-        if series_key in self._markers:
-            self._markers[series_key].setVisible(visible)  # type: ignore[attr-defined]
+        items = self._drawn.get(series_key, {})
+        for kind in self._handlers:
+            if kind in items:
+                items[kind].item.setVisible(visible)
 
     def clear_all(self) -> None:
         """Remove everything including candles and volume."""
@@ -567,37 +626,33 @@ class PlotManager:
         self._price_panel.ax.reset()
         self._volume_panel.ax.reset()
 
-        # ax.reset() removes items inside the viewbox; axis price labels are
-        # scene-level items that survive otherwise, so disconnect their signals
-        # and pull them off the scene explicitly.
-        for label_key in list(self._axis_price_labels):
-            self.remove_axis_price_label(label_key)
-        for marker_key in list(self._markers):
-            self.remove_marker(marker_key)
+        # Scene-level items, including axis price labels, survive ax.reset().
+        for items in self._drawn.values():
+            for handle in items.values():
+                handle.remove()
+        self._drawn.clear()
         self.scrub_orphan_markers(set())
 
-        self._plots.clear()
-        self._segments.clear()
-        self._vertical_lines.clear()
-        self._horizontal_lines.clear()
-        self._polylines.clear()
         self._candle_plot = None
         self._volume_plot = None
         self._bar_index   = None
 
     def active_series_keys(self) -> list[str]:
-        """Return the keys of all currently drawn extension render items."""
-        return (
-            list(self._plots.keys())
-            + list(self._segments.keys())
-            + list(self._vertical_lines.keys())
-            + list(self._horizontal_lines.keys())
-            + list(self._polylines.keys())
-            + list(self._axis_price_labels.keys())
-        )
+        """Return the drawn non-marker keys in primitive order, including companions."""
+        return [
+            key for kind in self._handlers if kind is not MarkerRender
+            for key in self._active_keys(kind)
+        ]
 
     def active_marker_keys(self) -> list[str]:
-        return list(self._markers.keys())
+        return self._active_keys(MarkerRender)
+
+    def _active_keys(self, kind: type[_RenderPrimitive]) -> list[str]:
+        # Preserve each type's insertion order even when another item already
+        # owns the logical key or a handler replaces an existing item.
+        return [key for _, key in sorted(
+            (items[kind].order, key) for key, items in self._drawn.items() if kind in items
+        )]
 
     def price_viewbox(self) -> object:
         return self._price_panel.ax.vb
@@ -618,8 +673,9 @@ class PlotManager:
             self._bar_index,
             bool(self._price_panel.ax.vb.x_indexed),
         )
-        if marker.key in self._markers:
-            item = cast(Any, self._markers[marker.key])
+        drawn = self._drawn.get(marker.key, {}).get(MarkerRender)
+        if drawn is not None:
+            item = drawn.item
             item.setText(marker.text, color=marker.color)
             font = QFont()
             font.setPointSize(marker.font_size)
@@ -630,7 +686,6 @@ class PlotManager:
             self._remove_marker_items(marker.key, keep=item)
             return
 
-        self.remove_marker(marker.key)
         self._remove_marker_items(marker.key)
         item = pg.TextItem(
             text=marker.text,
@@ -645,32 +700,7 @@ class PlotManager:
         item.setVisible(marker.visible)
         item._simplechart_marker_key = marker.key
         self._price_panel.ax.addItem(item)
-        self._markers[marker.key] = item
-
-    def remove_horizontal_segment(self, segment_key: str) -> None:
-        if segment_key in self._segments:
-            item, target_ax = self._segments.pop(segment_key)
-            target_ax.removeItem(item)  # type: ignore[attr-defined]
-
-    def remove_vertical_line(self, line_key: str) -> None:
-        if line_key in self._vertical_lines:
-            item, target_ax = self._vertical_lines.pop(line_key)
-            target_ax.removeItem(item)  # type: ignore[attr-defined]
-
-    def remove_horizontal_line(self, line_key: str) -> None:
-        if line_key in self._horizontal_lines:
-            item, target_ax = self._horizontal_lines.pop(line_key)
-            target_ax.removeItem(item)  # type: ignore[attr-defined]
-
-    def remove_polyline(self, polyline_key: str) -> None:
-        if polyline_key in self._polylines:
-            item, target_ax = self._polylines.pop(polyline_key)
-            target_ax.removeItem(item)  # type: ignore[attr-defined]
-
-    def remove_axis_price_label(self, label_key: str) -> None:
-        handle = self._axis_price_labels.pop(label_key, None)
-        if handle is not None:
-            self._discard_axis_price_label(handle)
+        self._remember_item(marker.key, MarkerRender, item, self._price_panel.ax)
 
     def _discard_axis_price_label(self, handle: _AxisPriceLabelHandle) -> None:
         try:
@@ -684,16 +714,11 @@ class PlotManager:
         handle.scene.removeItem(handle.text_item)  # type: ignore[attr-defined]
 
     def remove_marker(self, marker_key: str) -> None:
-        # O(1) via the tracking dict — avoids scanning every item on the axis on
-        # each call (hot during drag). Orphaned items not in the dict are swept
-        # by scrub_orphan_markers, which runs once per full render.
-        handle = self._markers.pop(marker_key, None)
-        if handle is not None:
-            self._price_panel.ax.removeItem(handle)
+        self._remove_item(marker_key, MarkerRender)
         self._remove_marker_items(marker_key)
 
     def scrub_orphan_markers(self, active_marker_keys: set[str]) -> None:
-        for marker_key in list(self._markers):
+        for marker_key in self.active_marker_keys():
             if marker_key not in active_marker_keys:
                 self.remove_marker(marker_key)
         for item in list(self._price_panel.ax.items):

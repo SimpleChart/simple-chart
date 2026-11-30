@@ -5,23 +5,26 @@ from typing import Any
 import numpy as np
 import pytest
 from PyQt6.QtGui import QAction, QColor
-from PyQt6.QtWidgets import QCheckBox, QColorDialog, QDialog, QMenu, QSpinBox, QWidget
+from PyQt6.QtWidgets import (
+    QCheckBox, QColorDialog, QComboBox, QDialog, QDoubleSpinBox, QMenu, QSpinBox, QWidget,
+)
 
 import app.controller as controller
 from app.controller import MainWindow
 from app.extension_config import ColorButton, ExtensionConfigDialog
 from data.models import Timeframe
-from simplechart.api import ChartExtension, ChartExtensionRender, OHLCVSeries, get_extension
+from simplechart.api import (
+    ChartExtension, ChartExtensionRender, ChoiceParam, FloatParam, OHLCVSeries, SeriesRender,
+    get_extension,
+)
 from simplechart.extensions import _registry
 from test_basis_change import (
     _AdjustedSource,
     _SYMBOL,
-    _YAHOO,
-    _at,
     _isolated_finplot_windows,  # noqa: F401 (fixture)
     _window,
 )
-from test_day_based_indicators_integration import _daily, _price_bar
+from test_day_based_indicators_integration import _daily
 
 
 @pytest.fixture
@@ -80,7 +83,8 @@ def test_main_window_rejects_duplicate_add_even_with_smoothing_enabled(
     key = f"{name}_{existing.params['days']}"
     label = f"{name.upper()} {existing.params['days']}"
     legend_entry = window._chart.legend._labels[key]
-    plot = window._chart.plot_manager._plots[key]
+    drawn = window._chart.plot_manager._drawn
+    plot = drawn[key][SeriesRender].item
     params = existing.params.copy()
 
     window._on_add_extension()
@@ -88,14 +92,15 @@ def test_main_window_rejects_duplicate_add_even_with_smoothing_enabled(
     assert window._state.extensions == [existing]
     assert existing.params == params
     assert window._chart.legend._labels == {key: legend_entry}
-    assert window._chart.plot_manager._plots == {key: plot}
+    assert {
+        key: items[SeriesRender].item for key, items in drawn.items() if SeriesRender in items
+    } == {key: plot}
     assert messages == [
-        f"{label} is already on this chart. Use Configure on the existing line "
-        "to change its color or style.",
+        f"{label} is already on this chart. Use Configure on it to change its settings.",
     ]
 
 
-def test_main_window_rejects_configure_into_another_lines_key_and_accepts_color_edit(
+def test_main_window_rejects_configure_collision_and_accepts_color_and_days_edits(
     window: MainWindow, monkeypatch: pytest.MonkeyPatch, messages: list[str],
 ) -> None:
     _render_daily(window)
@@ -141,61 +146,181 @@ def test_main_window_rejects_configure_into_another_lines_key_and_accepts_color_
     assert window._chart.legend._labels == labels
     assert len(messages) == 1
 
+    days = 75
+    monkeypatch.setattr(ExtensionConfigDialog, "exec", change_days)
+    window._on_extension_configure("sma_50")
 
-class DailyReferenceIndicator(ChartExtension):
+    assert first.params == first_params | {"color": "#123456", "days": 75}
+    assert second.params == second_params
+    assert set(window._chart.legend._labels) == {"sma_75", "sma_200"}
+    assert len(messages) == 1
+
+
+class BoundedIndicator(ChartExtension):
     def name(self) -> str:
-        return "daily_reference_fixture"
+        return "bounded_fixture"
 
     def label(self) -> str:
-        return "Daily Reference Fixture"
+        return "Bounded Fixture"
 
     def default_params(self) -> dict[str, Any]:
-        return {"variant": 1}
+        return {
+            "method": ChoiceParam("first", ["first", "second"]),
+            "opacity": FloatParam(50.0, minimum=0.0, maximum=100.0, step=0.125, decimals=3),
+        }
+
+    def identity_params(self) -> tuple[str, ...]:
+        return ("method", "opacity")
 
     def compute(self, series: OHLCVSeries, params: dict[str, Any]) -> dict[str, np.ndarray]:
         values = np.full(len(series.bars), 10.0)
-        result = {f"variant_{params['variant']}": values}
-        if params.get("_daily_bars"):
-            result["daily_reference_fixture_line"] = values
-        return result
+        method = params["method"]
+        opacity = params["opacity"]
+        key = (
+            f"{self.name()}_{method.value if isinstance(method, ChoiceParam) else method}_"
+            f"{float(opacity.value if isinstance(opacity, FloatParam) else opacity)}"
+        )
+        return {f"{key}_ref_guide": values, key: values}
 
     def render(self, series: OHLCVSeries, params: dict[str, Any]) -> ChartExtensionRender:
         render = super().render(series, params)
         for line in render.series:
-            if line.key == "daily_reference_fixture_line":
-                line.label = "Prior Session Reference"
+            if not line.reference:
+                line.label = "Bounded Line"
         return render
 
 
-def test_main_window_checks_every_computed_key_with_runtime_inputs(
-    window: MainWindow, monkeypatch: pytest.MonkeyPatch, messages: list[str],
-) -> None:
-    fixture = DailyReferenceIndicator()
-    monkeypatch.setitem(_registry._registry, fixture.name(), DailyReferenceIndicator)
-    window._cache.put_bars(_YAHOO, _SYMBOL, Timeframe.DAILY, [_daily(date(2025, 11, 25), 10)])
-    _render(window, OHLCVSeries(_SYMBOL, Timeframe.MIN30, [
-        _price_bar(_at(date(2025, 11, 26)), 20),
-    ]))
-    _select_add_menu_item(monkeypatch, fixture.label())
-    variant = 1
+@pytest.fixture
+def bounded_indicator(monkeypatch: pytest.MonkeyPatch) -> BoundedIndicator:
+    fixture = BoundedIndicator()
+    monkeypatch.setitem(_registry._registry, fixture.name(), BoundedIndicator)
+    monkeypatch.setitem(_registry._labels, fixture.name(), fixture.label())
+    return fixture
 
-    def accept(dialog: ExtensionConfigDialog) -> QDialog.DialogCode:
-        field = dialog.findChild(QSpinBox)
-        assert field is not None
-        field.setValue(variant)
+
+@pytest.mark.parametrize("drawn", [False, True])
+def test_main_window_checks_declared_identity_without_compute_render_or_chart_data(
+    window: MainWindow, monkeypatch: pytest.MonkeyPatch, messages: list[str],
+    bounded_indicator: BoundedIndicator, drawn: bool,
+) -> None:
+    if drawn:
+        _render_daily(window)
+    else:
+        assert window._current_series is None
+    _select_add_menu_item(monkeypatch, bounded_indicator.label())
+
+    def accept(_dialog: ExtensionConfigDialog) -> QDialog.DialogCode:
         return QDialog.DialogCode.Accepted
 
     monkeypatch.setattr(ExtensionConfigDialog, "exec", accept)
     window._on_add_extension()
-    variant = 2
+    (existing,) = window._state.extensions
+    # Use the same values in the opposite wrapped/plain form from the dialog.
+    existing.params = {"method": "first", "opacity": FloatParam(50.0, maximum=200.0)}
+    params = existing.params.copy()
+    labels = window._chart.legend._labels.copy()
+    assert bool(labels) == drawn
+
+    def fail(*_args: object, **_kwargs: object) -> None:
+        pytest.fail("duplicate detection must not access bars, compute, or render")
+
+    monkeypatch.setattr(window._cache, "get_bars", fail)
+    monkeypatch.setattr(BoundedIndicator, "compute", fail)
+    monkeypatch.setattr(BoundedIndicator, "render", fail)
     window._on_add_extension()
 
+    assert window._state.extensions == [existing]
+    assert existing.params == params
+    assert window._chart.legend._labels == labels
+    label = "Bounded Line" if drawn else bounded_indicator.label()
+    assert messages == [f"{label} is already on this chart. Use Configure on it to change its settings."]
+
+
+@pytest.mark.parametrize("drawn", [False, True])
+def test_main_window_rejects_second_pivot_points_with_different_method(
+    window: MainWindow, monkeypatch: pytest.MonkeyPatch, messages: list[str], drawn: bool,
+) -> None:
+    if drawn:
+        _render_daily(window)
+    _select_add_menu_item(monkeypatch, "Pivot Points")
+    method = "standard"
+
+    def accept(dialog: ExtensionConfigDialog) -> QDialog.DialogCode:
+        field = dialog.findChild(QComboBox)
+        assert field is not None
+        field.setCurrentText(method)
+        assert field.currentText() == method
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(ExtensionConfigDialog, "exec", accept)
+    window._on_add_extension()
     (existing,) = window._state.extensions
-    assert existing.params == {"variant": 1}
-    assert set(window._chart.legend._labels) == {"variant_1", "daily_reference_fixture_line"}
-    assert len(messages) == 1 and messages[0].startswith(
-        "Prior Session Reference is already on this chart.",
-    )
+    assert ("pivot_points" in window._chart.legend._labels) == drawn
+    method = "fibonacci"
+    window._on_add_extension()
+
+    assert window._state.extensions == [existing]
+    assert existing.params["method"].value == "standard"
+    assert messages == [
+        "Pivot Points is already on this chart. Use Configure on it to change its settings.",
+    ]
+
+
+@pytest.mark.parametrize("drawn", [False, True])
+def test_main_window_rejects_same_days_when_hidden_or_before_chart_loads(
+    window: MainWindow, monkeypatch: pytest.MonkeyPatch, messages: list[str], drawn: bool,
+) -> None:
+    if drawn:
+        _render_daily(window)
+    _select_add_menu_item(monkeypatch, get_extension("sma").label())
+
+    def accept(_dialog: ExtensionConfigDialog) -> QDialog.DialogCode:
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(ExtensionConfigDialog, "exec", accept)
+    window._on_add_extension()
+    (existing,) = window._state.extensions
+    if drawn:
+        window._on_extension_toggled("sma_50")
+        assert not existing.visible
+    else:
+        assert window._current_series is None
+        assert existing.series_keys == []
+
+    window._on_add_extension()
+
+    assert window._state.extensions == [existing]
+    label = "SMA 50" if drawn else get_extension("sma").label()
+    assert messages == [f"{label} is already on this chart. Use Configure on it to change its settings."]
+
+
+def test_main_window_reopens_bounded_float_with_limits_and_plain_saved_values(
+    window: MainWindow, monkeypatch: pytest.MonkeyPatch, bounded_indicator: BoundedIndicator,
+) -> None:
+    _render_daily(window)
+    _select_add_menu_item(monkeypatch, bounded_indicator.label())
+    previous, selected = 50.0, 42.125
+
+    def accept(dialog: ExtensionConfigDialog) -> QDialog.DialogCode:
+        field = dialog.findChild(QDoubleSpinBox)
+        assert field is not None
+        assert (field.minimum(), field.maximum()) == (0.0, 100.0)
+        assert (field.singleStep(), field.decimals()) == (0.125, 3)
+        assert field.value() == previous
+        field.setValue(selected)
+        assert field.value() == selected
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(ExtensionConfigDialog, "exec", accept)
+    window._on_add_extension()
+    (existing,) = window._state.extensions
+    assert type(existing.params["opacity"]) is float and existing.params["opacity"] == selected
+
+    for endpoint in (0.0, 100.0):
+        previous, selected = selected, endpoint
+        (key,) = window._chart.legend._labels
+        window._on_extension_configure(key)
+        assert type(existing.params["opacity"]) is float and existing.params["opacity"] == endpoint
 
 
 def test_main_window_allows_add_with_no_series(

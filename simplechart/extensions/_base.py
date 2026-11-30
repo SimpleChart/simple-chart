@@ -76,6 +76,7 @@ the existing one.
 """
 
 from abc import ABC, abstractmethod
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Protocol
@@ -249,6 +250,11 @@ class MarkerRender:
     anchor: tuple[float, float] = (0.5, 0.72)
 
 
+class _RenderPrimitive(Protocol):
+    key: str
+    visible: bool
+
+
 @dataclass
 class ChartExtensionRender:
     series: list[SeriesRender] = field(default_factory=list)
@@ -264,6 +270,16 @@ class ChartExtensionRender:
     # Short text the chart shows in its status bar, e.g. why content is not
     # drawn on this chart. None when there is nothing to say.
     notice: str | None = None
+
+    def iter_primitives(self) -> Iterator[_RenderPrimitive]:
+        """Yield the current render items in chart draw order."""
+        yield from self.series
+        yield from self.segments
+        yield from self.vertical_lines
+        yield from self.horizontal_lines
+        yield from self.polylines
+        yield from self.axis_price_labels
+        yield from self.markers
 
 
 @dataclass(frozen=True)
@@ -442,6 +458,10 @@ class ChartExtension(ABC):
         Example for AVWAP:
             {"anchors": [], "color": "#00FF88"}
         """
+
+    def identity_params(self) -> tuple[str, ...]:
+        """Name the settings that distinguish dialog-added instances of this extension."""
+        return ()
 
     @abstractmethod
     def compute(

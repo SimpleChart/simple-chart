@@ -37,6 +37,9 @@ class EMAIndicator(ChartExtension):
     def label(self) -> str:
         return "Exponential Moving Average"
 
+    def identity_params(self) -> tuple[str, ...]:
+        return ("days",)
+
     def default_params(self) -> dict[str, Any]:
         return {
             "days": 20,

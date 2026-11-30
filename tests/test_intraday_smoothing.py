@@ -12,7 +12,7 @@ import indicators._day_based as day_based
 from app.extension_config import ExtensionConfigDialog
 from app.state import ChartExtensionState
 from data.models import Timeframe
-from simplechart.api import OHLCVSeries, get_extension
+from simplechart.api import OHLCVSeries, SeriesRender, get_extension
 from test_basis_change import (
     _AdjustedSource,
     _FixedDateTime,
@@ -166,8 +166,8 @@ def test_main_window_configures_smoothing_on_the_existing_sma_line(
     window._render(series)
 
     labels = window._chart.legend._labels
-    chart_plots = window._chart.plot_manager._plots
-    regular_plot = chart_plots["sma_50"]
+    pm = window._chart.plot_manager
+    regular_plot = pm._drawn["sma_50"][SeriesRender].item
     regular_label = labels["sma_50"]
     assert list(labels) == ["sma_50"] and regular_label.text() == "SMA 50"
     np.testing.assert_allclose(plotted["sma_50"], [10.4, 10.2])
@@ -197,7 +197,8 @@ def test_main_window_configures_smoothing_on_the_existing_sma_line(
     assert sma.params["days"] == 50 and sma.params["smooth_intraday"] is True
     assert sma.params["color"] == "#123456"
     assert labels == {"sma_50": regular_label} and regular_label.text() == "SMA 50"
-    assert list(chart_plots) == ["sma_50"] and chart_plots["sma_50"] is regular_plot
+    assert pm._active_keys(SeriesRender) == ["sma_50"]
+    assert pm._drawn["sma_50"][SeriesRender].item is regular_plot
     np.testing.assert_allclose(plotted["sma_50"], [10 + 0.4 * 30 / 390, 10.2])
 
     def edit_period(dialog: ExtensionConfigDialog) -> QDialog.DialogCode:
@@ -217,5 +218,5 @@ def test_main_window_configures_smoothing_on_the_existing_sma_line(
     qtbot.mouseClick(labels["sma_49"], Qt.MouseButton.RightButton)
     assert sma.params["days"] == 50 and sma.params["smooth_intraday"] is False
     assert list(labels) == ["sma_50"]
-    assert list(chart_plots) == ["sma_50"]
+    assert pm._active_keys(SeriesRender) == ["sma_50"]
     np.testing.assert_allclose(plotted["sma_50"], [10.4, 10.2])

@@ -213,7 +213,7 @@ def test_clear_all_removes_untracked_marker_items_from_price_axis(qtbot: object)
             color="#000000",
         )
     )
-    plot_manager._markers.clear()
+    del plot_manager._drawn["avwap_anchor_1"]
 
     plot_manager.clear_all()
 
@@ -246,7 +246,7 @@ def test_update_marker_removes_same_key_orphan_items(qtbot: object) -> None:
             color="#000000",
         )
     )
-    plot_manager._markers.clear()
+    del plot_manager._drawn["avwap_anchor_1"]
     plot_manager.update_marker(
         MarkerRender(
             key="avwap_anchor_1",
@@ -265,7 +265,7 @@ def test_update_marker_removes_same_key_orphan_items(qtbot: object) -> None:
     assert len(marker_items) == 1
     assert marker_items[0].pos().x() == 2.0
     assert marker_items[0].pos().y() == 101.0
-    assert plot_manager._markers["avwap_anchor_1"] is marker_items[0]
+    assert plot_manager._drawn["avwap_anchor_1"][MarkerRender].item is marker_items[0]
 
 
 def _minute_series(count: int, first: datetime) -> OHLCVSeries:

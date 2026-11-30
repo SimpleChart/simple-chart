@@ -1,5 +1,5 @@
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta, timezone
 import bisect
 import math
@@ -16,6 +16,7 @@ from simplechart.extensions._guard import call_extension, is_disabled
 from simplechart.api import (
     ChartEvent,
     ChartExtension,
+    ChoiceParam,
     DrawingSession,
     DrawingToolResult,
     DragSession,
@@ -25,6 +26,8 @@ from simplechart.api import (
     ChartExtensionAddMode,
     ChartExtensionMutation,
     ChartExtensionRender,
+    FloatParam,
+    MarkerRender,
     all_extensions,
     bars_for_n_days,
 )
@@ -209,17 +212,9 @@ class ChartExtensionRuntime:
                 render.pending_history_start_ms
             )
         ext_state.series_keys = [
-            series_render.key for series_render in render.series
-        ] + [
-            segment.key for segment in render.segments
-        ] + [
-            line.key for line in render.vertical_lines
-        ] + [
-            line.key for line in render.horizontal_lines
-        ] + [
-            polyline.key for polyline in render.polylines
-        ] + [
-            label.key for label in render.axis_price_labels
+            primitive.key
+            for primitive in render.iter_primitives()
+            if not isinstance(primitive, MarkerRender)
         ]
         # Content omitted while history loads keeps its saved visibility;
         # keys of an extension with nothing pending are pruned.
@@ -590,30 +585,29 @@ class ChartExtensionRuntime:
         ext_state.visible = not ext_state.visible
         return list(ext_state.series_keys), ext_state.visible
 
-    def duplicate_series_key(
+    def duplicate_extension(
         self,
         extension: ChartExtension,
         proposed: ChartExtensionState,
-        series: OHLCVSeries | None,
         *,
         editing: ChartExtensionState | None = None,
-    ) -> str | None:
-        if series is None:
+    ) -> ChartExtensionState | None:
+        keys = call_extension(proposed.name, extension.identity_params)
+        if keys is None:
             return None
-        if _uses_day_based_projection(proposed.name, type(extension)):
-            daily_bars, daily_reference_start = self._daily_bars_for(series)
-        else:
-            daily_bars, daily_reference_start = self._legacy_daily_bars_for(series), None
-        params = self._params_for_render(
-            self._params_for_state(proposed), daily_bars, daily_reference_start,
-        )
-        computed = call_extension(proposed.name, extension.compute, series, params)
-        if computed is None:
-            return None
-        for key in computed:
-            owner = self._state.get_extension_by_series_key(key)
-            if owner is not None and owner is not editing:
-                return key
+
+        def identity(params: dict[str, Any]) -> tuple[Any, ...]:
+            values = (params.get(key) for key in keys)
+            return tuple(
+                value.value if isinstance(value, (ChoiceParam, FloatParam)) else value
+                for value in values
+            )
+
+        proposed_identity = identity(proposed.params)
+        for existing in self._state.extensions:
+            if existing is not editing and existing.name == proposed.name:
+                if identity(existing.params) == proposed_identity:
+                    return existing
         return None
 
     def config_request(self, series_key: str) -> ChartExtensionConfig | None:
@@ -639,31 +633,28 @@ class ChartExtensionRuntime:
         if label is None or defaults is None:
             return None
         # Settings added after an instance was saved appear with their defaults.
-        return ChartExtensionConfig(
-            label=label,
-            params=defaults | ext_state.params,
-        )
+        dialog_params = defaults | ext_state.params
+        for key, default in defaults.items():
+            value = dialog_params[key]
+            if isinstance(default, FloatParam) and type(value) in (int, float):
+                dialog_params[key] = replace(default, value=float(value))
+        return ChartExtensionConfig(label=label, params=dialog_params)
 
     def apply_config(
         self,
         series_key: str,
         params: dict[str, Any],
         y_range: tuple[float, float] | None = None,
-        *,
-        series: OHLCVSeries | None = None,
-    ) -> str | None:
+    ) -> ChartExtensionState | None:
         ext_state = self._state.get_extension_by_series_key(series_key)
         if ext_state is None:
             return None
         extension = guarded_extension(ext_state.name)
         if extension is None:
             return None
-        if (
-            series is not None
-            and call_extension(ext_state.name, extension.add_mode) == ChartExtensionAddMode.DIALOG
-        ):
-            duplicate = self.duplicate_series_key(
-                extension, ChartExtensionState(ext_state.name, params), series, editing=ext_state,
+        if call_extension(ext_state.name, extension.add_mode) == ChartExtensionAddMode.DIALOG:
+            duplicate = self.duplicate_extension(
+                extension, ChartExtensionState(ext_state.name, params), editing=ext_state,
             )
             if duplicate is not None:
                 return duplicate
@@ -761,17 +752,9 @@ class ChartExtensionRuntime:
         render: ChartExtensionRender,
     ) -> ChartExtensionState:
         keys = [
-            series_render.key for series_render in render.series
-        ] + [
-            segment.key for segment in render.segments
-        ] + [
-            line.key for line in render.vertical_lines
-        ] + [
-            line.key for line in render.horizontal_lines
-        ] + [
-            polyline.key for polyline in render.polylines
-        ] + [
-            label.key for label in render.axis_price_labels
+            primitive.key
+            for primitive in render.iter_primitives()
+            if not isinstance(primitive, MarkerRender)
         ]
         return ChartExtensionState(
             name=session.extension_name,

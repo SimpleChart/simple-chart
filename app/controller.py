@@ -155,6 +155,7 @@ from simplechart.extensions._guard import (
     set_disable_handler,
     take_notices,
 )
+from simplechart.extensions._registry import extension_label
 from simplechart.api import (
     ChartEvent,
     ChartExtension,
@@ -163,16 +164,11 @@ from simplechart.api import (
     DrawingToolResult,
     ChartExtensionAddMode,
     ChartExtensionMutation,
-    AxisPriceLabelRender,
     ChartExtensionRender,
-    HorizontalLineRender,
-    HorizontalSegmentRender,
     LINE_STYLE_OPTIONS,
-    PolylineRender,
+    MarkerRender,
     RENDER_CHART,
-    SeriesRender,
     ToolIconSpec,
-    VerticalLineRender,
     all_extensions,
     series_arrays,
 )
@@ -4214,199 +4210,56 @@ class MainWindow(QMainWindow):
                 )
                 return
 
-        ind_state = render_pass.state
-        render = render_pass.render
-        self._draw_render_content(render, ind_state)
-        self._draw_markers(render, ind_state, ind_state.series_keys)
+        self._draw_render_content(render_pass.render, render_pass.state)
 
     def _draw_drag_render(self, render_pass: ChartExtensionRenderPass) -> None:
         pm = self._chart.plot_manager
         price_vb: Any = pm.price_viewbox()
         price_vb.win._isMouseLeftDrag = True
         with pm.preserving_viewport():
-            ind_state = render_pass.state
-            render = render_pass.render
-            # Drag-render optimization: a drag changes only position, never a
-            # legend entry's color/label/visibility, and the entry already exists
-            # from the committed render. Skipping legend updates avoids a
-            # per-frame setStyleSheet repolish on the dragged item's label.
-            # The finish/cancel reload re-runs the full (legend-updating) render.
-            rendered_keys = self._draw_render_content(render, ind_state, update_legend=False)
-            self._draw_markers(render, ind_state, rendered_keys)
+            # A drag changes only position. The committed legend entry is already
+            # in place, so skip the per-frame setStyleSheet repolish on its label.
+            # The finish/cancel reload updates the legend.
+            self._draw_render_content(render_pass.render, render_pass.state, drag=True)
 
     def _draw_render_content(
         self,
         render: ChartExtensionRender,
         ind_state: ChartExtensionState,
-        update_legend: bool = True,
-    ) -> set[str]:
-        """
-        Draw a render's series, segments, and vertical lines to the chart and
-        legend. Returns the set of non-marker keys drawn. When update_legend is
-        False the legend is left untouched (used by the drag-preview path).
-        """
+        *,
+        drag: bool = False,
+    ) -> None:
+        pm = self._chart.plot_manager
         rendered_keys: set[str] = set()
-        for series_render in render.series:
-            rendered_keys.add(series_render.key)
-            self._draw_series(series_render, ind_state, update_legend)
-        for segment in render.segments:
-            rendered_keys.add(segment.key)
-            self._draw_segment(segment, ind_state, update_legend)
-        for vline in render.vertical_lines:
-            rendered_keys.add(vline.key)
-            self._draw_vertical_line(vline, ind_state, update_legend)
-        for hline in render.horizontal_lines:
-            rendered_keys.add(hline.key)
-            self._draw_horizontal_line(hline, ind_state)
-        for polyline in render.polylines:
-            rendered_keys.add(polyline.key)
-            self._draw_polyline(polyline, ind_state, update_legend)
-        for label in render.axis_price_labels:
-            rendered_keys.add(label.key)
-            self._draw_axis_price_label(label, ind_state)
-        return rendered_keys
+        marker_keys: set[str] = set()
+        for primitive in render.iter_primitives():
+            key = primitive.key
+            (marker_keys if isinstance(primitive, MarkerRender) else rendered_keys).add(key)
+            visible = ind_state.series_visibility.get(key, ind_state.visible)
+            legend_entry = pm.draw_primitive(
+                primitive, state_visible=visible, update_legend=not drag,
+            )
+            if legend_entry is not None:
+                label, color, visible = legend_entry
+                self._chart.legend.add_extension(key, label, color)
+                self._chart.legend.update_color(key, color)
+                self._chart.legend.set_extension_visible(key, visible)
 
-    def _draw_series(
-        self,
-        series_render: SeriesRender,
-        ind_state: ChartExtensionState,
-        update_legend: bool = True,
-    ) -> None:
-        pm = self._chart.plot_manager
-        series_key = series_render.key
-        visible = ind_state.series_visibility.get(series_key, ind_state.visible)
-        # Reference lines (e.g. RSI overbought/oversold) are drawn as ordinary
-        # render series but excluded from the legend.
-        is_reference = series_render.reference
-        if not is_reference:
-            visible = visible and series_render.visible
-        pm.update_extension(
-            series_key,
-            series_render.values,
-            series_render.color,
-            series_render.line_width,
-            series_render.line_style,
-            series_render.render_target,
-        )
-        pm.set_visible(series_key, visible)
-        if is_reference or not update_legend:
-            return
-        self._chart.legend.add_extension(series_key, series_render.label, series_render.color)
-        self._chart.legend.update_color(series_key, series_render.color)
-        self._chart.legend.set_extension_visible(series_key, visible)
-
-    def _draw_segment(
-        self,
-        segment: HorizontalSegmentRender,
-        ind_state: ChartExtensionState,
-        update_legend: bool = True,
-    ) -> None:
-        pm = self._chart.plot_manager
-        visible = ind_state.series_visibility.get(segment.key, ind_state.visible)
-        visible = visible and segment.visible
-        segment.visible = visible
-        pm.update_horizontal_segment(segment)
-        if segment.reference or not update_legend:
-            return
-        self._chart.legend.add_extension(segment.key, segment.label, segment.color)
-        self._chart.legend.update_color(segment.key, segment.color)
-        self._chart.legend.set_extension_visible(segment.key, visible)
-
-    def _draw_vertical_line(
-        self,
-        line: VerticalLineRender,
-        ind_state: ChartExtensionState,
-        update_legend: bool = True,
-    ) -> None:
-        visible = ind_state.series_visibility.get(line.key, ind_state.visible)
-        line.visible = visible and line.visible
-        self._chart.plot_manager.update_vertical_line(line)
-        if not update_legend:
-            return
-        self._chart.legend.add_extension(line.key, line.label, line.color)
-        self._chart.legend.update_color(line.key, line.color)
-        self._chart.legend.set_extension_visible(line.key, line.visible)
-
-    def _draw_horizontal_line(
-        self,
-        line: HorizontalLineRender,
-        ind_state: ChartExtensionState,
-    ) -> None:
-        visible = ind_state.series_visibility.get(line.key, ind_state.visible)
-        line.visible = visible and line.visible
-        self._chart.plot_manager.update_horizontal_line(line)
-
-    def _draw_polyline(
-        self,
-        polyline: PolylineRender,
-        ind_state: ChartExtensionState,
-        update_legend: bool = True,
-    ) -> None:
-        pm = self._chart.plot_manager
-        visible = ind_state.series_visibility.get(polyline.key, ind_state.visible)
-        polyline.visible = visible and polyline.visible
-        pm.update_polyline(polyline)
-        if polyline.reference or not update_legend:
-            return
-        self._chart.legend.add_extension(polyline.key, polyline.label, polyline.color)
-        self._chart.legend.update_color(polyline.key, polyline.color)
-        self._chart.legend.set_extension_visible(polyline.key, polyline.visible)
-
-    def _draw_axis_price_label(
-        self,
-        label: AxisPriceLabelRender,
-        ind_state: ChartExtensionState,
-    ) -> None:
-        visible = ind_state.series_visibility.get(label.key, ind_state.visible)
-        label.visible = visible and label.visible
-        self._chart.plot_manager.update_axis_price_label(label)
-
-    def _draw_markers(
-        self,
-        render: ChartExtensionRender,
-        ind_state: ChartExtensionState,
-        cleanup_keys: Iterable[str],
-    ) -> None:
-        pm = self._chart.plot_manager
-        marker_keys = {marker.key for marker in render.markers}
-        for marker in render.markers:
-            visible = ind_state.series_visibility.get(marker.key, ind_state.visible)
-            marker.visible = marker.visible and visible
-            pm.update_marker(marker)
-        for series_key in cleanup_keys:
-            if series_key not in marker_keys:
-                pm.remove_marker(series_key)
+        cleanup_keys = rendered_keys if drag else ind_state.series_keys
+        for key in cleanup_keys:
+            if key not in marker_keys:
+                pm.remove_marker(key)
 
     def _draw_preview_render(self, render_pass: ChartExtensionRenderPass) -> None:
         pm = self._chart.plot_manager
-        new_keys = self._render_keys(render_pass.render)
+        render = render_pass.render
+        new_keys = self._render_keys(render)
         for stale_key in self._preview_keys - new_keys:
             pm.remove_extension(stale_key)
-            pm.remove_marker(stale_key)
 
         with pm.preserving_viewport():
-            for series_render in render_pass.render.series:
-                pm.update_extension(
-                    series_render.key,
-                    series_render.values,
-                    series_render.color,
-                    series_render.line_width,
-                    series_render.line_style,
-                    series_render.render_target,
-                )
-                pm.set_visible(series_render.key, series_render.visible)
-            for segment in render_pass.render.segments:
-                pm.update_horizontal_segment(segment)
-            for vline in render_pass.render.vertical_lines:
-                pm.update_vertical_line(vline)
-            for hline in render_pass.render.horizontal_lines:
-                pm.update_horizontal_line(hline)
-            for polyline in render_pass.render.polylines:
-                pm.update_polyline(polyline)
-            for label in render_pass.render.axis_price_labels:
-                pm.update_axis_price_label(label)
-            for marker in render_pass.render.markers:
-                pm.update_marker(marker)
+            for primitive in render.iter_primitives():
+                pm.draw_primitive(primitive)
         self._preview_keys = new_keys
 
     def _clear_preview_render(self) -> None:
@@ -4416,19 +4269,11 @@ class MainWindow(QMainWindow):
         with pm.preserving_viewport():
             for key in self._preview_keys:
                 pm.remove_extension(key)
-                pm.remove_marker(key)
         self._preview_keys.clear()
         pm.refresh(preserve_view=True)
 
     def _render_keys(self, render: ChartExtensionRender) -> set[str]:
-        keys = {series.key for series in render.series}
-        keys.update(segment.key for segment in render.segments)
-        keys.update(line.key for line in render.vertical_lines)
-        keys.update(line.key for line in render.horizontal_lines)
-        keys.update(polyline.key for polyline in render.polylines)
-        keys.update(label.key for label in render.axis_price_labels)
-        keys.update(marker.key for marker in render.markers)
-        return keys
+        return {primitive.key for primitive in render.iter_primitives()}
 
     # ------------------------------------------------------------------
     # Chart interaction workflow
@@ -4839,41 +4684,12 @@ class MainWindow(QMainWindow):
         self,
         render_passes: list[ChartExtensionRenderPass],
     ) -> None:
-        active_series_keys: set[str] = {
-            series_render.key
-            for render_pass in render_passes
-            for series_render in render_pass.render.series
-        }
-        active_series_keys.update(
-            segment.key
-            for render_pass in render_passes
-            for segment in render_pass.render.segments
-        )
-        active_series_keys.update(
-            line.key
-            for render_pass in render_passes
-            for line in render_pass.render.vertical_lines
-        )
-        active_series_keys.update(
-            line.key
-            for render_pass in render_passes
-            for line in render_pass.render.horizontal_lines
-        )
-        active_series_keys.update(
-            polyline.key
-            for render_pass in render_passes
-            for polyline in render_pass.render.polylines
-        )
-        active_series_keys.update(
-            label.key
-            for render_pass in render_passes
-            for label in render_pass.render.axis_price_labels
-        )
-        active_marker_keys: set[str] = {
-            marker.key
-            for render_pass in render_passes
-            for marker in render_pass.render.markers
-        }
+        active_series_keys: set[str] = set()
+        active_marker_keys: set[str] = set()
+        for render_pass in render_passes:
+            for primitive in render_pass.render.iter_primitives():
+                keys = active_marker_keys if isinstance(primitive, MarkerRender) else active_series_keys
+                keys.add(primitive.key)
         active_marker_keys.update(self._refresh_chart_event_markers())
         pm = self._chart.plot_manager
         for series_key in pm.active_series_keys():
@@ -5127,23 +4943,21 @@ class MainWindow(QMainWindow):
             parent=self,
         )
         if dialog.exec() == ExtensionConfigDialog.DialogCode.Accepted:
-            duplicate = self._extension_runtime.apply_config(
-                series_key,
-                dialog.result_params(),
-                series=self._current_series,
-            )
+            duplicate = self._extension_runtime.apply_config(series_key, dialog.result_params())
             if duplicate is not None:
                 self._show_duplicate_extension_message(duplicate)
                 return
             self._reload_extensions(draw_bars=False)
 
-    def _show_duplicate_extension_message(self, series_key: str) -> None:
-        label = self._chart.legend.extension_text(series_key) or series_key
+    def _show_duplicate_extension_message(self, duplicate: ChartExtensionState) -> None:
+        label = next(
+            (text for key in duplicate.series_keys if (text := self._chart.legend.extension_text(key))),
+            extension_label(duplicate.name),
+        )
         show_information(
             self,
             "Indicator Already on Chart",
-            f"{label} is already on this chart. Use Configure on the existing line "
-            "to change its color or style.",
+            f"{label} is already on this chart. Use Configure on it to change its settings.",
         )
 
     def _on_extension_remove(self, series_key: str) -> None:
@@ -5575,9 +5389,7 @@ class MainWindow(QMainWindow):
         )
         if dialog.exec() == ExtensionConfigDialog.DialogCode.Accepted and not is_disabled(name):
             proposed = ChartExtensionState(name=name, params=dialog.result_params())
-            duplicate = self._extension_runtime.duplicate_series_key(
-                extension, proposed, self._current_series,
-            )
+            duplicate = self._extension_runtime.duplicate_extension(extension, proposed)
             if duplicate is not None:
                 self._show_duplicate_extension_message(duplicate)
                 return

@@ -26,6 +26,11 @@ and your `DrawingStore`. The framework constructs, discards, and may share
 instances freely, so any `self`-held state would bleed across drawings,
 symbols, and timeframes.
 
+Dialog-added indicators are limited to one instance per registered name by
+default. Override identity_params() to name the settings that distinguish
+instances, such as ("days",). ChoiceParam and FloatParam compare by value.
+Render keys must start with the extension's name.
+
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 EXTENSION CATEGORIES
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━

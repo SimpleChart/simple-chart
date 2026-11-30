@@ -46,6 +46,7 @@ from simplechart.api import (
     HorizontalLineRender as PublicHorizontalLineRender,
     HorizontalSegmentRender as PublicHorizontalSegmentRender,
     MarkerRender as PublicMarkerRender,
+    PolylineRender as PublicPolylineRender,
     SeriesRender as PublicSeriesRender,
     ToolIconLine as PublicToolIconLine,
     ToolIconSpec as PublicToolIconSpec,
@@ -88,6 +89,24 @@ def test_marker_render_is_price_chart_only() -> None:
     field_names = {field.name for field in fields(MarkerRender)}
 
     assert "render_target" not in field_names
+
+
+def test_render_iteration_keeps_positional_fields_and_sees_later_appends() -> None:
+    color = "#123456"
+    line = PublicSeriesRender("series", np.array([101.0]), "Series", color, 1.0)
+    segment = PublicHorizontalSegmentRender("segment", 0.0, 1.0, 101.0, "Segment", color, 1.0)
+    vertical = PublicVerticalLineRender("vertical", 1.0, "Vertical", color, 1.0)
+    horizontal = PublicHorizontalLineRender("horizontal", 101.0, "Horizontal", color, 1.0)
+    path = PublicPolylineRender("path", ((0.0, 100.0), (1.0, 101.0)), "Path", color, 1.0)
+    tag = PublicAxisPriceLabelRender("tag", 101.0, "101", color, "#ffffff")
+    marker = PublicMarkerRender("marker", 1.0, 101.0, "M", color)
+    render = PublicChartExtensionRender([line], [segment], [vertical], [horizontal], [path], [tag], [marker], 123, "Notice")
+    assert render.pending_history_start_ms == 123 and render.notice == "Notice"
+    assert list(render.iter_primitives()) == [line, segment, vertical, horizontal, path, tag, marker]
+
+    extra = PublicHorizontalLineRender("extra", 102.0, "Extra", color, 1.0)
+    render.horizontal_lines.append(extra)
+    assert list(render.iter_primitives()) == [line, segment, vertical, horizontal, extra, path, tag, marker]
 
 
 class _NoOpIndicator(ChartExtension):

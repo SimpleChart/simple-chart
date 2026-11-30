@@ -37,6 +37,9 @@ class RSIIndicator(ChartExtension):
     def label(self) -> str:
         return "Relative Strength Index (RSI)"
 
+    def identity_params(self) -> tuple[str, ...]:
+        return ("days",)
+
     def default_params(self) -> dict[str, Any]:
         return {
             "days":             14,        # RSI period in trading days

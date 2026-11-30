@@ -18,11 +18,10 @@ import threading
 from collections.abc import Callable, Iterator
 from datetime import UTC, date, datetime, time, timedelta, tzinfo
 from pathlib import Path
-from typing import Any, ClassVar, Self, cast
+from typing import Any, ClassVar, Self
 from zoneinfo import ZoneInfo
 
 import finplot as fplt
-import pyqtgraph as pg
 import pytest
 import yfinance as yf
 from PyQt6.QtCore import QDate, QPoint, Qt, QThread
@@ -66,6 +65,7 @@ from data.provider.credentials import (
     UnavailableCredentialStore,
 )
 from provider_support import startup_registry
+from simplechart.api import MarkerRender
 
 ET = ZoneInfo("America/New_York")
 _SYMBOL = "XBI"
@@ -2532,19 +2532,19 @@ def test_chart_event_settings_persist_and_update_markers_independently(
     assert window._cache.get_chart_event_visibility() == (True, True)
     assert len(plot.active_marker_keys()) == 1
     key = plot.active_marker_keys()[0]
-    assert plot._markers[key].toPlainText() == "E D"
+    assert plot._drawn[key][MarkerRender].item.toPlainText() == "E D"
     window._reload_extensions(draw_bars=False)
     assert plot.active_marker_keys() == [key]
     window._on_timeframe_changed(Timeframe.WEEKLY)
     _wait_terminal(qtbot, window)
     weekly_key, = plot.active_marker_keys()
-    assert plot._markers[weekly_key].toPlainText() == "E D"
+    assert plot._drawn[weekly_key][MarkerRender].item.toPlainText() == "E D"
     window._on_timeframe_changed(Timeframe.MIN5)
     _wait_terminal(qtbot, window)
     assert plot.active_marker_keys() == [key]
     set_options(False, True)
     assert window._cache.get_chart_event_visibility() == (False, True)
-    assert plot._markers[key].toPlainText() == "D"
+    assert plot._drawn[key][MarkerRender].item.toPlainText() == "D"
     set_options(False, False)
     assert plot.active_marker_keys() == []
 
@@ -2858,7 +2858,9 @@ def test_chart_event_settings_make_no_upcoming_earnings_requests(
     plot = window._chart.plot_manager
 
     def has_marker(text: str) -> bool:
-        return [cast(pg.TextItem, plot._markers[key]).toPlainText() for key in plot.active_marker_keys()] == [text]
+        return [
+            plot._drawn[key][MarkerRender].item.toPlainText() for key in plot.active_marker_keys()
+        ] == [text]
 
     try:
         _show(qtbot, window, Timeframe.DAILY)
@@ -3080,7 +3082,7 @@ def test_main_window_uses_reference_provider_for_all_six_capabilities(
     assert banner is not None and ">Oct 26</span>" in banner.text()
     plot = window._chart.plot_manager
     marker_key, = plot.active_marker_keys()
-    assert plot._markers[marker_key].toPlainText() == "E D"
+    assert plot._drawn[marker_key][MarkerRender].item.toPlainText() == "E D"
 
 
 def test_reference_provider_news_renders_utc_as_et_and_omits_year_one_time(

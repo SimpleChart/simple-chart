@@ -21,7 +21,7 @@ from app.controller import INITIAL_EXTENSIONS, MainWindow
 from chart.plot_manager import PlotManager
 from data.cache import Cache
 from data.models import Bar, OHLCVSeries, Timeframe
-from simplechart.api import AxisPriceLabelRender
+from simplechart.api import AxisPriceLabelRender, SeriesRender
 from test_basis_change import (  # noqa: F401  (fixture)
     _SYMBOL,
     _WEDNESDAY,
@@ -196,13 +196,13 @@ def test_the_tag_is_smaller_and_subtler_than_a_horizontal_line_tag(
     pm.update_axis_price_label(
         AxisPriceLabelRender("h", shown[-1].close, "1.00", "#ff9800", "#ffffff"),
     )
-    horizontal = pm._axis_price_labels["h"].text_item
+    horizontal = pm._drawn["h"][AxisPriceLabelRender].item
 
     tag = _tag(window)
     tag_height = tag.sceneBoundingRect().height()
-    horizontal_height = horizontal.sceneBoundingRect().height()  # type: ignore[attr-defined]
+    horizontal_height = horizontal.sceneBoundingRect().height()
     assert tag_height <= 0.7 * horizontal_height
-    assert tag.zValue() > horizontal.zValue()  # type: ignore[attr-defined]
+    assert tag.zValue() > horizontal.zValue()
 
 
 def test_the_tag_is_smaller_with_a_pixel_sized_system_font(
@@ -223,7 +223,7 @@ def test_the_tag_is_smaller_with_a_pixel_sized_system_font(
         pm.update_axis_price_label(
             AxisPriceLabelRender("h", shown[-1].close, "1.00", "#ff9800", "#ffffff"),
         )
-        horizontal: Any = pm._axis_price_labels["h"].text_item
+        horizontal: Any = pm._drawn["h"][AxisPriceLabelRender].item
 
         tag_size = QFontInfo(_tag(window).textItem.font()).pointSizeF()
         horizontal_size = QFontInfo(horizontal.textItem.font()).pointSizeF()
@@ -246,8 +246,9 @@ def test_the_line_stays_behind_indicator_lines_across_redraws(
 
     def behind() -> bool:
         line = pm._last_price_line
-        assert line is not None and pm._plots
-        return all(line.zValue() < item.zValue() for item in pm._plots.values())  # type: ignore[attr-defined]
+        plots = [items[SeriesRender].item for items in pm._drawn.values() if SeriesRender in items]
+        assert line is not None and plots
+        return all(line.zValue() < item.zValue() for item in plots)
 
     assert behind()
     _poll(qtbot, window, _at(10, 41), monkeypatch)
@@ -536,7 +537,7 @@ def test_horizontal_line_tags_stay_on_the_axis_and_hidden_stays_hidden(
     viewbox = _view(window)
     price = shown[-1].close
     pm.update_axis_price_label(AxisPriceLabelRender("h", price, "1.00", "#ff9800", "#ffffff"))
-    tag: Any = pm._axis_price_labels["h"].text_item
+    tag: Any = pm._drawn["h"][AxisPriceLabelRender].item
     assert isinstance(tag, pg.TextItem)
 
     def on_axis() -> bool:
