@@ -3116,6 +3116,7 @@ class MainWindow(QMainWindow):
         self._chart_load_pending = True
         self._chart.clear_all()
         self._chart.legend.clear_all()
+        self._update_extension_notice([])
         self._app_header.set_symbol(self._state.symbol)
         if self._details_quote is not None and not self._is_current_level1_request(self._details_quote[0]):
             self._symbol_details.retain_quote()
@@ -3617,7 +3618,7 @@ class MainWindow(QMainWindow):
                 f"Older history could not be loaded: {message} "
                 "It will be retried on the next load."
             )
-            status_bar.showMessage(self._history_status_message)
+            status_bar.showMessage(self._chart_status_text(self._history_status_message))
 
     def _flush_held_history_merge(self) -> None:
         """
@@ -3737,9 +3738,9 @@ class MainWindow(QMainWindow):
         if (
             status_bar is not None
             and self._history_status_message is not None
-            and status_bar.currentMessage() == self._history_status_message
+            and status_bar.currentMessage() == self._chart_status_text(self._history_status_message)
         ):
-            status_bar.clearMessage()
+            status_bar.showMessage(self._chart_status_text())
         self._history_status_message = None
 
     def _on_fetch_done(
@@ -3804,7 +3805,7 @@ class MainWindow(QMainWindow):
             status_bar = self.statusBar()
             if status_bar is not None:
                 self._history_status_message = "Loading indicators..."
-                status_bar.showMessage(self._history_status_message)
+                status_bar.showMessage(self._chart_status_text(self._history_status_message))
         self._symbol_bar.set_symbol(series.symbol, preserve_edit=True)
         self._watchlist.set_active_symbol(series.symbol)
         request = self._current_chart_request
@@ -3886,7 +3887,7 @@ class MainWindow(QMainWindow):
         status_bar = self.statusBar()
         if status_bar is not None:
             self._history_status_message = "Loading older history..."
-            status_bar.showMessage(self._history_status_message)
+            status_bar.showMessage(self._chart_status_text(self._history_status_message))
         thread.start()
 
     def _settled_chart(self) -> tuple[_ChartLoadRequest, OHLCVSeries] | None:
@@ -4659,23 +4660,23 @@ class MainWindow(QMainWindow):
         status_bar = self.statusBar()
         if status_bar is None:
             return
-        if not series.bars:
-            if status_bar.currentMessage() == self._bar_correction_notice:
-                status_bar.clearMessage()
-            self._bar_correction_notice = None
-            return
 
-        route = self._route_for_symbol(series.symbol)
-        conflict_count = self._cache.count_bar_correction_conflicts(
-            route.cache_namespace,
-            series.symbol,
-            series.timeframe,
-            int(series.bars[0].timestamp.timestamp() * 1000),
-            int(series.bars[-1].timestamp.timestamp() * 1000),
-        )
+        conflict_count = 0
+        if series.bars:
+            route = self._route_for_symbol(series.symbol)
+            conflict_count = self._cache.count_bar_correction_conflicts(
+                route.cache_namespace,
+                series.symbol,
+                series.timeframe,
+                int(series.bars[0].timestamp.timestamp() * 1000),
+                int(series.bars[-1].timestamp.timestamp() * 1000),
+            )
         if conflict_count == 0:
-            if status_bar.currentMessage() == self._bar_correction_notice:
-                status_bar.clearMessage()
+            if (
+                self._bar_correction_notice is not None
+                and status_bar.currentMessage() == self._chart_status_text(self._bar_correction_notice)
+            ):
+                status_bar.showMessage(self._chart_status_text())
             self._bar_correction_notice = None
             return
 
@@ -4684,7 +4685,10 @@ class MainWindow(QMainWindow):
         self._bar_correction_notice = (
             f"{conflict_count} {noun} {verb} review in Settings > Data Quality."
         )
-        status_bar.showMessage(self._bar_correction_notice)
+        status_bar.showMessage(self._chart_status_text(self._bar_correction_notice))
+
+    def _chart_status_text(self, message: str | None = None) -> str:
+        return " ".join(text for text in (self._extension_notice, message) if text)
 
     def _update_extension_notice(
         self,
@@ -4703,16 +4707,20 @@ class MainWindow(QMainWindow):
             for render_pass in render_passes
             if render_pass.render.notice and not is_disabled(render_pass.state.name)
         ]
-        notice = " ".join(notices) if notices else None
-        if notice is None:
-            if (
-                self._extension_notice is not None
-                and status_bar.currentMessage() == self._extension_notice
-            ):
-                status_bar.clearMessage()
-        elif notice != status_bar.currentMessage():
-            status_bar.showMessage(notice)
-        self._extension_notice = notice
+        current = status_bar.currentMessage()
+        other = next(
+            (
+                message for message in (self._history_status_message, self._bar_correction_notice)
+                if message and current == self._chart_status_text(message)
+            ),
+            None,
+        )
+        had_notice = self._extension_notice is not None and (
+            other is not None or current == self._extension_notice
+        )
+        self._extension_notice = " ".join(notices) or None
+        if self._extension_notice is not None or had_notice:
+            status_bar.showMessage(self._chart_status_text(other))
 
     def _remove_stale_extension_renders(
         self,
@@ -5407,8 +5415,8 @@ class MainWindow(QMainWindow):
         for the selected type, then add the new extension to state and
         redraw.
         """
-        entries: dict[str, tuple[ChartExtension, str]] = {}
-        for name in sorted(all_extensions()):
+        entries: list[tuple[str, str, ChartExtension]] = []
+        for name in all_extensions():
             extension = guarded_extension(name)
             if extension is None:
                 continue
@@ -5416,15 +5424,16 @@ class MainWindow(QMainWindow):
                 continue
             label = call_extension(name, extension.label, check=checked_name)
             if label is not None:
-                entries[name] = (extension, label)
+                entries.append((label, name, extension))
         if not entries:
             return
 
+        entries.sort(key=lambda entry: (entry[0].casefold(), entry[1]))
         menu = QMenu(self)
         # Map action -> (name, instance) so we can look up the selection.
         actions = {
             menu.addAction(label): (name, extension)
-            for name, (extension, label) in entries.items()
+            for label, name, extension in entries
         }
         action = menu.exec(QCursor.pos())
         if action not in actions:

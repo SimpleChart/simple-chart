@@ -119,8 +119,8 @@ def test_smoothing_keeps_key_but_does_not_change_daily_or_weekly_values(
     key = f"{name}_2"
     regular = indicator.render(series, params).series
     smoothed = indicator.render(series, params | {"smooth_intraday": True}).series
-    assert [(line.key, line.label) for line in regular] == [(key, f"{name.upper()} 2")]
-    assert [(line.key, line.label) for line in smoothed] == [(key, f"{name.upper()} 2")]
+    assert [(line.key, line.label) for line in regular] == [(key, f"Daily {name.upper()} 2")]
+    assert [(line.key, line.label) for line in smoothed] == [(key, f"Daily {name.upper()} 2")]
     np.testing.assert_array_equal(smoothed[0].values, regular[0].values)
 
 
@@ -169,7 +169,7 @@ def test_main_window_configures_smoothing_on_the_existing_sma_line(
     pm = window._chart.plot_manager
     regular_plot = pm._drawn["sma_50"][SeriesRender].item
     regular_label = labels["sma_50"]
-    assert list(labels) == ["sma_50"] and regular_label.text() == "SMA 50"
+    assert list(labels) == ["sma_50"] and regular_label.text() == "Daily SMA 50"
     np.testing.assert_allclose(plotted["sma_50"], [10.4, 10.2])
 
     def select_action(menu: QMenu, *args: Any) -> QAction:
@@ -196,7 +196,7 @@ def test_main_window_configures_smoothing_on_the_existing_sma_line(
     assert window._state.extensions == [sma]
     assert sma.params["days"] == 50 and sma.params["smooth_intraday"] is True
     assert sma.params["color"] == "#123456"
-    assert labels == {"sma_50": regular_label} and regular_label.text() == "SMA 50"
+    assert labels == {"sma_50": regular_label} and regular_label.text() == "Daily SMA 50"
     assert pm._active_keys(SeriesRender) == ["sma_50"]
     assert pm._drawn["sma_50"][SeriesRender].item is regular_plot
     np.testing.assert_allclose(plotted["sma_50"], [10 + 0.4 * 30 / 390, 10.2])
@@ -212,7 +212,7 @@ def test_main_window_configures_smoothing_on_the_existing_sma_line(
     monkeypatch.setattr(ExtensionConfigDialog, "exec", edit_period)
     qtbot.mouseClick(regular_label, Qt.MouseButton.RightButton)
     assert sma.params["days"] == 49 and sma.params["smooth_intraday"] is True
-    assert list(labels) == ["sma_49"] and labels["sma_49"].text() == "SMA 49"
+    assert list(labels) == ["sma_49"] and labels["sma_49"].text() == "Daily SMA 49"
     np.testing.assert_allclose(plotted["sma_49"], [10 + (20 / 49) * 30 / 390, 10 + 10 / 49])
 
     qtbot.mouseClick(labels["sma_49"], Qt.MouseButton.RightButton)

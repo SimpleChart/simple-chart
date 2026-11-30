@@ -237,8 +237,10 @@ def _equal_bits(actual: np.ndarray, expected: np.ndarray) -> np.ndarray:
 
 
 
-@pytest.mark.parametrize(("name", "label"), [("sma", "SMA 50"), ("ema", "EMA 20"), ("rsi", "rsi_14")])
-def test_default_legend_labels_match_head(name: str, label: str) -> None:
+@pytest.mark.parametrize(("name", "label"), [
+    ("sma", "Daily SMA 50"), ("ema", "Daily EMA 20"), ("rsi", "Daily RSI 14"),
+])
+def test_daily_default_legend_labels(name: str, label: str) -> None:
     extension = get_extension(name)
     series = OHLCVSeries("TEST", Timeframe.DAILY, [])
     assert extension.render(series, extension.default_params()).series[0].label == label

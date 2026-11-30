@@ -81,7 +81,7 @@ def test_main_window_rejects_duplicate_add_even_with_smoothing_enabled(
     window._on_add_extension()
     (existing,) = window._state.extensions
     key = f"{name}_{existing.params['days']}"
-    label = f"{name.upper()} {existing.params['days']}"
+    label = f"Daily {name.upper()} {existing.params['days']}"
     legend_entry = window._chart.legend._labels[key]
     drawn = window._chart.plot_manager._drawn
     plot = drawn[key][SeriesRender].item
@@ -126,7 +126,7 @@ def test_main_window_rejects_configure_collision_and_accepts_color_and_days_edit
     assert window._state.extensions == [first, second]
     assert first.params == first_params and second.params == second_params
     assert window._chart.legend._labels == labels
-    assert len(messages) == 1 and messages[0].startswith("SMA 200 is already on this chart.")
+    assert len(messages) == 1 and messages[0].startswith("Daily SMA 200 is already on this chart.")
 
     def pick_color(*_args: object) -> QColor:
         return QColor("#123456")
@@ -242,7 +242,7 @@ def test_main_window_rejects_second_pivot_points_with_different_method(
 ) -> None:
     if drawn:
         _render_daily(window)
-    _select_add_menu_item(monkeypatch, "Pivot Points")
+    _select_add_menu_item(monkeypatch, "Daily Pivot Points")
     method = "standard"
 
     def accept(dialog: ExtensionConfigDialog) -> QDialog.DialogCode:
@@ -262,7 +262,7 @@ def test_main_window_rejects_second_pivot_points_with_different_method(
     assert window._state.extensions == [existing]
     assert existing.params["method"].value == "standard"
     assert messages == [
-        "Pivot Points is already on this chart. Use Configure on it to change its settings.",
+        "Daily Pivot Points is already on this chart. Use Configure on it to change its settings.",
     ]
 
 
@@ -290,7 +290,7 @@ def test_main_window_rejects_same_days_when_hidden_or_before_chart_loads(
     window._on_add_extension()
 
     assert window._state.extensions == [existing]
-    label = "SMA 50" if drawn else get_extension("sma").label()
+    label = "Daily SMA 50" if drawn else get_extension("sma").label()
     assert messages == [f"{label} is already on this chart. Use Configure on it to change its settings."]
 
 

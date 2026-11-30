@@ -31,7 +31,7 @@ def test_legacy_compute_output_adapts_to_indicator_render() -> None:
         "rsi_14_ref_overbought",
         "rsi_14_ref_oversold",
     ]
-    assert render.series[0].label == "rsi_14"
+    assert render.series[0].label == "Daily RSI 14"
     assert render.series[0].color == "#DA70D6"
     assert render.series[0].line_width == 1.0
     assert render.series[0].line_style == "solid"
@@ -152,7 +152,7 @@ def test_pivot_points_render_standard_horizontal_segments() -> None:
     assert len(render.segments) == 21
     assert len(render.markers) == 21
     assert render.segments[0].key == "pivot_points"
-    assert render.segments[0].label == "Pivot Points"
+    assert render.segments[0].label == "Daily Pivot Points"
     assert render.segments[0].x_start == 16.55
     assert render.segments[0].x_end == 17.45
     assert render.segments[0].y_value == 119.0

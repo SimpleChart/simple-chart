@@ -1,18 +1,13 @@
 """
 indicators/sma.py
 
-Simple Moving Average indicator.
+Simple moving averages: Daily SMA (trading days) and SMA (chart bars). Both
+use the same formula; period_unit() decides what it counts. Each instance is
+one line, so several lengths are several instances.
 
-One SMAIndicator instance represents one MA line on the chart. To display
-multiple MAs (e.g. 50-day and 200-day simultaneously), the controller adds
-two separate instances with different "days" params. The registry maps the
-name "sma" to this class; the chart distinguishes individual lines by the
-series key returned from compute() — e.g. "sma_50" vs "sma_200".
-
-The "days" parameter counts trading sessions. Each intraday value averages
-the prior completed daily closes in the window and the current bar's close.
-Each weekly value uses the latest daily close in that week, including the
-forming daily row when available.
+Daily SMA: each intraday value averages the prior completed daily closes in
+the window and the current bar's close. Each weekly value uses the latest
+daily close in that week, including the forming daily row when available.
 """
 
 from typing import Any
@@ -37,7 +32,7 @@ class SMAIndicator(ChartExtension):
         return "sma"
 
     def label(self) -> str:
-        return "Simple Moving Average"
+        return "Daily Simple Moving Average"
 
     def identity_params(self) -> tuple[str, ...]:
         return ("days",)
@@ -45,9 +40,7 @@ class SMAIndicator(ChartExtension):
     def default_params(self) -> dict[str, Any]:
         return {
             "days": 50,
-            "color": "#00BFFF",
-            "line_width": 1.0,
-            "line_style": ChoiceParam("solid", LINE_STYLE_OPTIONS),
+            **_line_params("#00BFFF"),
             "smooth_intraday": False,
         }
 
@@ -55,7 +48,7 @@ class SMAIndicator(ChartExtension):
         return PeriodUnit.DAYS
 
     def legend_label(self, series_key: str, params: dict[str, Any]) -> str:
-        return f"SMA {series_key[4:]}"
+        return f"Daily SMA {int(params['days'])}"
 
     def lookback_periods(self, params: dict[str, Any]) -> int | None:
         # A window SMA is exact once its full window of bars is loaded.
@@ -80,6 +73,43 @@ class SMAIndicator(ChartExtension):
         return {f"sma_{days}": values}
 
 
+class BarsSMAIndicator(ChartExtension):
+
+    def name(self) -> str:
+        return "sma_bars"
+
+    def label(self) -> str:
+        return "Simple Moving Average"
+
+    def identity_params(self) -> tuple[str, ...]:
+        return ("bars",)
+
+    def default_params(self) -> dict[str, Any]:
+        return {"bars": 20, **_line_params("#14B8A6")}
+
+    def legend_label(self, series_key: str, params: dict[str, Any]) -> str:
+        return f"SMA {int(params['bars'])}"
+
+    def lookback_periods(self, params: dict[str, Any]) -> int | None:
+        return int(params["bars"])
+
+    def compute(
+        self,
+        series: OHLCVSeries,
+        params: dict[str, Any],
+    ) -> dict[str, np.ndarray]:
+        bars = int(params["bars"])
+        return {f"sma_bars_{bars}": _sma(self.period_view(series, params), bars)}
+
+
+def _line_params(color: str) -> dict[str, Any]:
+    return {
+        "color": color,
+        "line_width": 1.0,
+        "line_style": ChoiceParam("solid", LINE_STYLE_OPTIONS),
+    }
+
+
 def _sma(view: PeriodView, period: int) -> np.ndarray:
     if period == 1:
         return view.current.copy()
@@ -96,3 +126,4 @@ def _sma(view: PeriodView, period: int) -> np.ndarray:
 
 
 register_extension(SMAIndicator)
+register_extension(BarsSMAIndicator)

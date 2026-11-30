@@ -35,7 +35,7 @@ class PivotPointsIndicator(ChartExtension):
         return 0
 
     def label(self) -> str:
-        return "Pivot Points"
+        return "Daily Pivot Points"
 
     def default_params(self) -> dict[str, Any]:
         return {
@@ -61,6 +61,10 @@ class PivotPointsIndicator(ChartExtension):
         series: OHLCVSeries,
         params: dict[str, Any],
     ) -> ChartExtensionRender:
+        label = self.label()
+        if series.timeframe.value == "weekly":
+            return ChartExtensionRender(notice=f"{label} is not drawn on weekly charts.")
+
         method = _method_value(params["method"])
         periods = int(params["periods"])
         daily_bars = _daily_bars_for(series, params)
@@ -97,7 +101,7 @@ class PivotPointsIndicator(ChartExtension):
                         x_start=segment_range.x_start,
                         x_end=segment_range.x_end,
                         y_value=levels[level],
-                        label="Pivot Points",
+                        label=label,
                         color=color,
                         line_width=line_width,
                         line_style=line_style,

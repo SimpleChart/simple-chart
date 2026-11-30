@@ -33,7 +33,7 @@ class RSIIndicator(ChartExtension):
         return "rsi"
 
     def label(self) -> str:
-        return "Relative Strength Index (RSI)"
+        return "Daily Relative Strength Index (RSI)"
 
     def identity_params(self) -> tuple[str, ...]:
         return ("days",)
@@ -51,6 +51,9 @@ class RSIIndicator(ChartExtension):
 
     def period_unit(self) -> PeriodUnit:
         return PeriodUnit.DAYS
+
+    def legend_label(self, series_key: str, params: dict[str, Any]) -> str:
+        return f"Daily RSI {int(params['days'])}"
 
     def lookback_periods(self, params: dict[str, Any]) -> int | None:
         # Wilder smoothing forgets its seed half as fast as an EMA (alpha = 1/p

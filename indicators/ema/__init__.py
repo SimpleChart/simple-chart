@@ -35,7 +35,7 @@ class EMAIndicator(ChartExtension):
         return "ema"
 
     def label(self) -> str:
-        return "Exponential Moving Average"
+        return "Daily Exponential Moving Average"
 
     def identity_params(self) -> tuple[str, ...]:
         return ("days",)
@@ -53,7 +53,7 @@ class EMAIndicator(ChartExtension):
         return PeriodUnit.DAYS
 
     def legend_label(self, series_key: str, params: dict[str, Any]) -> str:
-        return f"EMA {series_key[4:]}"
+        return f"Daily EMA {int(params['days'])}"
 
     def lookback_periods(self, params: dict[str, Any]) -> int | None:
         # The recurrence never fully forgets its seed; after this many periods
