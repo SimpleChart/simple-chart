@@ -23,6 +23,7 @@ whatever types appear there, this dialog must handle.
 
 from typing import Any
 
+from PyQt6 import sip
 from PyQt6.QtGui import QColor
 from PyQt6.QtWidgets import (
     QCheckBox,
@@ -110,6 +111,14 @@ class ExtensionConfigDialog(QDialog):
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
+        try:
+            self._build_form(extension_label, params)
+        except Exception:
+            # A failed constructor leaves a Qt child owned by the window.
+            sip.delete(self)
+            raise
+
+    def _build_form(self, extension_label: str, params: dict[str, Any]) -> None:
         self.setWindowTitle(f"Configure: {extension_label}")
         self.setMinimumWidth(300)
         layout = build_dialog_content(

@@ -26,10 +26,13 @@ and your `DrawingStore`. The framework constructs, discards, and may share
 instances freely, so any `self`-held state would bleed across drawings,
 symbols, and timeframes.
 
-Dialog-added indicators are limited to one instance per registered name by
-default. Override identity_params() to name the settings that distinguish
-instances, such as ("days",). ChoiceParam and FloatParam compare by value.
+Registration checks that name() and label() return non-empty strings and
+default_params() returns a dict with string keys. identity_params() returns
+a tuple of keys from that dict. Dialog-added indicators default to one
+instance per registered name. Return keys such as ("days",) to distinguish
+instances by settings. ChoiceParam and FloatParam compare by value.
 Render keys must start with the extension's name.
+A returned extension_name must be the answering extension's registered name as a plain str.
 Line series and fill boundaries align one value per loaded bar. When an
 extension's drawing data causes a failure, the host turns off the extension
 for the session and clears its drawings.
@@ -95,14 +98,16 @@ HISTORY WHILE A CHART IS LOADING
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
 A first load renders recent bars, then adds the rest of the history window
-in the background. history_lookback_days(params) says how many trading days
-of bars an extension needs before the first visible bar for exact output.
+in the background. lookback_periods(params) declares how many prior values
+the extension needs in the unit returned by period_unit(). Days extensions
+use daily references on intraday and weekly charts. When lookback_periods()
+returns None, history_lookback_days(params) remains the trading-day fallback.
 The first fetch is sized to cover the longest lookback on the chart (up to
 a cap), and while history loads an extension renders as soon as the loaded
 bars cover its lookback. None (the default) means "any older bar may
 matter": not rendered or hit-tested until the full window arrives.
 
-    def history_lookback_days(self, params: dict[str, Any]) -> int | None:
+    def lookback_periods(self, params: dict[str, Any]) -> int | None:
         return int(params["days"])   # a window average needs its window
         # return 0 for price-only lines or values from daily reference bars
 
@@ -119,6 +124,29 @@ ChartExtensionRender.notice is a short status-bar message about content the
 extension chose not to draw on this chart (for example an AVWAP anchored too
 far back for an intraday chart); the chart clears it once no extension
 reports one.
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+PERIOD VIEWS AND LEGEND LABELS
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+period_unit() defaults to PeriodUnit.BARS. Override it with PeriodUnit.DAYS
+to use daily closes and the chart bar's live price, or the week's last
+daily close on weekly charts. Call self.period_view(series, params) to
+build the view for the extension's unit. Its arrays are read-only.
+history is oldest-first. The remaining fields align with the chart:
+counts indexes the end of completed history and current holds the live
+price. contiguous_from gives the start of consecutive history. unbroken
+marks rows whose entire history is usable by a recurrence.
+
+ready(prior) marks rows with enough consecutive prior values.
+rolling(n, fn) passes 2D chunks of n-value windows to fn, which returns
+one value per row. prior_close() evaluates the same rows as of their
+previous close, keeping the live row's gap constraints. Pass a formula
+taking a PeriodView to smooth_intraday(formula, view, series) to blend
+from its previous-close value on intraday charts.
+
+legend_label(series_key, params) defaults to the series key and controls
+labels created by the default render method.
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 EXPORTS
@@ -168,6 +196,9 @@ EXPORTS
                                prices and volumes, built once per series and
                                cached; treat series.bars as immutable
   SeriesArrays                 Return type of series_arrays()
+  PeriodUnit                   DAYS or BARS
+  PeriodView                   Read-only history and chart-aligned inputs
+  smooth_intraday              Blend a formula from the previous close
 """
 
 from simplechart.extensions._base import (
@@ -199,6 +230,7 @@ from simplechart.extensions._base import (
     ToolIconSpec,                # declarative toolbar icon for a tool
     VerticalLineRender,         # full-height vertical line render primitive
 )
+from simplechart.extensions._period import PeriodUnit, PeriodView, smooth_intraday
 from simplechart.extensions._registry import (
     all_extensions,
     get_extension,
@@ -251,6 +283,8 @@ __all__: list[str] = [
     "LINE_STYLE_OPTIONS",
     "MarkerRender",
     "OHLCVSeries",
+    "PeriodUnit",
+    "PeriodView",
     "PolylineRender",
     "RENDER_CHART",
     "SeriesArrays",
@@ -262,6 +296,7 @@ __all__: list[str] = [
     "register_extension",
     "register_store_handler",
     "series_arrays",
+    "smooth_intraday",
     "all_extensions",
     "get_extension",
     "timestamp_ms_to_bar_index",

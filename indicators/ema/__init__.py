@@ -14,16 +14,16 @@ from typing import Any
 
 import numpy as np
 
-from data.models import Timeframe
-from indicators._day_based import project_daily_references
 from indicators.ema._kernel import ema as _ema_kernel
 from simplechart.api import (
     ChoiceParam,
     ChartExtension,
     LINE_STYLE_OPTIONS,
     OHLCVSeries,
-    bars_for_n_days,
+    PeriodUnit,
+    PeriodView,
     register_extension,
+    smooth_intraday,
 )
 
 _CONVERGENCE_PERIODS = 4
@@ -49,7 +49,13 @@ class EMAIndicator(ChartExtension):
             "smooth_intraday": False,
         }
 
-    def history_lookback_days(self, params: dict[str, Any]) -> int | None:
+    def period_unit(self) -> PeriodUnit:
+        return PeriodUnit.DAYS
+
+    def legend_label(self, series_key: str, params: dict[str, Any]) -> str:
+        return f"EMA {series_key[4:]}"
+
+    def lookback_periods(self, params: dict[str, Any]) -> int | None:
         # The recurrence never fully forgets its seed; after this many periods
         # the seed's weight is (1 - 2 / (p + 1)) ** (4p) ~= e**-8, so values on
         # the visible bars match full-history values.
@@ -60,19 +66,38 @@ class EMAIndicator(ChartExtension):
         series: OHLCVSeries,
         params: dict[str, Any],
     ) -> dict[str, np.ndarray]:
-        days: int = int(params["days"])
-        smooth_intraday: bool = params.get("smooth_intraday", False)
-        if series.timeframe != Timeframe.DAILY:
-            values = project_daily_references(
-                "ema", series, params.get("_daily_bars") or [], days,
-                params.get("_daily_reference_start"),
-                smooth_intraday=smooth_intraday,
-            )
-        else:
-            period = bars_for_n_days(days, series.timeframe)
-            closes = np.array([b.close for b in series.bars], dtype=float)
-            values = _ema_kernel(closes, period)
+        days = int(params["days"])
+        view = self.period_view(series, params)
+
+        def formula(rows: PeriodView) -> np.ndarray:
+            return _ema(rows, days)
+
+        values = (
+            smooth_intraday(formula, view, series)
+            if params.get("smooth_intraday", False)
+            else formula(view)
+        )
         return {f"ema_{days}": values}
+
+
+def _ema(view: PeriodView, period: int) -> np.ndarray:
+    if period == 1:
+        return view.current.copy()
+    values = np.full(len(view.current), np.nan)
+    if period < 1:
+        return values
+    ready = np.flatnonzero(view.ready(period - 1) & view.unbroken)
+    counts = view.counts[ready]
+    seed = counts == period - 1
+    if seed.any():
+        values[ready[seed]] = (view.history[:period - 1].sum() + view.current[ready[seed]]) / period
+
+    warmed = ~seed
+    if warmed.any():
+        prior_ema = _ema_kernel(view.history, period)[counts[warmed] - 1]
+        k = 2.0 / (period + 1)
+        values[ready[warmed]] = k * view.current[ready[warmed]] + (1.0 - k) * prior_ema
+    return values
 
 
 register_extension(EMAIndicator)

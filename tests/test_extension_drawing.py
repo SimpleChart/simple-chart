@@ -13,7 +13,9 @@ from PyQt6.QtWidgets import QApplication
 import app.controller as controller
 from app.controller import MainWindow
 from app.state import ChartExtensionState
-from plugin_faults import fault_plugin_source, isolated_plugin_state, plugin_module, write_plugin
+from plugin_faults import (
+    fault_plugin_source, isolated_extension_case, isolated_plugin_state, plugin_module, write_plugin,
+)
 from simplechart.api import (
     AxisPriceLabelRender,
     ChartExtensionRender,
@@ -348,63 +350,84 @@ _BAD_FIELDS = [
 ]
 
 
-@pytest.mark.parametrize(
-    "kind,field,value", [pytest.param(*case, id=f"{case[0]}-{case[1]}-{i}") for i, case in enumerate(_BAD_FIELDS)],
-)
+@pytest.mark.parametrize("kind", _PRIMITIVES)
 def test_bad_primitive_cannot_escape_draw_paint_view_change_or_refresh(
-    kind: str, field: str, value: object, drawing_window: MainWindow,
+    kind: str, drawing_window: MainWindow,
     plugins: tuple[ModuleType, ModuleType], monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     window = drawing_window
     fault, healthy = plugins
 
-    def malformed(series: OHLCVSeries) -> ChartExtensionRender:
-        count = len(series.bars)
-        primitive = _primitives(fault.KEY, count)[kind]
-        bad_value = value
-        if isinstance(value, np.ndarray) and len(value) > 1:
-            bad_value = np.resize(value, (count, *value.shape[1:]))
-        if kind == "fills" and field == "color" and isinstance(value, list) and len(value) > 1:
-            bad_value = [_COLOR] * (count - len(value)) + value
-        setattr(primitive, field, bad_value)
-        return ChartExtensionRender(**{kind: [primitive]})
+    def check_field(field: str, value: object) -> None:
+        def malformed(series: OHLCVSeries) -> ChartExtensionRender:
+            count = len(series.bars)
+            primitive = _primitives(fault.KEY, count)[kind]
+            bad_value = value
+            if isinstance(value, np.ndarray) and len(value) > 1:
+                bad_value = np.resize(value, (count, *value.shape[1:]))
+            if kind == "fills" and field == "color" and isinstance(value, list) and len(value) > 1:
+                bad_value = [_COLOR] * (count - len(value)) + value
+            setattr(primitive, field, bad_value)
+            return ChartExtensionRender(**{kind: [primitive]})
 
-    monkeypatch.setattr(fault, "_render", malformed)
-    _set_extensions(window, _FAULT, _HEALTHY)
-    window._reload_extensions(draw_bars=False)
-    _assert_clean(window, [])
-    assert healthy.KEY in window._chart.legend._labels
-    _exercise_view(window)
+        with monkeypatch.context() as patch:
+            patch.setattr(fault, "_render", malformed)
+            _set_extensions(window, _FAULT, _HEALTHY)
+            window._reload_extensions(draw_bars=False)
+            _assert_clean(window, [])
+            assert healthy.KEY in window._chart.legend._labels
+            _exercise_view(window)
+
+    for index, (primitive, field, value) in enumerate(_BAD_FIELDS):
+        if primitive != kind:
+            continue
+        with isolated_extension_case(
+            f"committed draw, paint, view change and refresh, {kind}.{field}={value!r} (case {index})"
+        ):
+            assert window._chart.plot_manager.drawn_renders() == []
+            assert window._chart.legend._labels == {}
+            check_field(field, value)
+            assert not window._extension_cleanup_scheduled
+            for dialog in _notice_dialogs(window):
+                dialog.close()
+            _set_extensions(window)
+            window._reload_extensions(draw_bars=False)
 
 
-@pytest.mark.parametrize("kind", _PRIMITIVES)
 @pytest.mark.parametrize("mode", ["committed", "preview"])
 def test_shared_key_drops_only_the_omitted_type(
-    kind: str, mode: str, render_window: MainWindow,
+    mode: str, render_window: MainWindow,
 ) -> None:
     window = render_window
     plot = window._chart.plot_manager
-    primitives = _primitives("shared", 2)
-    drop = primitives[kind]
-    sibling_kind = "vertical_lines" if kind == "series" else "series"
-    sibling = primitives[sibling_kind]
-    full = _render_pass(ChartExtensionRender(**{kind: [drop], sibling_kind: [sibling]}))
-    retained = _render_pass(ChartExtensionRender(**{sibling_kind: [sibling]}))
     draw = window._draw_extension_render if mode == "committed" else window._draw_preview_render
 
-    draw(full)
-    dropped_item = plot._drawn["shared"][type(drop)].item
-    assert dropped_item.scene() is not None
-    draw(retained)
-    if mode == "committed":
-        window._remove_stale_extension_renders([retained])
-    assert dropped_item.scene() is None
-    assert set(plot._drawn["shared"]) == {type(sibling)}
-    assert plot._drawn["shared"][type(sibling)].item.scene() is not None
-    assert ("shared" in window._chart.legend._labels) == (mode == "committed")
-    if mode == "preview":
-        window._clear_preview_render()
-        assert plot.drawn_renders() == []
+    for kind in _PRIMITIVES:
+        with isolated_extension_case(f"{mode} draw cleanup, omitted primitive {kind}"):
+            assert plot.drawn_renders() == []
+            assert window._chart.legend._labels == {}
+            primitives = _primitives("shared", 2)
+            drop = primitives[kind]
+            sibling_kind = "vertical_lines" if kind == "series" else "series"
+            sibling = primitives[sibling_kind]
+            full = _render_pass(ChartExtensionRender(**{kind: [drop], sibling_kind: [sibling]}))
+            retained = _render_pass(ChartExtensionRender(**{sibling_kind: [sibling]}))
+
+            draw(full)
+            dropped_item = plot._drawn["shared"][type(drop)].item
+            assert dropped_item.scene() is not None
+            draw(retained)
+            if mode == "committed":
+                window._remove_stale_extension_renders([retained])
+            assert dropped_item.scene() is None
+            assert set(plot._drawn["shared"]) == {type(sibling)}
+            assert plot._drawn["shared"][type(sibling)].item.scene() is not None
+            assert ("shared" in window._chart.legend._labels) == (mode == "committed")
+            if mode == "preview":
+                window._clear_preview_render()
+                assert plot.drawn_renders() == []
+            else:
+                window._remove_stale_extension_renders([])
 
 
 def test_legend_removed_with_last_owner_even_when_non_legend_siblings_stay(

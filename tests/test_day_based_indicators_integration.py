@@ -220,7 +220,7 @@ def test_sma_200_renders_on_view_only_request_and_avwap_still_loads_older_histor
     floor = controller._history_start(timeframe, window._selected_route.aggregator, now)
     expected_start = controller._recent_history_start(timeframe, floor, now, 0)
     first_request = next(start for tf, start, _ in source.calls if tf == timeframe)
-    assert (request.lookback_days, first_request) == (0, expected_start)
+    assert (request.lookback_bars, first_request) == (0, expected_start)
     [(last_bar, pending, last_value)] = recent
     assert pending is None
     prior = [
@@ -352,7 +352,7 @@ def test_weekly_load_fetches_daily_floor_without_requesting_indicator_history(
     now = _FixedDateTime.now(tz=UTC)
     assert (Timeframe.DAILY, source.floor, now) in source.calls
     request = window._current_chart_request
-    assert request is not None and request.lookback_days == 0
+    assert request is not None and request.lookback_bars == 0
     assert np.isfinite(_indicator_values(plots, 200)[:, -1]).all()
 
 

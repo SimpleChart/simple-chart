@@ -392,7 +392,7 @@ def _production_recent_start(window: MainWindow, now: datetime) -> datetime:
         Timeframe.MIN5,
         now - timedelta(days=600),
         now,
-        window._extension_lookback_days("XBI", Timeframe.MIN5),
+        window._extension_lookback_bars("XBI", Timeframe.MIN5),
     )
 
 

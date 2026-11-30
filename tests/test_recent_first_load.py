@@ -101,7 +101,9 @@ def test_recent_window_covers_a_50_day_lookback_before_the_initial_view(
     timeframe: Timeframe,
     end: datetime,
 ) -> None:
-    start = _recent_history_start(timeframe, end - timedelta(days=600), end, 50)
+    start = _recent_history_start(
+        timeframe, end - timedelta(days=600), end, bars_for_n_days(50, timeframe),
+    )
 
     assert start == exchange_day_start(start)
     bars = _full_sessions(start, end) * bars_for_n_days(1, timeframe)
@@ -112,7 +114,7 @@ def test_recent_window_covers_a_50_day_lookback_before_the_initial_view(
 def test_recent_window_lookback_widening_is_capped(timeframe: Timeframe) -> None:
     far_start = _NOW - timedelta(days=600)
     view_only = _recent_history_start(timeframe, far_start, _NOW)
-    capped = _recent_history_start(timeframe, far_start, _NOW, 500)
+    capped = _recent_history_start(timeframe, far_start, _NOW, bars_for_n_days(500, timeframe))
 
     assert capped == min(
         view_only,

@@ -20,9 +20,11 @@ from textwrap import dedent
 from types import ModuleType
 from typing import Any
 
+import pytest
+
 from realistic_errors import SECRET
 from simplechart.api import ChartExtension, register_extension, register_store_handler
-from simplechart.extensions import _registry, _store_registry
+from simplechart.extensions import _guard, _registry, _store_registry
 from simplechart.extensions._store_registry import StoreHandlerFactory
 
 
@@ -384,6 +386,21 @@ def isolated_plugin_state() -> Iterator[None]:
         for name in set(sys.modules) - modules:
             if name.startswith((f"{USER_PLUGIN_NAMESPACE}.", TEMP_PACKAGE_PREFIX)):
                 del sys.modules[name]
+
+
+@contextmanager
+def isolated_extension_case(description: str) -> Iterator[None]:
+    # Keep the live window's disable handler while giving each value a fresh guard.
+    with isolated_plugin_state(), pytest.MonkeyPatch.context() as patch:
+        patch.setattr(_guard, "_disabled", set())
+        patch.setattr(_guard, "_failed_owners", set())
+        patch.setattr(_guard, "_notices", [])
+        patch.setattr(_guard, "_handlers", _guard._handlers.copy())
+        try:
+            yield
+        except BaseException as error:
+            error.add_note(description)
+            raise
 
 
 # ------------------------------------------------------------------

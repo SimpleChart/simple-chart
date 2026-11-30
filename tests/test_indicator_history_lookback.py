@@ -44,7 +44,7 @@ def test_daily_references_reproduce_full_history_on_the_initial_view(
 ) -> None:
     extension = get_extension(name)
     params = {**extension.default_params(), "days": days}
-    lookback_days = extension.history_lookback_days(params)
+    lookback_days = extension.lookback_periods(params)
     assert lookback_days is not None
     for seed in range(3):
         full, daily_bars = _random_walk_series(lookback_days + 60, seed)

@@ -84,6 +84,7 @@ from typing import Any, Protocol
 import numpy as np
 
 from data.models import ChartExtensionStoreRecord, OHLCVSeries
+from simplechart.extensions._period import PeriodUnit, PeriodView, build_period_view
 
 
 LINE_STYLE_OPTIONS: list[str] = ["solid", "dash", "dot", "dash_dot"]
@@ -338,7 +339,7 @@ class HitTestResult:
     extension_name: str
     handle_key: str
     cursor: str | None = None
-    priority: int = 0
+    priority: int | float | np.integer[Any] | np.floating[Any] | np.bool_ = 0
 
 
 @dataclass
@@ -626,6 +627,25 @@ class ChartExtension(ABC):
     def preserve_ui_state_per_symbol(self) -> bool:
         return True
 
+    def period_unit(self) -> PeriodUnit:
+        """Choose chart bars (the default) or trading days for the period setting."""
+        return PeriodUnit.BARS
+
+    def period_view(self, series: OHLCVSeries, params: dict[str, Any]) -> PeriodView:
+        """Build the read-only inputs for a formula using this extension's period unit."""
+        return build_period_view(
+            _resolve_period_unit(self), series, params.get("_daily_bars") or [],
+            params.get("_daily_reference_start"),
+        )
+
+    def lookback_periods(self, params: dict[str, Any]) -> int | None:
+        """Return prior periods needed for a partial load, or None to use history_lookback_days."""
+        return None
+
+    def legend_label(self, series_key: str, params: dict[str, Any]) -> str:
+        """Label a compute series in the default renderer. Defaults to its series key."""
+        return series_key
+
     def history_lookback_days(self, params: dict[str, Any]) -> int | None:
         """
         Trading days of bars this extension needs before the first visible bar
@@ -691,6 +711,13 @@ class ChartExtension(ABC):
         return RENDER_CHART
 
 
+def _resolve_period_unit(extension: ChartExtension) -> PeriodUnit:
+    unit = extension.period_unit()
+    if type(unit) is not PeriodUnit:
+        raise TypeError("period_unit must return a PeriodUnit")
+    return unit
+
+
 def render_from_legacy(
     extension: ChartExtension,
     params: dict[str, Any],
@@ -707,7 +734,7 @@ def render_from_legacy(
             SeriesRender(
                 key=key,
                 values=values,
-                label=_legacy_series_label(key),
+                label=extension.legend_label(key, params),
                 color="#AAAAAA" if _is_legacy_reference(key) else color,
                 line_width=0.8 if _is_legacy_reference(key) else line_width,
                 line_style="dash" if _is_legacy_reference(key) else line_style,
@@ -730,11 +757,3 @@ def _line_style_value(value: Any) -> str:
     if isinstance(value, ChoiceParam):
         return value.value
     return str(value)
-
-
-def _legacy_series_label(series_key: str) -> str:
-    if series_key.startswith("sma_"):
-        return f"SMA {series_key[4:]}"
-    if series_key.startswith("ema_"):
-        return f"EMA {series_key[4:]}"
-    return series_key

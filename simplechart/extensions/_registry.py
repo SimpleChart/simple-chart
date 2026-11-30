@@ -28,6 +28,7 @@ from dataclasses import dataclass
 from types import FrameType
 
 from simplechart.extensions._base import ChartExtension
+from simplechart.extensions._returns import checked_identity, checked_name, checked_params
 
 
 # Internal registry: name -> class (not instance).
@@ -43,11 +44,14 @@ _owners: dict[str, str] = {}
 def register_extension(cls: type[ChartExtension]) -> None:
     """Register a ChartExtension class."""
     instance = cls()
-    name = instance.name()
-    label = instance.label()
+    name = str.__str__(checked_name(instance.name()))
+    label = str.__str__(checked_name(instance.label()))
+    defaults = checked_params(instance.default_params())
+    checked_identity(instance.identity_params(), defaults)
+    owner = registering_module()
     _registry[name] = cls
     _labels[name] = label
-    _owners[name] = registering_module()
+    _owners[name] = owner
 
 
 def get_extension(name: str) -> ChartExtension:

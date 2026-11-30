@@ -1,5 +1,4 @@
 from datetime import UTC, date, datetime, time, timedelta
-from typing import Literal
 
 import numpy as np
 import pytest
@@ -7,13 +6,15 @@ import pytest
 from data.aggregator import resample
 from data.models import Timeframe
 from data.session import MARKET_TIMEZONE
+from indicators.ema import _ema
 from indicators.ema._kernel import ema
+from indicators.rsi import _rsi
 from indicators.rsi._kernel import rsi
 from indicators.sma import _sma
 from simplechart.api import Bar
+from simplechart.extensions._period import _project_days, _sample_session_times
 
 
-_KINDS: tuple[Literal["sma", "ema", "rsi"], ...] = ("sma", "ema", "rsi")
 _WEDNESDAY = date(2026, 11, 25)
 _FRIDAY = date(2026, 11, 27)
 _MONDAY = date(2026, 11, 30)
@@ -49,21 +50,23 @@ def _project(
     *,
     known_session_dates: list[date] | None = None,
 ) -> np.ndarray:
-    from indicators._day_based import project_day_based
-
-    timestamps = _timestamps(bars)
     closes = np.array([bar.close for bar in bars], dtype=float)
     known_dates = (
         None if known_session_dates is None
         else np.array(known_session_dates, dtype="datetime64[D]")
     )
-    return np.stack([
-        project_day_based(
-            kind, daily_timestamps_ms, daily_closes, timestamps, closes, period,
-            known_session_dates=known_dates,
-        )
-        for kind in _KINDS
-    ])
+    view = _project_days(
+        daily_timestamps_ms.astype("datetime64[ms]").astype("datetime64[D]"),
+        daily_closes, _sample_session_times(_timestamps(bars)).astype("datetime64[D]"), closes,
+        known_session_dates=known_dates,
+    )
+    return np.stack([formula(view, period) for formula in (_sma, _ema, _rsi)])
+
+
+def _daily_sma(closes: np.ndarray, period: int) -> np.ndarray:
+    # HEAD's Daily SMA is the reference for the end-of-session comparisons.
+    prefix = np.cumsum(np.r_[0.0, closes])
+    return np.r_[np.full(period - 1, np.nan), (prefix[period:] - prefix[:-period]) / period]
 
 
 @pytest.mark.parametrize("et_midnight", [False, True], ids=["utc-midnight", "et-midnight"])
@@ -75,7 +78,7 @@ def test_last_intraday_bar_matches_daily_kernels(et_midnight: bool, period: int)
         for bar in _ohlcv(day, [float(close) + 0.75, float(close)])
     ]
     actual = _project(_daily_timestamps(_SESSIONS, et_midnight=et_midnight), _CLOSES, bars, period)
-    expected = np.stack([_sma(_CLOSES, period), ema(_CLOSES, period), rsi(_CLOSES, period)])
+    expected = np.stack([_daily_sma(_CLOSES, period), ema(_CLOSES, period), rsi(_CLOSES, period)])
 
     np.testing.assert_allclose(actual[:, 1::2], expected, rtol=1e-13, atol=1e-13)
 
@@ -133,7 +136,7 @@ def test_intraday_history_length_and_missing_bars_do_not_change_values() -> None
         positions = np.searchsorted(_timestamps(full), _timestamps(sample))
         np.testing.assert_array_equal(actual, expected[:, positions])
 
-    daily_expected = np.stack([_sma(closes, 14), ema(closes, 14), rsi(closes, 14)])
+    daily_expected = np.stack([_daily_sma(closes, 14), ema(closes, 14), rsi(closes, 14)])
     np.testing.assert_allclose(expected[:, 2::3], daily_expected, rtol=1e-13, atol=1e-13)
 
 
@@ -151,7 +154,7 @@ def test_synthesized_full_and_half_day_buckets_land_on_daily_values(
     assert (len(full_buckets), len(half_buckets)) == expected_counts
     timestamps = _daily_timestamps(_SESSIONS)
     projected = _project(timestamps, _CLOSES, full_buckets + half_buckets, 2)
-    daily_values = np.stack([_sma(_CLOSES, 2), ema(_CLOSES, 2), rsi(_CLOSES, 2)])
+    daily_values = np.stack([_daily_sma(_CLOSES, 2), ema(_CLOSES, 2), rsi(_CLOSES, 2)])
     np.testing.assert_allclose(
         projected[:, [len(full_buckets) - 1, -1]], daily_values[:, [2, 3]],
         rtol=1e-13, atol=1e-13,
@@ -205,12 +208,15 @@ def test_empty_daily_history_still_allows_first_close_to_seed_one_day_averages()
 
 
 def test_projected_rsi_uses_double_precision_with_float32_closes() -> None:
-    from indicators._day_based import project_day_based
-
-    value = project_day_based(
-        "rsi", _daily_timestamps(_SESSIONS[:4]), np.array([10, 12, 11, 14], dtype=np.float32),
-        _timestamps(_ohlcv(_MONDAY, [12.0])), np.array([12], dtype=np.float32), 3,
+    daily_timestamps = _daily_timestamps(_SESSIONS[:4])
+    sample_timestamps = _timestamps(_ohlcv(_MONDAY, [12.0]))
+    view = _project_days(
+        daily_timestamps.astype("datetime64[ms]").astype("datetime64[D]"),
+        np.array([10, 12, 11, 14], dtype=np.float32),
+        _sample_session_times(sample_timestamps).astype("datetime64[D]"),
+        np.array([12], dtype=np.float32),
     )
+    value = _rsi(view, 3)
 
     np.testing.assert_allclose(value, [100 * 5 / 9], rtol=1e-13)
 

@@ -1,9 +1,12 @@
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta, timezone
 import bisect
 import math
+import operator
 from typing import Any
+
+import numpy as np
 
 from app.extension_store import ChartExtensionStore
 from app.state import ChartExtensionState, State
@@ -12,7 +15,24 @@ from data.cache import Cache
 from data.calendar import session_date_anchor
 from data.models import Bar, OHLCVSeries, Timeframe
 from data.session import MARKET_TIMEZONE
+from simplechart.extensions._base import _resolve_period_unit
 from simplechart.extensions._guard import call_extension, is_disabled
+from simplechart.extensions._returns import (
+    checked_actions,
+    checked_config,
+    checked_drag,
+    checked_drawing,
+    checked_hit,
+    checked_identity,
+    checked_instance,
+    checked_mutation,
+    checked_name,
+    checked_optional_render,
+    checked_params,
+    checked_render,
+    checked_render_target,
+    checked_truth,
+)
 from simplechart.api import (
     ChartEvent,
     ChartExtension,
@@ -28,31 +48,71 @@ from simplechart.api import (
     ChartExtensionRender,
     FloatParam,
     MarkerRender,
+    PeriodUnit,
     all_extensions,
     bars_for_n_days,
 )
 
 _DAY_MS = 86_400_000
-_DAY_BASED_EXTENSION_MODULES = {
-    "sma": "indicators.sma",
-    "ema": "indicators.ema",
-    "rsi": "indicators.rsi",
-}
+_MAX_CALENDAR_DAYS = (date.max - date.min).days
+_MIN_TIMESTAMP_MS = (date.min - date(1970, 1, 1)).days * _DAY_MS
 
 
-def _uses_day_based_projection(name: str, extension: type[ChartExtension] | None) -> bool:
-    return extension is not None and extension.__module__ == _DAY_BASED_EXTENSION_MODULES.get(name)
+def _declared_extensions(names: Iterable[str]) -> dict[str, tuple[ChartExtension, PeriodUnit]]:
+    declared: dict[str, tuple[ChartExtension, PeriodUnit]] = {}
+    for name in dict.fromkeys(names):
+        extension = guarded_extension(name)
+        if extension is not None:
+            unit = call_extension(name, _resolve_period_unit, extension)
+            if unit is not None:
+                declared[name] = (extension, unit)
+    return declared
 
 
-def _extension_lookback_days(
+def _extension_lookback_bars(
     name: str,
     extension: ChartExtension,
     params: dict[str, Any],
     timeframe: Timeframe,
+    unit: PeriodUnit,
 ) -> int | None:
-    if timeframe != Timeframe.DAILY and _uses_day_based_projection(name, type(extension)):
+    return call_extension(name, _resolve_lookback_bars, extension, params, timeframe, unit)
+
+
+def _resolve_lookback_bars(
+    extension: ChartExtension,
+    params: dict[str, Any],
+    timeframe: Timeframe,
+    unit: PeriodUnit,
+) -> int | None:
+    periods = _checked_lookback(extension.lookback_periods(params))
+    if periods is None:
+        lookback = _checked_lookback(extension.history_lookback_days(params))
+        lookback_timeframe = Timeframe.DAILY
+    else:
+        lookback = periods
+        lookback_timeframe = Timeframe.DAILY if unit == PeriodUnit.DAYS else timeframe
+    if (
+        lookback is not None
+        and _lookback_calendar_days(lookback, lookback_timeframe) > _MAX_CALENDAR_DAYS
+    ):
+        raise ValueError("Extension lookback exceeds the supported calendar span")
+    if unit == PeriodUnit.DAYS and timeframe != Timeframe.DAILY:
         return 0
-    return call_extension(name, extension.history_lookback_days, params)
+    if periods is None and lookback:
+        return bars_for_n_days(lookback, timeframe)
+    return lookback
+
+
+def _checked_lookback(value: object) -> int | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, np.integer)):
+        raise TypeError("Extension lookback must be an integer or None")
+    count = operator.index(value)
+    if count < 0:
+        raise ValueError("Extension lookback must be non-negative")
+    return count
 
 
 @dataclass
@@ -91,11 +151,11 @@ class ChartExtensionRuntime:
             cache.registry.build_connection(cache.registry.fallback_connection_id).cache_namespace
             if cache_namespace is None else cache_namespace
         )
-        self._deferred_names: set[str] = set()
+        self._deferred_states: set[int] = set()
         self._history_complete = True
         # Older bars than the loaded series can still be loaded on demand.
         self._older_history_may_arrive = False
-        self._pending_history_ms: dict[str, int] = {}
+        self._pending_history_ms: dict[int, int] = {}
         self._drag_state: ChartExtensionState | None = None
         self._drag_session: DragSession | None = None
         # Render target each extension last rendered to, recorded by the
@@ -140,69 +200,63 @@ class ChartExtensionRuntime:
         renders. Turned-off extensions are skipped.
         """
         self._extension_store.prepare_active_extensions()
-        day_based_names = (
-            self._day_based_extension_names() if series.timeframe != Timeframe.DAILY else set()
+        declared = _declared_extensions(state.name for state in self._state.extensions)
+        needs_references = series.timeframe != Timeframe.DAILY and any(
+            unit == PeriodUnit.DAYS for _, unit in declared.values()
         )
         daily_bars, daily_reference_start = (
-            self._daily_bars_for(series) if day_based_names else ([], None)
+            self._daily_bars_for(series) if needs_references else ([], None)
         )
         self._rendered_daily_references = _used_daily_references(series, daily_bars)
         other_daily_bars: list[Bar] | None = None
 
         passes: list[ChartExtensionRenderPass] = []
-        self._deferred_names = set()
+        self._deferred_states = set()
         self._history_complete = history_complete
         self._pending_history_ms = {}
         for ext_state in self._state.extensions:
-            if is_disabled(ext_state.name):
+            name = ext_state.name
+            if name not in declared or is_disabled(name):
                 continue
+            extension, unit = declared[name]
             ext_state.params = self._params_for_state(ext_state)
-            if not history_complete:
-                extension = guarded_extension(ext_state.name)
-                if extension is None:
-                    continue
-                lookback_days = _extension_lookback_days(
-                    ext_state.name,
-                    extension,
-                    ext_state.params,
-                    series.timeframe,
+            lookback_bars = _extension_lookback_bars(
+                name, extension, ext_state.params, series.timeframe, unit,
+            )
+            if is_disabled(name):
+                continue
+            if not history_complete and not _lookback_loaded(series, lookback_bars):
+                self._deferred_states.add(id(ext_state))
+                if lookback_bars is not None and series.bars:
+                    self._pending_history_ms[id(ext_state)] = _lookback_start_ms(series, lookback_bars)
+                continue
+            if unit == PeriodUnit.DAYS:
+                render_pass = self.render_one(
+                    extension, ext_state, series, daily_bars, daily_reference_start,
                 )
-                if is_disabled(ext_state.name):
-                    continue
-                if not _lookback_loaded(series, lookback_days):
-                    self._deferred_names.add(ext_state.name)
-                    if lookback_days is not None and series.bars:
-                        self._pending_history_ms[ext_state.name] = (
-                            _lookback_start_ms(series, lookback_days)
-                        )
-                    continue
-            if ext_state.name in day_based_names:
-                render_pass = self.render_one(ext_state, series, daily_bars, daily_reference_start)
             else:
                 if other_daily_bars is None:
                     other_daily_bars = self._legacy_daily_bars_for(series)
-                render_pass = self.render_one(ext_state, series, other_daily_bars)
+                render_pass = self.render_one(extension, ext_state, series, other_daily_bars)
             if render_pass is not None:
                 passes.append(render_pass)
         return passes
 
     def render_one(
         self,
+        extension: ChartExtension,
         ext_state: ChartExtensionState,
         series: OHLCVSeries,
         daily_bars: list[Bar],
         daily_reference_start: date | None = None,
     ) -> ChartExtensionRenderPass | None:
-        extension = guarded_extension(ext_state.name)
-        if extension is None:
-            return None
         params = self._params_for_render(
             ext_state.params, daily_bars, daily_reference_start,
         )
-        render = call_extension(ext_state.name, extension.render, series, params)
+        render = call_extension(ext_state.name, extension.render, series, params, check=checked_render)
         if render is None:
             return None
-        render_target = call_extension(ext_state.name, extension.render_target)
+        render_target = call_extension(ext_state.name, extension.render_target, check=checked_render_target)
         if render_target is None:
             return None
         return call_extension(ext_state.name, self._record_render, ext_state, render, render_target)
@@ -210,12 +264,8 @@ class ChartExtensionRuntime:
     def _record_render(
         self, ext_state: ChartExtensionState, render: ChartExtensionRender, render_target: str,
     ) -> ChartExtensionRenderPass:
-        if render.pending_history_start_ms is None:
-            self._pending_history_ms.pop(ext_state.name, None)
-        else:
-            self._pending_history_ms[ext_state.name] = (
-                render.pending_history_start_ms
-            )
+        if render.pending_history_start_ms is not None:
+            self._pending_history_ms[id(ext_state)] = render.pending_history_start_ms
         keys: list[str] = []
         for primitive in render.iter_primitives():
             if not isinstance(primitive.key, str):
@@ -293,6 +343,7 @@ class ChartExtensionRuntime:
                 series,
                 params,
                 event,
+                check=checked_actions,
             )
             if found is not None:
                 actions.extend(found)
@@ -319,6 +370,7 @@ class ChartExtensionRuntime:
             params,
             action.action_key,
             event,
+            check=checked_mutation,
         )
         if mutation is not None:
             self.apply_mutation(mutation)
@@ -329,32 +381,18 @@ class ChartExtensionRuntime:
         event: ChartEvent,
     ) -> bool:
         best_state: ChartExtensionState | None = None
-        best_hit = None
+        best_hit: HitTestResult | None = None
+        best_priority: float | None = None
         for ext_state in self._state.extensions:
-            if ext_state.name in self._deferred_names:
+            if id(ext_state) in self._deferred_states:
                 continue
             extension = guarded_extension(ext_state.name)
             if extension is None:
                 continue
-            params = self._params_for_state(ext_state)
-            visible_keys = {
-                key
-                for key in ext_state.series_keys
-                if ext_state.series_visibility.get(key, ext_state.visible)
-            }
-            hit = call_extension(
-                ext_state.name,
-                extension.hit_test,
-                series,
-                params,
-                event,
-                visible_keys,
-            )
-            if hit is None:
-                continue
-            if best_hit is None or hit.priority > best_hit.priority:
+            ranked = self._hit_at(extension, ext_state, series, event)
+            if ranked is not None and (best_priority is None or ranked[1] > best_priority):
                 best_state = ext_state
-                best_hit = hit
+                best_hit, best_priority = ranked
         if best_state is None or best_hit is None:
             return False
         extension = guarded_extension(best_state.name)
@@ -366,6 +404,7 @@ class ChartExtensionRuntime:
             series,
             self._params_for_state(best_state),
             best_hit,
+            check=checked_drag,
         )
         if session is None or is_disabled(best_state.name):
             return False
@@ -390,10 +429,11 @@ class ChartExtensionRuntime:
             series,
             self._drag_session,
             event,
+            check=checked_optional_render,
         )
         if render is None:
             return None
-        render_target = call_extension(drag_state.name, extension.render_target)
+        render_target = call_extension(drag_state.name, extension.render_target, check=checked_render_target)
         if render_target is None:
             return None
         return ChartExtensionRenderPass(
@@ -414,7 +454,7 @@ class ChartExtensionRuntime:
         extension = guarded_extension(name)
         mutation = None
         if extension is not None:
-            mutation = call_extension(name, extension.finish_drag, series, session, event)
+            mutation = call_extension(name, extension.finish_drag, series, session, event, check=checked_mutation)
         self._drag_state = None
         self._drag_session = None
         if mutation is not None:
@@ -429,7 +469,7 @@ class ChartExtensionRuntime:
         extension = guarded_extension(name)
         mutation = None
         if extension is not None:
-            mutation = call_extension(name, extension.cancel_drag, session)
+            mutation = call_extension(name, extension.cancel_drag, session, check=checked_mutation)
         self._drag_state = None
         self._drag_session = None
         if mutation is not None:
@@ -455,6 +495,7 @@ class ChartExtensionRuntime:
             series,
             params,
             event,
+            check=checked_drawing,
         )
         if result is None:
             return _ended_drawing()
@@ -469,35 +510,36 @@ class ChartExtensionRuntime:
         series: OHLCVSeries,
         event: ChartEvent,
     ) -> HitTestResult | None:
-        best_hit = None
+        best_hit: HitTestResult | None = None
+        best_priority: float | None = None
         for ext_state in self._state.extensions:
-            if ext_state.name in self._deferred_names:
+            if id(ext_state) in self._deferred_states:
                 continue
             extension = guarded_extension(ext_state.name)
             if extension is None:
                 continue
-            add_mode = call_extension(ext_state.name, extension.add_mode)
-            if add_mode != ChartExtensionAddMode.TOOLBAR:
+            if not extension_adds_with(ext_state.name, extension, ChartExtensionAddMode.TOOLBAR):
                 continue
-            params = self._params_for_state(ext_state)
-            visible_keys = {
-                key
-                for key in ext_state.series_keys
-                if ext_state.series_visibility.get(key, ext_state.visible)
-            }
-            hit = call_extension(
-                ext_state.name,
-                extension.hit_test,
-                series,
-                params,
-                event,
-                visible_keys,
-            )
-            if hit is None:
-                continue
-            if best_hit is None or hit.priority > best_hit.priority:
-                best_hit = hit
+            ranked = self._hit_at(extension, ext_state, series, event)
+            if ranked is not None and (best_priority is None or ranked[1] > best_priority):
+                best_hit, best_priority = ranked
         return best_hit
+
+    def _hit_at(
+        self,
+        extension: ChartExtension,
+        state: ChartExtensionState,
+        series: OHLCVSeries,
+        event: ChartEvent,
+    ) -> tuple[HitTestResult, float] | None:
+        params = self._params_for_state(state)
+        visible_keys = {
+            key for key in state.series_keys if state.series_visibility.get(key, state.visible)
+        }
+
+        return call_extension(
+            state.name, extension.hit_test, series, params, event, visible_keys, check=checked_hit,
+        )
 
     def preview_drawing(
         self,
@@ -509,10 +551,10 @@ class ChartExtensionRuntime:
         extension = guarded_extension(name)
         if extension is None:
             return None
-        render = call_extension(name, extension.preview_drawing, series, session, event)
+        render = call_extension(name, extension.preview_drawing, series, session, event, check=checked_optional_render)
         if render is None:
             return None
-        render_target = call_extension(name, extension.render_target)
+        render_target = call_extension(name, extension.render_target, check=checked_render_target)
         if render_target is None:
             return None
         return call_extension(name, self._preview_render_pass, session, render, render_target)
@@ -543,7 +585,7 @@ class ChartExtensionRuntime:
         extension = guarded_extension(name)
         if extension is None:
             return _ended_drawing()
-        result = call_extension(name, extension.advance_drawing, series, session, event)
+        result = call_extension(name, extension.advance_drawing, series, session, event, check=checked_drawing)
         if result is None:
             return _ended_drawing()
         if result.mutation is not None:
@@ -559,7 +601,7 @@ class ChartExtensionRuntime:
         extension = guarded_extension(name)
         if extension is None:
             return _ended_drawing()
-        result = call_extension(name, extension.commit_drawing, series, session)
+        result = call_extension(name, extension.commit_drawing, series, session, check=checked_drawing)
         if result is None:
             return _ended_drawing()
         if result.mutation is not None:
@@ -574,7 +616,7 @@ class ChartExtensionRuntime:
         extension = guarded_extension(name)
         if extension is None:
             return None
-        mutation = call_extension(name, extension.cancel_drawing, session)
+        mutation = call_extension(name, extension.cancel_drawing, session, check=checked_mutation)
         if mutation is not None:
             self.apply_mutation(mutation)
         return mutation
@@ -595,6 +637,7 @@ class ChartExtensionRuntime:
             extension.toggles_series_independently,
             series_key,
             params,
+            check=checked_truth,
         )
         if is_disabled(ext_state.name):
             return None
@@ -613,9 +656,15 @@ class ChartExtensionRuntime:
         *,
         editing: ChartExtensionState | None = None,
     ) -> ChartExtensionState | None:
-        keys = call_extension(proposed.name, extension.identity_params)
-        if keys is None:
-            return None
+        return call_extension(proposed.name, self._find_duplicate, extension, proposed, editing)
+
+    def _find_duplicate(
+        self,
+        extension: ChartExtension,
+        proposed: ChartExtensionState,
+        editing: ChartExtensionState | None,
+    ) -> ChartExtensionState | None:
+        keys = checked_identity(extension.identity_params(), checked_params(extension.default_params()))
 
         def identity(params: dict[str, Any]) -> tuple[Any, ...]:
             values = (params.get(key) for key in keys)
@@ -644,17 +693,21 @@ class ChartExtensionRuntime:
             extension.config_for_series,
             series_key,
             params,
+            check=checked_config,
         )
         if is_disabled(ext_state.name):
             return None
         if request is not None:
             return request
-        label = call_extension(ext_state.name, extension.label)
-        defaults = call_extension(ext_state.name, extension.default_params)
-        if label is None or defaults is None:
-            return None
+        return call_extension(ext_state.name, self._default_config, extension, ext_state.params)
+
+    def _default_config(
+        self, extension: ChartExtension, params: dict[str, Any],
+    ) -> ChartExtensionConfig:
+        label = checked_name(extension.label())
+        defaults = checked_params(extension.default_params())
         # Settings added after an instance was saved appear with their defaults.
-        dialog_params = defaults | ext_state.params
+        dialog_params = defaults | params
         for key, default in defaults.items():
             value = dialog_params[key]
             if isinstance(default, FloatParam) and type(value) in (int, float):
@@ -673,12 +726,14 @@ class ChartExtensionRuntime:
         extension = guarded_extension(ext_state.name)
         if extension is None:
             return None
-        if call_extension(ext_state.name, extension.add_mode) == ChartExtensionAddMode.DIALOG:
+        if extension_adds_with(ext_state.name, extension, ChartExtensionAddMode.DIALOG):
             duplicate = self.duplicate_extension(
                 extension, ChartExtensionState(ext_state.name, params), editing=ext_state,
             )
             if duplicate is not None:
                 return duplicate
+        if is_disabled(ext_state.name):
+            return None
         mutation = call_extension(
             ext_state.name,
             extension.apply_config_to_series,
@@ -686,6 +741,7 @@ class ChartExtensionRuntime:
             self._params_for_state(ext_state),
             params,
             y_range=y_range,
+            check=checked_mutation,
         )
         if is_disabled(ext_state.name):
             return None
@@ -707,10 +763,11 @@ class ChartExtensionRuntime:
             extension.remove_series,
             series_key,
             self._params_for_state(ext_state),
+            check=checked_mutation,
         )
         if is_disabled(ext_state.name):
             return None
-        render_target = call_extension(ext_state.name, extension.render_target)
+        render_target = call_extension(ext_state.name, extension.render_target, check=checked_render_target)
         if render_target is None:
             return None
         if mutation is not None:
@@ -745,7 +802,7 @@ class ChartExtensionRuntime:
         ext_state = self._state.get_extension(name)
         if ext_state is not None:
             return ext_state.params
-        return call_extension(name, extension.default_params)
+        return call_extension(name, extension.default_params, check=checked_params)
 
     def _params_for_state(self, ext_state: ChartExtensionState) -> dict[str, Any]:
         return self._extension_store.params_for(ext_state.name, ext_state.params)
@@ -768,17 +825,13 @@ class ChartExtensionRuntime:
         return params
 
     def daily_references_changed(self, series: OHLCVSeries) -> bool:
-        if series.timeframe == Timeframe.DAILY or not self._day_based_extension_names():
+        if series.timeframe == Timeframe.DAILY:
+            return False
+        declared = _declared_extensions(state.name for state in self._state.extensions)
+        if not any(unit == PeriodUnit.DAYS for _, unit in declared.values()):
             return False
         daily_bars, _ = self._daily_bars_for(series)
         return _used_daily_references(series, daily_bars) != self._rendered_daily_references
-
-    def _day_based_extension_names(self) -> set[str]:
-        extensions = all_extensions()
-        return {
-            state.name for state in self._state.extensions
-            if _uses_day_based_projection(state.name, extensions.get(state.name))
-        }
 
     def _daily_bars_for(self, series: OHLCVSeries) -> tuple[list[Bar], date | None]:
         if series.timeframe == Timeframe.DAILY:
@@ -842,14 +895,21 @@ def guarded_extension(name: str) -> ChartExtension | None:
     cls = all_extensions().get(name)
     if cls is None:
         return None
-    return call_extension(name, cls)
+    return call_extension(name, cls, check=checked_instance)
+
+
+def extension_adds_with(name: str, extension: ChartExtension, mode: ChartExtensionAddMode) -> bool:
+    def add_mode_matches() -> bool:
+        return bool(extension.add_mode() == mode)
+
+    return bool(call_extension(name, add_mode_matches))
 
 
 def _render_target(name: str) -> str | None:
     extension = guarded_extension(name)
     if extension is None:
         return None
-    return call_extension(name, extension.render_target)
+    return call_extension(name, extension.render_target, check=checked_render_target)
 
 
 def _ended_drawing() -> DrawingToolResult:
@@ -877,28 +937,21 @@ def _used_daily_references(series: OHLCVSeries, daily_bars: list[Bar]) -> list[B
     return daily_bars[:end]
 
 
-def _lookback_loaded(series: OHLCVSeries, lookback_days: int | None) -> bool:
-    """
-    Whether the loaded bars cover lookback_days trading days before the first
-    bar of the initial view.
-    """
-    if lookback_days is None:
+def _lookback_loaded(series: OHLCVSeries, lookback_bars: int | None) -> bool:
+    if lookback_bars is None:
         return False
-    if lookback_days == 0:
-        return True
-    needed = bars_for_n_days(lookback_days, series.timeframe) + INITIAL_VISIBLE_BARS
-    return len(series.bars) >= needed
+    return lookback_bars == 0 or len(series.bars) >= INITIAL_VISIBLE_BARS + lookback_bars
 
 
-def _lookback_start_ms(series: OHLCVSeries, lookback_days: int) -> int:
-    """
-    Estimate the timestamp loaded history must reach for lookback_days to be
-    covered. Weekdays approximate sessions, so the estimate may be early by a
-    holiday or two; render_all re-checks against the actual bars.
-    """
-    needed = bars_for_n_days(lookback_days, series.timeframe) + INITIAL_VISIBLE_BARS
-    missing_bars = needed - len(series.bars)
-    missing_sessions = math.ceil(missing_bars / bars_for_n_days(1, series.timeframe))
-    calendar_days = math.ceil(missing_sessions * 7 / 5)
+def _lookback_start_ms(series: OHLCVSeries, lookback_bars: int) -> int:
+    missing_bars = INITIAL_VISIBLE_BARS + lookback_bars - len(series.bars)
+    calendar_days = _lookback_calendar_days(missing_bars, series.timeframe)
     first_ts_ms = int(series.bars[0].timestamp.timestamp() * 1000)
-    return first_ts_ms - calendar_days * _DAY_MS
+    return max(_MIN_TIMESTAMP_MS, first_ts_ms - calendar_days * _DAY_MS)
+
+
+def _lookback_calendar_days(bars: int, timeframe: Timeframe) -> int:
+    if timeframe == Timeframe.WEEKLY:
+        return bars * 7
+    sessions = math.ceil(bars / bars_for_n_days(1, timeframe))
+    return math.ceil(sessions * 7 / 5)

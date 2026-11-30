@@ -8,11 +8,11 @@ from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QAction
 from PyQt6.QtWidgets import QCheckBox, QDialog, QFormLayout, QLabel, QMenu, QSpinBox
 
-import indicators._day_based as day_based
 from app.extension_config import ExtensionConfigDialog
 from app.state import ChartExtensionState
 from data.models import Timeframe
 from simplechart.api import OHLCVSeries, SeriesRender, get_extension
+from simplechart.extensions import _period
 from test_basis_change import (
     _AdjustedSource,
     _FixedDateTime,
@@ -41,7 +41,7 @@ _NEXT_DAY = date(2025, 12, 1)
     (_FULL_DAY, 390),
 ])
 def test_regular_session_minutes(session_date: date, minutes: int) -> None:
-    assert day_based._regular_session_minutes(session_date) == minutes
+    assert _period._regular_session_minutes(session_date) == minutes
 
 
 @pytest.mark.parametrize("name", ["sma", "ema"])
@@ -57,7 +57,7 @@ def test_smoothing_uses_session_elapsed_fraction_and_previous_daily_value(
         def now(cls, tz: tzinfo | None = None) -> Self:
             return cls.fromtimestamp(_at(_NEXT_DAY, 12).timestamp(), tz=tz)
 
-    monkeypatch.setattr(day_based, "datetime", SessionClock)
+    monkeypatch.setattr(_period, "datetime", SessionClock)
     sessions = [date(2025, 11, 24), date(2025, 11, 25), _FULL_DAY, _HALF_DAY]
     daily = [_daily(day, close) for day, close in zip(sessions, [10, 14, 20, 32], strict=True)]
     minutes = timeframe.minutes
@@ -130,7 +130,7 @@ def test_main_window_smoothing_reaches_daily_value_at_current_early_close(
     window = _window(qtbot, tmp_path / "chart.db", monkeypatch, _AdjustedSource(None))
     early_close = date(2026, 11, 27)
     monkeypatch.setattr(_FixedDateTime, "frozen", _at(early_close, 13))
-    monkeypatch.setattr(day_based, "datetime", _FixedDateTime)
+    monkeypatch.setattr(_period, "datetime", _FixedDateTime)
     window._state.extensions = [ChartExtensionState("sma", {"days": 2, "smooth_intraday": True})]
     window._state.symbol = _SYMBOL
     window._state.timeframe = Timeframe.MIN15

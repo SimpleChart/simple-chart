@@ -758,7 +758,10 @@ def test_builtin_extensions_declare_interim_history_needs() -> None:
     }
 
     for name, lookback in expected.items():
-        assert get_extension(name).history_lookback_days(days) == lookback, name
+        extension = get_extension(name)
+        declared = extension.lookback_periods(days)
+        actual = extension.history_lookback_days(days) if declared is None else declared
+        assert actual == lookback, name
 
 
 def _intraday_series(count: int) -> OHLCVSeries:

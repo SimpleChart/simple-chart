@@ -49,8 +49,8 @@ from pathlib import Path
 from datetime import datetime, timedelta, timezone
 from typing import Any, Protocol
 
-from PyQt6.QtCore import QObject, QThread, QTimer, Qt, pyqtBoundSignal, pyqtSignal, pyqtSlot
-from PyQt6.QtGui import QCloseEvent, QCursor, QGuiApplication
+from PyQt6.QtCore import QLine, QObject, QThread, QTimer, Qt, pyqtBoundSignal, pyqtSignal, pyqtSlot
+from PyQt6.QtGui import QCloseEvent, QColor, QCursor, QGuiApplication, QPen
 from PyQt6.QtWidgets import (
     QApplication,
     QDialog,
@@ -84,7 +84,9 @@ from app.errors import ErrorContext, report_error
 from app.extension_runtime import (
     ChartExtensionRenderPass,
     ChartExtensionRuntime,
-    _extension_lookback_days,
+    _declared_extensions,
+    _extension_lookback_bars,
+    extension_adds_with,
     guarded_extension,
 )
 from app.extension_store import ChartExtensionStore
@@ -157,6 +159,7 @@ from simplechart.extensions._guard import (
     take_notices,
 )
 from simplechart.extensions._registry import extension_label
+from simplechart.extensions._returns import checked_name, checked_params, checked_truth
 from simplechart.api import (
     ChartEvent,
     ChartExtension,
@@ -379,23 +382,25 @@ def _recent_history_start(
     timeframe: Timeframe,
     history_start: datetime,
     end: datetime,
-    lookback_days: int = 0,
+    lookback_bars: int = 0,
 ) -> datetime:
     """
     Start of the recent window that fills the chart's initial view.
 
     Enough calendar days for INITIAL_VISIBLE_BARS bars of the timeframe plus
-    lookback_days trading days before them (so indicators with that lookback
+    lookback_bars bars before them (so indicators with that lookback
     are exact on the initial view), plus a week of holiday margin. Widening
     for the lookback stops at _MAX_RECENT_WINDOW_DAYS. Aligned to a session
     boundary so synthesized bars never start mid-session.
     """
-    view_days = math.ceil(INITIAL_VISIBLE_BARS / bars_for_n_days(1, timeframe))
+    bars_per_session = bars_for_n_days(1, timeframe)
+    view_days = math.ceil(INITIAL_VISIBLE_BARS / bars_per_session)
+    total_days = math.ceil((INITIAL_VISIBLE_BARS + lookback_bars) / bars_per_session)
     view_calendar_days = math.ceil(view_days * 7 / 5) + 7
     calendar_days = max(
         view_calendar_days,
         min(
-            math.ceil((view_days + lookback_days) * 7 / 5) + 7,
+            math.ceil(total_days * 7 / 5) + 7,
             _MAX_RECENT_WINDOW_DAYS,
         ),
     )
@@ -495,9 +500,9 @@ class _ChartLoadRequest:
     connection: ProviderConnection
     # time.monotonic() at the user action; only for the opt-in timing log.
     requested_at: float = field(default=0.0, compare=False)
-    # Longest history lookback (trading days) among the chart's extensions;
+    # Longest history lookback (chart bars) among the chart's extensions;
     # widens the first fetch of a two-phase load.
-    lookback_days: int = field(default=0, compare=False)
+    lookback_bars: int = field(default=0, compare=False)
     # History start a symbol refresh rewound this chart's timeframe to; the
     # reload fetches from it instead of reading the clock again. None reads
     # the clock.
@@ -537,7 +542,19 @@ def _preserves_ui_state_per_symbol(extension_name: str) -> bool:
     extension = guarded_extension(extension_name)
     if extension is None:
         return False
-    return bool(call_extension(extension_name, extension.preserve_ui_state_per_symbol))
+    return bool(call_extension(extension_name, extension.preserve_ui_state_per_symbol, check=checked_truth))
+
+
+def _checked_toolbar_icon(icon: ToolIconSpec | None, _name: str) -> ToolIconSpec | None:
+    if icon is None:
+        return None
+    # Use Qt's conversions before the palette starts painting the icon.
+    color, width = icon.color, icon.line_width
+    QPen(QColor(color), width)
+    lines = tuple(icon.lines)
+    for line in lines:
+        QLine(line.x1, line.y1, line.x2, line.y2)
+    return ToolIconSpec(lines, color, width)
 
 
 def _clock_text(moment: datetime) -> str:
@@ -858,7 +875,7 @@ class _FetchWorker(QObject):
             timeframe,
             history_start,
             history_end,
-            self._request.lookback_days,
+            self._request.lookback_bars,
         )
         if _needs_history_backfill(
             aggregator,
@@ -3153,11 +3170,11 @@ class MainWindow(QMainWindow):
             timeframe=timeframe,
             connection=connection,
             requested_at=requested_at or time.monotonic(),
-            lookback_days=self._extension_lookback_days(symbol, timeframe),
+            lookback_bars=self._extension_lookback_bars(symbol, timeframe),
             history_start=history_start,
         )
 
-    def _extension_lookback_days(self, symbol: str, timeframe: Timeframe) -> int:
+    def _extension_lookback_bars(self, symbol: str, timeframe: Timeframe) -> int:
         """
         Longest history lookback among the extensions the symbol's chart will
         show, mirroring the extension set _on_fetch_done restores for it.
@@ -3168,15 +3185,16 @@ class MainWindow(QMainWindow):
             entries = [(s.name, s.params) for s in self._per_symbol_state[symbol]]
         else:
             entries = list(INITIAL_EXTENSIONS)
-        lookbacks: list[int | None] = []
+        declared = _declared_extensions(name for name, _ in entries)
+        lookbacks: list[tuple[str, int]] = []
         for name, params in entries:
-            extension = guarded_extension(name)
-            if extension is not None:
-                lookbacks.append(
-                    _extension_lookback_days(name, extension, params, timeframe)
-                )
+            if name in declared:
+                extension, unit = declared[name]
+                bars = _extension_lookback_bars(name, extension, params, timeframe, unit)
+                if bars is not None:
+                    lookbacks.append((name, bars))
         return max(
-            (days for days in lookbacks if days is not None),
+            (bars for name, bars in lookbacks if bars is not None and not is_disabled(name)),
             default=0,
         )
 
@@ -4233,20 +4251,11 @@ class MainWindow(QMainWindow):
         *,
         drag: bool = False,
     ) -> None:
-        result = call_extension(ind_state.name, self._draw_render_primitives, render, ind_state, drag)
-        if result is None:
-            return
-        entries, stale_markers = result
-        for key, label, color, visible in entries:
-            self._chart.legend.add_extension(key, label, color)
-            self._chart.legend.update_color(key, color)
-            self._chart.legend.set_extension_visible(key, visible)
-        for key in stale_markers:
-            self._chart.plot_manager.remove_marker(key)
+        call_extension(ind_state.name, self._draw_render_primitives, render, ind_state, drag)
 
     def _draw_render_primitives(
         self, render: ChartExtensionRender, ind_state: ChartExtensionState, drag: bool,
-    ) -> tuple[list[tuple[str, str, str, bool]], set[str]]:
+    ) -> None:
         pm = self._chart.plot_manager
         entries: list[tuple[str, str, str, bool]] = []
         rendered_keys: set[str] = set()
@@ -4261,7 +4270,12 @@ class MainWindow(QMainWindow):
             )
             if legend_entry is not None:
                 entries.append((key, *legend_entry))
-        return entries, rendered_keys - marker_keys
+        for key, label, color, visible in entries:
+            self._chart.legend.add_extension(key, label, color)
+            self._chart.legend.update_color(key, color)
+            self._chart.legend.set_extension_visible(key, visible)
+        for key in rendered_keys - marker_keys:
+            pm.remove_marker(key)
 
     def _draw_preview_render(self, render_pass: ChartExtensionRenderPass) -> None:
         pm = self._chart.plot_manager
@@ -4511,7 +4525,11 @@ class MainWindow(QMainWindow):
 
         menu = QMenu(self)
         configure_action = None
-        if self._extension_runtime.config_request(hit.handle_key) is not None:
+        state = self._state.get_extension_by_series_key(hit.handle_key)
+        request_config = self._extension_runtime.config_request(hit.handle_key)
+        if state is not None and is_disabled(state.name):
+            return False
+        if request_config is not None:
             configure_action = menu.addAction("Configure...")
         remove_action = menu.addAction("Remove")
         request = self._current_chart_request
@@ -4703,8 +4721,12 @@ class MainWindow(QMainWindow):
         pm = self._chart.plot_manager
         active: set[RenderAddress] = set()
         for render_pass in render_passes:
-            if not is_disabled(render_pass.state.name):
-                active.update(pm.render_address(primitive) for primitive in render_pass.render.iter_primitives())
+            addresses = call_extension(
+                render_pass.state.name,
+                lambda: {pm.render_address(item) for item in render_pass.render.iter_primitives()},
+            )
+            if addresses is not None:
+                active.update(addresses)
         active.update((key, MarkerRender) for key in self._refresh_chart_event_markers())
         drawn = pm.drawn_renders()
         self._remove_render_items(
@@ -4958,16 +4980,24 @@ class MainWindow(QMainWindow):
 
     def _on_extension_configure(self, series_key: str) -> None:
         """Open the config dialog for the extension owning series_key."""
+        state = self._state.get_extension_by_series_key(series_key)
+        if state is None:
+            return
         request = self._extension_runtime.config_request(series_key)
         if request is None:
             return
-        dialog = ExtensionConfigDialog(
+        dialog = call_extension(
+            state.name,
+            ExtensionConfigDialog,
             extension_label=request.label,
             params=request.params,
             parent=self,
         )
-        if dialog.exec() == ExtensionConfigDialog.DialogCode.Accepted:
-            duplicate = self._extension_runtime.apply_config(series_key, dialog.result_params())
+        if dialog is not None and dialog.exec() == ExtensionConfigDialog.DialogCode.Accepted:
+            params = call_extension(state.name, dialog.result_params)
+            if params is None:
+                return
+            duplicate = self._extension_runtime.apply_config(series_key, params)
             if duplicate is not None:
                 self._show_duplicate_extension_message(duplicate)
                 return
@@ -5382,10 +5412,9 @@ class MainWindow(QMainWindow):
             extension = guarded_extension(name)
             if extension is None:
                 continue
-            add_mode = call_extension(name, extension.add_mode)
-            if add_mode != ChartExtensionAddMode.DIALOG:
+            if not extension_adds_with(name, extension, ChartExtensionAddMode.DIALOG):
                 continue
-            label = call_extension(name, extension.label)
+            label = call_extension(name, extension.label, check=checked_name)
             if label is not None:
                 entries[name] = (extension, label)
         if not entries:
@@ -5402,17 +5431,22 @@ class MainWindow(QMainWindow):
             return
 
         name, extension = actions[action]
-        extension_label = call_extension(name, extension.label)
-        params = call_extension(name, extension.default_params)
+        extension_label = call_extension(name, extension.label, check=checked_name)
+        params = call_extension(name, extension.default_params, check=checked_params)
         if extension_label is None or params is None:
             return
-        dialog = ExtensionConfigDialog(
+        dialog = call_extension(
+            name,
+            ExtensionConfigDialog,
             extension_label=extension_label,
             params=params,
             parent=self,
         )
-        if dialog.exec() == ExtensionConfigDialog.DialogCode.Accepted and not is_disabled(name):
-            proposed = ChartExtensionState(name=name, params=dialog.result_params())
+        if dialog is not None and dialog.exec() == ExtensionConfigDialog.DialogCode.Accepted:
+            edited_params = call_extension(name, dialog.result_params)
+            if edited_params is None:
+                return
+            proposed = ChartExtensionState(name=name, params=edited_params)
             duplicate = self._extension_runtime.duplicate_extension(extension, proposed)
             if duplicate is not None:
                 self._show_duplicate_extension_message(duplicate)
@@ -5428,7 +5462,7 @@ class MainWindow(QMainWindow):
             tool = guarded_extension(name)
             if tool is None:
                 continue
-            if call_extension(name, tool.add_mode) == ChartExtensionAddMode.TOOLBAR:
+            if extension_adds_with(name, tool, ChartExtensionAddMode.TOOLBAR):
                 toolbar[name] = tool
         # Fixed toolbox order; any tool not listed falls in afterwards, sorted.
         order = [
@@ -5443,8 +5477,8 @@ class MainWindow(QMainWindow):
         ordered += sorted(name for name in toolbar if name not in order)
         entries: list[tuple[str, str, ToolIconSpec | None]] = []
         for name in ordered:
-            label = call_extension(name, toolbar[name].label)
-            icon = call_extension(name, toolbar[name].toolbar_icon)
+            label = call_extension(name, toolbar[name].label, check=checked_name)
+            icon = call_extension(name, toolbar[name].toolbar_icon, check=_checked_toolbar_icon)
             if label is not None and not is_disabled(name):
                 entries.append((name, label, icon))
         return entries

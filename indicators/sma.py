@@ -19,16 +19,17 @@ from typing import Any
 
 import numpy as np
 
-from data.models import Timeframe
-from indicators._day_based import project_daily_references
 from simplechart.api import (
     ChoiceParam,
     ChartExtension,
     LINE_STYLE_OPTIONS,
     OHLCVSeries,
-    bars_for_n_days,
+    PeriodUnit,
+    PeriodView,
     register_extension,
+    smooth_intraday,
 )
+
 
 class SMAIndicator(ChartExtension):
 
@@ -50,7 +51,13 @@ class SMAIndicator(ChartExtension):
             "smooth_intraday": False,
         }
 
-    def history_lookback_days(self, params: dict[str, Any]) -> int | None:
+    def period_unit(self) -> PeriodUnit:
+        return PeriodUnit.DAYS
+
+    def legend_label(self, series_key: str, params: dict[str, Any]) -> str:
+        return f"SMA {series_key[4:]}"
+
+    def lookback_periods(self, params: dict[str, Any]) -> int | None:
         # A window SMA is exact once its full window of bars is loaded.
         return int(params["days"])
 
@@ -59,43 +66,33 @@ class SMAIndicator(ChartExtension):
         series: OHLCVSeries,
         params: dict[str, Any],
     ) -> dict[str, np.ndarray]:
-        days: int = int(params["days"])
-        smooth_intraday: bool = params.get("smooth_intraday", False)
-        if series.timeframe != Timeframe.DAILY:
-            values = project_daily_references(
-                "sma", series, params.get("_daily_bars") or [], days,
-                params.get("_daily_reference_start"),
-                smooth_intraday=smooth_intraday,
-            )
-        else:
-            period = bars_for_n_days(days, series.timeframe)
-            closes = np.array([b.close for b in series.bars], dtype=float)
-            values = _sma(closes, period)
+        days = int(params["days"])
+        view = self.period_view(series, params)
+
+        def formula(rows: PeriodView) -> np.ndarray:
+            return _sma(rows, days)
+
+        values = (
+            smooth_intraday(formula, view, series)
+            if params.get("smooth_intraday", False)
+            else formula(view)
+        )
         return {f"sma_{days}": values}
 
 
+def _sma(view: PeriodView, period: int) -> np.ndarray:
+    if period == 1:
+        return view.current.copy()
+    values = np.full(len(view.current), np.nan)
+    if period < 1:
+        return values
+    ready = view.ready(period - 1)
+    counts = view.counts[ready]
+    prefix = np.cumsum(np.concatenate(([0.0], view.history)))
+    values[ready] = (
+        prefix[counts] + view.current[ready] - prefix[counts - period + 1]
+    ) / period
+    return values
+
+
 register_extension(SMAIndicator)
-
-
-def _sma(closes: np.ndarray, period: int) -> np.ndarray:
-    """
-    Simple Moving Average using the cumulative sum trick — O(n) overall.
-
-    result[i] = mean of closes[i - period + 1 : i + 1]
-
-    The first valid value is at index period - 1. All prior values are NaN.
-    """
-    n: int = len(closes)
-    result: np.ndarray = np.full(n, np.nan)
-
-    if period < 1 or period > n:
-        return result
-
-    # Prepend 0.0 so cumsum[i] = sum of closes[0 : i].
-    # Window sum for bar i (i >= period-1):
-    #   sum(closes[i-period+1 : i+1]) = cumsum[i+1] - cumsum[i+1-period]
-    padded: np.ndarray = np.concatenate(([0.0], closes.astype(float)))
-    cumsum: np.ndarray = np.cumsum(padded)
-    result[period - 1:] = (cumsum[period:] - cumsum[:n - period + 1]) / period
-
-    return result

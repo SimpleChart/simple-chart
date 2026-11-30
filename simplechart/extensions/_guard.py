@@ -4,7 +4,7 @@ simplechart/extensions/_guard.py
 The host's internal boundary for calling extensions and drawing their
 returned primitives.
 
-A call that raises is logged with describe() (never the exception's text),
+A call that raises is logged with describe(),
 its extension is turned off for the rest of the session, and one notice is
 queued for the user. A turned-off extension is never called again: every
 guarded call for it returns None without running plugin code. The host
@@ -19,7 +19,7 @@ are skipped too.
 
 import logging
 from collections.abc import Callable
-from typing import Any
+from typing import Any, overload
 
 from data.errors import describe
 from simplechart.extensions._registry import extension_label, extensions_owned_by
@@ -35,16 +35,38 @@ _notices: list[str] = []
 _handlers: list[DisableHandler] = []
 
 
+@overload
 def call_extension[T](
     name: str,
     fn: Callable[..., T],
     *args: Any,
+    check: None = None,
     **kwargs: Any,
-) -> T | None:
+) -> T | None: ...
+
+
+@overload
+def call_extension[T, R](
+    name: str,
+    fn: Callable[..., T],
+    *args: Any,
+    check: Callable[[T, str], R],
+    **kwargs: Any,
+) -> R | None: ...
+
+
+def call_extension[T, R](
+    name: str,
+    fn: Callable[..., T],
+    *args: Any,
+    check: Callable[[T, str], R] | None = None,
+    **kwargs: Any,
+) -> T | R | None:
     if name in _disabled:
         return None
     try:
-        return fn(*args, **kwargs)
+        result = fn(*args, **kwargs)
+        return result if check is None else check(result, name)
     except Exception as exc:
         _LOGGER.error(
             "Extension %r failed in %s and was turned off: %s",
