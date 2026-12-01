@@ -22,6 +22,7 @@ from data.aggregator import Aggregator
 from data.cache import Cache
 from app.state import ChartExtensionState
 from data.models import Bar, OHLCVSeries, Timeframe
+from data.trading_hours import US_EQUITY
 from simplechart.api import (
     ChartExtension,
     ChartExtensionRender,
@@ -58,7 +59,9 @@ from provider_support import startup_registry
 
 _FLOOR = _at(date(2024, 6, 3))
 _production_bars_wanted = ChartWidget.older_history_bars_wanted
-_FIRST_CHUNK_START = _first_session_open_at_or_after(_ALPACA_FETCH_START - timedelta(days=120))
+_FIRST_CHUNK_START = _first_session_open_at_or_after(
+    _ALPACA_FETCH_START - timedelta(days=120), US_EQUITY,
+)
 
 
 class _FlooredSource(_AdjustedSource):
@@ -289,6 +292,7 @@ def test_older_39m_history_is_built_from_older_5m(
     assert bars == Aggregator(provider).synthesize_cached_bars(
         _bars(Timeframe.MIN5, _FIRST_CHUNK_START.date(), date(2026, 10, 23)),
         Timeframe.MIN39,
+        US_EQUITY,
     )
 
 

@@ -30,6 +30,7 @@ from data.adjustment import BasisChange, BasisChangeChoice, detect_basis_change
 from data.aggregator import Aggregator
 from data.cache import Cache
 from data.models import Bar, BarCorrection, Level1Quote, MarketSnapshot, OHLCVSeries, Timeframe
+from data.trading_hours import US_EQUITY
 from data.provider import ProviderAvailability
 from data.provider.base import DataProvider
 from data.provider.config import ProviderConnection
@@ -391,6 +392,7 @@ def _seed_old_basis_5m(db_path: Path, namespace: str = _YAHOO) -> list[Bar]:
     synthesized = Aggregator(_AdjustedSource(None)).synthesize_cached_bars(
         bars,
         Timeframe.MIN39,
+        US_EQUITY,
     )
     _seed(
         db_path,
@@ -600,6 +602,7 @@ def test_after_a_yahoo_split_39m_starts_at_the_fetch_start_until_rescaled(
     expected = Aggregator(provider).synthesize_cached_bars(
         _adjusted(_bars(Timeframe.MIN5, date(2026, 8, 31), _LAST_SESSION), 0.5, 2.0),
         Timeframe.MIN39,
+        US_EQUITY,
     )
     assert bars == expected
     with Cache(str(db_path), registry=startup_registry()) as cache:
@@ -774,6 +777,7 @@ def test_rescale_restores_older_history_on_the_new_basis(
             for bar in Aggregator(_AdjustedSource(None)).synthesize_cached_bars(
                 [bar for bar in old_bars if bar.timestamp < _FETCH_START],
                 Timeframe.MIN39,
+                US_EQUITY,
             )
         ]
         inspection = cache.get_bar_inspection(_YAHOO, _SYMBOL, Timeframe.MIN5, older_bar)
@@ -789,6 +793,7 @@ def test_rescale_restores_older_history_on_the_new_basis(
     assert bars_39m == Aggregator(_AdjustedSource(None)).synthesize_cached_bars(
         all_5m,
         Timeframe.MIN39,
+        US_EQUITY,
     )
 
 
@@ -1059,6 +1064,7 @@ def test_a_39m_first_load_after_a_yahoo_split_shows_only_new_basis_bars(
     assert bars == Aggregator(provider).synthesize_cached_bars(
         _adjusted(_bars(Timeframe.MIN5, date(2026, 8, 31), _LAST_SESSION), 0.5, 2.0),
         Timeframe.MIN39,
+        US_EQUITY,
     )
     with Cache(str(db_path), registry=startup_registry()) as cache:
         assert cache.get_bar_fetch_coverage(_YAHOO, _SYMBOL, Timeframe.MIN5) == (
@@ -1081,7 +1087,7 @@ def test_a_39m_first_load_after_an_alpaca_split_rebuilds_the_whole_window(
     _seed(
         db_path,
         Timeframe.MIN39,
-        Aggregator(_AdjustedSource(None)).synthesize_cached_bars(bars_5m, Timeframe.MIN39),
+        Aggregator(_AdjustedSource(None)).synthesize_cached_bars(bars_5m, Timeframe.MIN39, US_EQUITY),
         _ALPACA_FETCH_START,
         _WEDNESDAY_CLOSE,
         _ALPACA,
@@ -1094,6 +1100,7 @@ def test_a_39m_first_load_after_an_alpaca_split_rebuilds_the_whole_window(
     assert bars == Aggregator(provider).synthesize_cached_bars(
         _adjusted(_bars(Timeframe.MIN5, _ALPACA_FETCH_START.date(), _LAST_SESSION), 0.5, 2.0),
         Timeframe.MIN39,
+        US_EQUITY,
     )
 
 
@@ -1217,7 +1224,7 @@ def test_the_tail_request_never_starts_before_the_provider_window(tmp_path: Path
     now = datetime(2026, 10, 22, 12, 0, tzinfo=ET)
     provider = _AdjustedSource(_YAHOO_LIMIT)
     aggregator = Aggregator(provider)
-    window_start = controller_module._history_start(Timeframe.MIN5, aggregator, now)
+    window_start = controller_module._history_start(Timeframe.MIN5, aggregator, now, US_EQUITY)
     assert window_start == _FETCH_START
     with Cache(str(tmp_path / "test.db"), registry=startup_registry()) as cache:
         cache.put_bars(
@@ -1254,7 +1261,7 @@ def test_a_weekday_synthesized_first_load_detects_a_split(
     _seed(
         db_path,
         Timeframe.MIN65,
-        Aggregator(_AdjustedSource(None)).synthesize_cached_bars(old_bars, Timeframe.MIN65),
+        Aggregator(_AdjustedSource(None)).synthesize_cached_bars(old_bars, Timeframe.MIN65, US_EQUITY),
         _at(_OLD_START),
         _WEDNESDAY_CLOSE,
     )
@@ -1285,7 +1292,7 @@ def test_a_provider_lag_step_is_detected_by_a_39m_load(
     _seed(
         db_path,
         Timeframe.MIN39,
-        Aggregator(_AdjustedSource(None)).synthesize_cached_bars(seeded, Timeframe.MIN39),
+        Aggregator(_AdjustedSource(None)).synthesize_cached_bars(seeded, Timeframe.MIN39, US_EQUITY),
         _at(_OLD_START),
         _WEDNESDAY_CLOSE,
     )
@@ -1389,8 +1396,9 @@ def test_a_reset_on_a_paged_source_renders_the_recent_window_first(
     end = controller_module._history_end(timeframe, Aggregator(provider), _NOW)
     recent_start = controller_module._recent_history_start(
         timeframe,
-        controller_module._history_start(timeframe, Aggregator(provider), end),
+        controller_module._history_start(timeframe, Aggregator(provider), end, US_EQUITY),
         end,
+        hours=US_EQUITY,
     )
     before_recent = order[: order.index("recent_ready")]
     assert all(
@@ -1401,7 +1409,7 @@ def test_a_reset_on_a_paged_source_renders_the_recent_window_first(
     assert finished[0].bars[0].timestamp == _ALPACA_FETCH_START
     expected_last = _adjusted(_bars(native, _LAST_SESSION, _LAST_SESSION), 0.5, 2.0)
     if timeframe == Timeframe.MIN39:
-        expected_last = Aggregator(provider).synthesize_cached_bars(expected_last, timeframe)
+        expected_last = Aggregator(provider).synthesize_cached_bars(expected_last, timeframe, US_EQUITY)
     assert finished[0].bars[-1] == expected_last[-1]
 
 

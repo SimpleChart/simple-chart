@@ -15,6 +15,7 @@ from app.controller import MainWindow
 from app.state import ChartExtensionState
 from data.aggregator import Aggregator
 from data.models import Bar, OHLCVSeries, Timeframe
+from data.trading_hours import US_EQUITY
 from data.provider.base import HistoryUnavailableError
 from simplechart.api import ChartExtensionMutation, get_extension
 from test_basis_change import (  # noqa: F401  (fixture)
@@ -104,7 +105,7 @@ def test_main_window_renders_live_daily_state_on_intraday_bars(
             low=min(opening, closing) - 1,
         )
         if timeframe in (Timeframe.MIN39, Timeframe.MIN65):
-            session = source.synthesize_cached_bars(session, timeframe)
+            session = source.synthesize_cached_bars(session, timeframe, US_EQUITY)
         bars.extend(session)
         if day == early_close:
             half_day_count = len(bars)
@@ -220,8 +221,8 @@ def test_sma_200_renders_on_view_only_request_and_avwap_still_loads_older_histor
     request = window._current_chart_request
     assert request is not None
     now = _FixedDateTime.now(tz=UTC)
-    floor = controller._history_start(timeframe, window._selected_route.aggregator, now)
-    expected_start = controller._recent_history_start(timeframe, floor, now, 0)
+    floor = controller._history_start(timeframe, window._selected_route.aggregator, now, US_EQUITY)
+    expected_start = controller._recent_history_start(timeframe, floor, now, 0, hours=US_EQUITY)
     first_request = next(start for tf, start, _ in source.calls if tf == timeframe)
     assert (request.lookback_bars, first_request) == (0, expected_start)
     [(last_bar, pending, last_value)] = recent

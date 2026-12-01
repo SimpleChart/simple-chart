@@ -75,9 +75,10 @@ Use `Esc` when an in-progress drawing or drag operation should be abandoned.
 Simple Chart supports `5m`, `15m`, `30m`, `39m`, `65m`, daily, and weekly
 views.
 
-The `39m` and `65m` timeframes are built for swing trading workflows. They are
-aggregated intraday views that divide the trading session into equal chunks
-of time so each segment is weighted exactly the same.
+The `39m` and `65m` timeframes are built for stocks and align to the local
+session open. They are aggregated intraday views that divide a stock trading
+session into equal chunks of time, and are disabled on futures, crypto,
+currencies, and other non-stock symbols.
 
 ## Indicators
 

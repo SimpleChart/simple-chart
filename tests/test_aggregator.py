@@ -5,6 +5,7 @@ import pytest
 from data.aggregator import Aggregator
 from data.models import Bar, Level1Quote, MarketSnapshot, Timeframe
 from data.provider.base import DataProvider
+from data.trading_hours import US_EQUITY
 
 
 class _FiveMinuteProvider(DataProvider):
@@ -101,7 +102,7 @@ def test_completed_history_end_uses_exchange_interval_boundary(
 ) -> None:
     aggregator = Aggregator(_FiveMinuteProvider())
 
-    assert aggregator.completed_history_end(timeframe, endpoint) == expected
+    assert aggregator.completed_history_end(timeframe, endpoint, US_EQUITY) == expected
 
 
 @pytest.mark.parametrize(
@@ -141,14 +142,14 @@ def test_synthesized_refresh_start_matches_negative_session_bucket(
 ) -> None:
     aggregator = Aggregator(_FiveMinuteProvider())
 
-    assert aggregator.refresh_start(timeframe, watermark) == expected
+    assert aggregator.refresh_start(timeframe, watermark, US_EQUITY) == expected
 
 
 def test_native_refresh_starts_at_exclusive_watermark() -> None:
     aggregator = Aggregator(_FiveMinuteProvider())
     watermark = datetime(2026, 11, 4, 15, 5, tzinfo=UTC)
 
-    assert aggregator.refresh_start(Timeframe.MIN5, watermark) == watermark
+    assert aggregator.refresh_start(Timeframe.MIN5, watermark, US_EQUITY) == watermark
 
 
 def test_synthesize_cached_bars_uses_existing_grouping_rules() -> None:
@@ -166,7 +167,7 @@ def test_synthesize_cached_bars_uses_existing_grouping_rules() -> None:
         for offset in range(0, 65, 5)
     ]
 
-    result = aggregator.synthesize_cached_bars(bars, Timeframe.MIN65)
+    result = aggregator.synthesize_cached_bars(bars, Timeframe.MIN65, US_EQUITY)
 
     assert len(result) == 1
     assert result[0].timestamp == start

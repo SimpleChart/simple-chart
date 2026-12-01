@@ -36,6 +36,7 @@ from app.data_quality import DataQualityTab, SymbolRefreshDialog
 from data.provider.spec import Capability, ConnectionTemplate, CredentialField, NamespaceSpec, ProviderSpec
 from data.aggregator import resample
 from data.cache import Cache, IdenticalCorrectionError
+from data.trading_hours import US_EQUITY
 from data.models import (
     Bar,
     BarCorrection,
@@ -1342,7 +1343,7 @@ def test_refreshing_a_5m_provider_bar_updates_its_39m_and_65m_bars(
     with Cache(str(tmp_path / "test.db"), registry=startup_registry()) as cache:
         cache.put_bars(namespace, "SPY", Timeframe.MIN5, bars)
         for synthesized in (Timeframe.MIN39, Timeframe.MIN65):
-            cache.put_bars(namespace, "SPY", synthesized, resample(bars, synthesized))
+            cache.put_bars(namespace, "SPY", synthesized, resample(bars, synthesized, US_EQUITY))
         service = _ComparisonService({bad.timestamp: _comparison_result(bars[20], refreshed)})
         tab = DataQualityTab(
             cache,
@@ -1362,6 +1363,6 @@ def test_refreshing_a_5m_provider_bar_updates_its_39m_and_65m_bars(
         refreshed_session = bars[:20] + [refreshed] + bars[21:]
         for synthesized in (Timeframe.MIN39, Timeframe.MIN65):
             assert cache.get_raw_bars(namespace, "SPY", synthesized, 0, 2**62) == resample(
-                refreshed_session, synthesized,
+                refreshed_session, synthesized, US_EQUITY,
             )
     assert shown == []

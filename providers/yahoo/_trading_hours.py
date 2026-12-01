@@ -15,6 +15,7 @@ _FUTURES = TradingHours(
     rollover=time(18),
     core=(US_EQUITY.open, US_EQUITY.close),
     regular_session_only=False,
+    stock_session=False,
 )
 _CRYPTO = TradingHours(
     timezone=UTC,
@@ -25,10 +26,18 @@ _CRYPTO = TradingHours(
     rollover=time.min,
     core=None,
     regular_session_only=False,
+    stock_session=False,
 )
 
 
-def _weekday_hours(zone: str, opening: str, closing: str, gap_minutes: int = 0) -> TradingHours:
+def _weekday_hours(
+    zone: str,
+    opening: str,
+    closing: str,
+    gap_minutes: int = 0,
+    *,
+    stock_session: bool = True,
+) -> TradingHours:
     return TradingHours(
         timezone=ZoneInfo(zone),
         open=time.fromisoformat(opening),
@@ -39,6 +48,7 @@ def _weekday_hours(zone: str, opening: str, closing: str, gap_minutes: int = 0) 
         core=None,
         regular_session_only=False,
         closing_gap=timedelta(minutes=gap_minutes),
+        stock_session=stock_session,
     )
 
 
@@ -82,13 +92,13 @@ _INDEXES = {
     "^NDX": _US_INDEX,
     "^RUT": _US_INDEX,
     "^SOX": _US_INDEX,
-    "^VIX": _weekday_hours("America/Chicago", "02:00", "15:15"),
+    "^VIX": _weekday_hours("America/Chicago", "02:00", "15:15", stock_session=False),
     "^FTSE": _EXCHANGES["L"],
     "^GDAXI": _EXCHANGES["DE"],
     "^N225": _weekday_hours("Asia/Tokyo", "09:00", "15:30"),
     "^HSI": _EXCHANGES["HK"],
 }
-_CURRENCIES = _weekday_hours("Europe/London", "00:00", "00:00")
+_CURRENCIES = _weekday_hours("Europe/London", "00:00", "00:00", stock_session=False)
 _US_STOCK = re.compile(r"[A-Z]{1,5}(?:-[A-Z]{1,2})?")
 _CRYPTO_PAIR = re.compile(r"[A-Z0-9]+-(?:USD|EUR|GBP|JPY|CAD|AUD)")
 

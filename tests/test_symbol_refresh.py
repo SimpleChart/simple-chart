@@ -61,6 +61,7 @@ from data.provider.config import ProviderConnection
 from data.provider.registry import FALLBACK_PROVIDER as YFINANCE_CONNECTION_ID
 from providers.alpaca import ALPACA_PAPER_CONNECTION_ID
 from data.session import is_regular_session_timestamp
+from data.trading_hours import US_EQUITY
 from data.provider.credentials import (
     CredentialStoreAccess,
     UnavailableCredentialStore,
@@ -363,7 +364,7 @@ def _seed(
                 namespace,
                 symbol,
                 target,
-                aggregator.synthesize_cached_bars(session_bars, target),
+                aggregator.synthesize_cached_bars(session_bars, target, US_EQUITY),
             )
             cache.replace_bar_fetch_coverage(
                 namespace, symbol, target, _ms(seed_start), _ms(coverage_end),
@@ -693,6 +694,7 @@ def test_rewind_boundaries_are_the_history_starts_and_remove_all_coverage(
             timeframe,
             aggregator,
             controller_module._history_end(timeframe, aggregator, _NOW),
+            US_EQUITY,
         )
         assert boundary == _ms(history_start)
     # Every rewound timeframe's coverage, native and synthesized, is gone
@@ -787,7 +789,7 @@ def test_refill_that_fails_partway_leaves_a_gap_the_next_load_fills(
     window, warnings = _window(provider_registry, qtbot, db_path, monkeypatch, provider)
     _show(qtbot, window, target)
     recent_start = controller_module._recent_history_start(
-        target, _HISTORY_START, _NOW,
+        target, _HISTORY_START, _NOW, hours=US_EQUITY,
     )
     failed: list[Call] = []
 
@@ -978,7 +980,7 @@ def test_paged_refill_renders_the_recent_window_before_older_history(
     window, warnings = _window(provider_registry, qtbot, db_path, monkeypatch, provider)
     _show(qtbot, window, timeframe)
     recent_start = controller_module._recent_history_start(
-        timeframe, _HISTORY_START, _NOW,
+        timeframe, _HISTORY_START, _NOW, hours=US_EQUITY,
     )
     release = threading.Event()
     held: list[Call] = []
@@ -1795,7 +1797,7 @@ def _click_refresh(tab: DataQualityTab, monkeypatch: pytest.MonkeyPatch) -> None
 def _hold_older_history(provider: _SourceProvider) -> threading.Event:
     """Hold the reload's older 5m pages until the returned event is set."""
     recent_start = controller_module._recent_history_start(
-        Timeframe.MIN5, _HISTORY_START, _NOW,
+        Timeframe.MIN5, _HISTORY_START, _NOW, hours=US_EQUITY,
     )
     release = threading.Event()
 

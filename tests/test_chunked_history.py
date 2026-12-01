@@ -15,6 +15,7 @@ from app.controller import (
 from data.aggregator import Aggregator
 from data.cache import Cache
 from data.models import Bar, Level1Quote, MarketSnapshot, Timeframe
+from data.trading_hours import US_EQUITY
 from data.provider.base import (
     DataProvider,
     RequestCancelledError,
@@ -134,7 +135,7 @@ def test_cold_paged_range_fetches_chunks_newest_first_and_covers_exactly(
         zip(starts, [_END, *starts[:-1]])
     )
     assert _SubmissionSpy.submitted == starts
-    completed_end = aggregator.completed_history_end(Timeframe.MIN5, _END)
+    completed_end = aggregator.completed_history_end(Timeframe.MIN5, _END, US_EQUITY)
     assert coverage == (_ms(start), _ms(completed_end))
     assert len(stored) == 4
 
@@ -222,7 +223,7 @@ def test_failed_middle_chunk_commits_contiguous_run_and_resumes_remainder(
                 aggregator, cache, _NAMESPACE, "XBI", Timeframe.MIN5,
                 start, _END,
             )
-        completed_end = aggregator.completed_history_end(Timeframe.MIN5, _END)
+        completed_end = aggregator.completed_history_end(Timeframe.MIN5, _END, US_EQUITY)
         assert _coverage(cache) == (_ms(starts[1]), _ms(completed_end))
 
         provider.failures.clear()
@@ -290,7 +291,7 @@ def test_disjoint_old_coverage_is_replaced_by_first_commit(tmp_path: Path) -> No
         )
         coverage = _coverage(cache)
 
-    completed_end = aggregator.completed_history_end(Timeframe.MIN5, _END)
+    completed_end = aggregator.completed_history_end(Timeframe.MIN5, _END, US_EQUITY)
     assert coverage == (_ms(start), _ms(completed_end))
 
 
@@ -302,7 +303,7 @@ def test_long_stale_tail_refresh_stays_single_request_and_empty_keeps_coverage(
     aggregator = Aggregator(provider)
     start = _END - timedelta(days=300)
     covered_end = aggregator.completed_history_end(
-        Timeframe.MIN5, _END - timedelta(days=90),
+        Timeframe.MIN5, _END - timedelta(days=90), US_EQUITY,
     )
 
     with Cache(str(tmp_path / "test.db"), registry=startup_registry()) as cache:

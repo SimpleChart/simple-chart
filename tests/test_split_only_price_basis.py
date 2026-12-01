@@ -156,7 +156,10 @@ def test_startup_migrates_split_only_cache_once(
         assert {table: _table_rows(db, table) for table in _PRESERVED_TABLES} == preserved
         migrated_settings = dict(db.execute("SELECT * FROM application_settings"))
         assert {key: migrated_settings[key] for key in settings} == settings
-        assert len(migrated_settings.keys() - settings.keys()) == 1
+        assert migrated_settings.keys() - settings.keys() == {
+            "split_only_bar_cache_migrated",
+            "foreign_stock_synthesized_bars_cleared",
+        }
         retained_rows = {table: _table_rows(db, table) for table in _BAR_INSERTS}
 
     with Cache(path, registry=provider_registry), closing(sqlite3.connect(path)) as db:

@@ -260,9 +260,14 @@ def completed_week_start(endpoint: datetime) -> datetime:
     ).astimezone(endpoint.tzinfo)
 
 
-def exchange_day_start(timestamp: datetime) -> datetime:
-    local = timestamp.astimezone(MARKET_TIMEZONE)
-    return local.replace(hour=0, minute=0, second=0, microsecond=0).astimezone(
+def session_grid_hours(hours: TradingHours | None) -> TradingHours:
+    return hours if hours is not None and hours.stock_session else US_EQUITY
+
+
+def exchange_day_start(timestamp: datetime, hours: TradingHours | None) -> datetime:
+    grid = session_grid_hours(hours)
+    local = timestamp.astimezone(grid.timezone)
+    return datetime.combine(local.date(), time.min, tzinfo=grid.timezone).astimezone(
         timestamp.tzinfo
     )
 
@@ -270,23 +275,26 @@ def exchange_day_start(timestamp: datetime) -> datetime:
 def session_period(
     timestamp: datetime,
     period_minutes: int,
+    hours: TradingHours | None,
 ) -> tuple[datetime, int]:
-    local = timestamp.astimezone(MARKET_TIMEZONE)
-    session_open = local.replace(
-        hour=REGULAR_SESSION_OPEN.hour,
-        minute=REGULAR_SESSION_OPEN.minute,
-        second=0,
-        microsecond=0,
+    grid = session_grid_hours(hours)
+    local = timestamp.astimezone(grid.timezone)
+    session_open = datetime.combine(
+        local.date(),
+        grid.open,
+        tzinfo=grid.timezone,
     )
     seconds_elapsed = (local - session_open).total_seconds()
     period_index = int(seconds_elapsed // (period_minutes * 60))
     return session_open, period_index
 
 
-def bucket_start(timestamp: datetime, period_minutes: int) -> datetime:
-    session_open, period_index = session_period(timestamp, period_minutes)
-    bucket_start = session_open + timedelta(
-        minutes=period_index * period_minutes
-    )
+def bucket_start(
+    timestamp: datetime,
+    period_minutes: int,
+    hours: TradingHours | None,
+) -> datetime:
+    session_open, period_index = session_period(timestamp, period_minutes, hours)
+    bucket = session_open + timedelta(minutes=period_index * period_minutes)
     day_start = session_open.replace(hour=0, minute=0)
-    return max(bucket_start, day_start).astimezone(timestamp.tzinfo)
+    return max(bucket, day_start).astimezone(timestamp.tzinfo)

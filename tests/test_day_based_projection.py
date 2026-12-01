@@ -150,8 +150,8 @@ def test_synthesized_full_and_half_day_buckets_land_on_daily_values(
 ) -> None:
     full = _ohlcv(_WEDNESDAY, [9.0] * (390 // base_minutes - 1) + [11.0], minutes=base_minutes)
     half = _ohlcv(_FRIDAY, [13.0] * (210 // base_minutes - 1) + [14.0], minutes=base_minutes)
-    full_buckets = resample(full, timeframe)
-    half_buckets = resample(half, timeframe)
+    full_buckets = resample(full, timeframe, US_EQUITY)
+    half_buckets = resample(half, timeframe, US_EQUITY)
     assert (len(full_buckets), len(half_buckets)) == expected_counts
     timestamps = _daily_timestamps(_SESSIONS)
     projected = _project(timestamps, _CLOSES, full_buckets + half_buckets, 2)

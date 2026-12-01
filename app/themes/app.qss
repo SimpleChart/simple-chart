@@ -74,6 +74,12 @@ QPushButton#timeframeButton:!checked {
     border: 1px solid $control_border;
     border-radius: 3px;
 }
+QPushButton#timeframeButton:disabled {
+    background-color: $panel;
+    color: $text_disabled;
+    border: 1px solid $panel_border;
+    border-radius: 3px;
+}
 QLabel#dataSourceStatusLabel {
     color: $text_secondary;
 }

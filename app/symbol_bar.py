@@ -45,6 +45,8 @@ _TIMEFRAME_LABELS: list[tuple[Timeframe, str]] = [
 ]
 
 _SETTINGS_ICON_PATH = Path(__file__).resolve().parent.parent / "assets" / "settings.svg"
+STOCK_ONLY_TIMEFRAMES = frozenset((Timeframe.MIN39, Timeframe.MIN65))
+_STOCK_ONLY_TOOLTIP = "Available for stocks only."
 # MIN1 is intentionally excluded — it is an internal base timeframe
 # used by the aggregator, not a user-chartable timeframe.
 
@@ -154,6 +156,17 @@ class SymbolBar(QWidget):
             return
         self.stop_search()
         self._symbol_input.setText(symbol.upper())
+
+    def set_timeframe(self, tf: Timeframe) -> None:
+        self._active_timeframe = tf
+        self._highlight(tf)
+
+    def set_stock_timeframes_enabled(self, enabled: bool) -> None:
+        tooltip = "" if enabled else _STOCK_ONLY_TOOLTIP
+        for tf in STOCK_ONLY_TIMEFRAMES:
+            btn = self._tf_buttons[tf]
+            btn.setEnabled(enabled)
+            btn.setToolTip(tooltip)
 
     def begin_chart_entry(self, first_character: str) -> None:
         self._symbol_input.begin_chart_entry(first_character)

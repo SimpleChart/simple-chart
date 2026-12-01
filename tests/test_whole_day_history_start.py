@@ -23,6 +23,7 @@ from app.controller import (
 from data.aggregator import Aggregator
 from data.cache import Cache
 from data.models import Bar, Level1Quote, MarketSnapshot, OHLCVSeries, Timeframe
+from data.trading_hours import US_EQUITY, TradingHours
 from providers.alpaca.implementation import AlpacaProvider
 from data.provider.base import DataProvider
 from providers.alpaca import MarketDataFeed
@@ -106,7 +107,7 @@ def test_yahoo_history_start_is_the_first_session_open_at_or_after_the_55_day_li
     aggregator = Aggregator(YFinanceProvider())
     end = _end_for_cutoff(cutoff, timedelta(days=55))
 
-    start = _history_start(timeframe, aggregator, end)
+    start = _history_start(timeframe, aggregator, end, US_EQUITY)
 
     assert start == expected
     assert start.astimezone(ET).time() == time(9, 30)
@@ -120,11 +121,13 @@ def test_dst_session_opens_are_built_in_eastern_local_time() -> None:
         Timeframe.MIN5,
         aggregator,
         _end_for_cutoff(_et(2026, 3, 6, 10, 0), timedelta(days=55)),
+        US_EQUITY,
     )
     fall = _history_start(
         Timeframe.MIN5,
         aggregator,
         _end_for_cutoff(_et(2026, 10, 30, 10, 0), timedelta(days=55)),
+        US_EQUITY,
     )
 
     assert spring == datetime(2026, 3, 9, 13, 30, tzinfo=UTC)
@@ -146,7 +149,7 @@ def test_yahoo_one_minute_base_uses_the_6_day_limit(
     aggregator = Aggregator(provider)
     end = _end_for_cutoff(_et(2026, 10, 20, 12, 0), timedelta(days=6))
 
-    assert _history_start(timeframe, aggregator, end) == _et(2026, 10, 21, 9, 30)
+    assert _history_start(timeframe, aggregator, end, US_EQUITY) == _et(2026, 10, 21, 9, 30)
 
 
 def test_yahoo_39m_from_five_minute_base_uses_the_55_day_limit() -> None:
@@ -154,7 +157,7 @@ def test_yahoo_39m_from_five_minute_base_uses_the_55_day_limit() -> None:
     end = _end_for_cutoff(_et(2026, 10, 20, 12, 0), timedelta(days=6))
 
     # 55 days before Monday 2026-10-26 12:00 is Tuesday 2026-09-01 12:00.
-    assert _history_start(Timeframe.MIN39, aggregator, end) == _et(2026, 9, 2, 9, 30)
+    assert _history_start(Timeframe.MIN39, aggregator, end, US_EQUITY) == _et(2026, 9, 2, 9, 30)
 
 
 @pytest.mark.parametrize(
@@ -176,7 +179,7 @@ def test_alpaca_history_start_uses_600_days_from_the_provider_safe_endpoint(
     aggregator = _alpaca(feed)
     now = _end_for_cutoff(_et(2025, 3, 4, 9, 40), timedelta(days=600))
 
-    start = _history_start(timeframe, aggregator, _history_end(timeframe, aggregator, now))
+    start = _history_start(timeframe, aggregator, _history_end(timeframe, aggregator, now), US_EQUITY)
 
     assert start == expected
 
@@ -195,7 +198,7 @@ def test_daily_and_weekly_keep_the_fixed_2016_start(
 ) -> None:
     end = datetime(2026, 10, 22, 15, 0, tzinfo=UTC)
 
-    assert _history_start(timeframe, aggregator, end) == _DAILY_HISTORY_START
+    assert _history_start(timeframe, aggregator, end, US_EQUITY) == _DAILY_HISTORY_START
 
 
 # ----------------------------------------------------------------------
@@ -413,6 +416,7 @@ def _pre_a1_history_start(
     timeframe: Timeframe,
     aggregator: Aggregator,
     end: datetime,
+    _hours: TradingHours | None,
 ) -> datetime:
     """_history_start as it was before A1: the raw lookback cutoff."""
     desired = (
@@ -459,6 +463,7 @@ def test_pre_a1_cache_with_mid_session_start_loads_without_duplicates(
                 Aggregator(_Source(limit, page_span)),
                 target,
                 (target_coverage[0], target_coverage[1] - 29_000),
+                US_EQUITY,
             )
     before = _cached(db_path, target)
 
@@ -480,7 +485,8 @@ def test_pre_a1_cache_with_mid_session_start_loads_without_duplicates(
         session_open
         if limit is None
         else controller_module._first_session_open_at_or_after(
-            datetime.fromtimestamp(target_coverage[0] / 1000, UTC)
+            datetime.fromtimestamp(target_coverage[0] / 1000, UTC),
+            US_EQUITY,
         )
     )
     assert displayed[0].timestamp == first_shown

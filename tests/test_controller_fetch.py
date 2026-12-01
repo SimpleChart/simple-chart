@@ -28,6 +28,7 @@ from data.models import Bar, Level1Quote, MarketSnapshot, Timeframe
 from data.provider.base import DataProvider, HistoryUnavailableError
 from data.provider.routing import CapabilityRouter, DataRoute
 from data.provider.spec import Capability
+from data.trading_hours import US_EQUITY
 from provider_support import alpaca_paper_connection, yfinance_connection, startup_registry
 from providers.alpaca import MarketDataFeed
 from providers.alpaca.implementation import AlpacaProvider
@@ -307,10 +308,10 @@ def test_futures_symbols_always_route_to_yahoo() -> None:
 def test_history_start_requests_deep_daily_data() -> None:
     now = datetime(2026, 8, 30, 12, 0, tzinfo=timezone.utc)
 
-    assert _history_start(Timeframe.DAILY, Aggregator(FakeProvider()), now) == datetime(
+    assert _history_start(Timeframe.DAILY, Aggregator(FakeProvider()), now, US_EQUITY) == datetime(
         2016, 1, 1, tzinfo=timezone.utc
     )
-    assert _history_start(Timeframe.WEEKLY, Aggregator(FakeProvider()), now) == datetime(
+    assert _history_start(Timeframe.WEEKLY, Aggregator(FakeProvider()), now, US_EQUITY) == datetime(
         2016, 1, 1, tzinfo=timezone.utc
     )
     # 55 days before now is Monday 2026-07-06 08:00 EDT; the window opens at
@@ -319,6 +320,7 @@ def test_history_start_requests_deep_daily_data() -> None:
         Timeframe.MIN5,
         Aggregator(LimitedHistoryProvider()),
         now,
+        US_EQUITY,
     ) == datetime(2026, 7, 6, 13, 30, tzinfo=timezone.utc)
 
 
@@ -1064,6 +1066,7 @@ def test_expected_last_session_bar_matches_aggregator_bucket(
     assert expected == _bucket_start(
         final_session_minute.astimezone(timezone.utc),
         timeframe.minutes or 1,
+        US_EQUITY,
     )
 
 

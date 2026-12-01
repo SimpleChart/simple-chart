@@ -26,6 +26,7 @@ from data.provider.config import ProviderConnection
 from provider_support import alpaca_paper_connection, startup_registry
 from data.provider.credentials import CredentialStore
 from data.session import exchange_day_start, is_regular_session_timestamp
+from data.trading_hours import US_EQUITY
 
 UTC = timezone.utc
 _SPAN = timedelta(days=30)
@@ -72,9 +73,9 @@ def test_recent_window_holds_the_initial_view(
     end: datetime,
 ) -> None:
     far_start = end - timedelta(days=600)
-    start = _recent_history_start(timeframe, far_start, end)
+    start = _recent_history_start(timeframe, far_start, end, hours=US_EQUITY)
 
-    assert start == exchange_day_start(start)
+    assert start == exchange_day_start(start, US_EQUITY)
     sessions = 0
     day = start.astimezone(UTC).date()
     while day < end.date():
@@ -102,10 +103,10 @@ def test_recent_window_covers_a_50_day_lookback_before_the_initial_view(
     end: datetime,
 ) -> None:
     start = _recent_history_start(
-        timeframe, end - timedelta(days=600), end, bars_for_n_days(50, timeframe),
+        timeframe, end - timedelta(days=600), end, bars_for_n_days(50, timeframe), hours=US_EQUITY,
     )
 
-    assert start == exchange_day_start(start)
+    assert start == exchange_day_start(start, US_EQUITY)
     bars = _full_sessions(start, end) * bars_for_n_days(1, timeframe)
     assert bars >= INITIAL_VISIBLE_BARS + bars_for_n_days(50, timeframe)
 
@@ -113,22 +114,25 @@ def test_recent_window_covers_a_50_day_lookback_before_the_initial_view(
 @pytest.mark.parametrize("timeframe", _INTRADAY)
 def test_recent_window_lookback_widening_is_capped(timeframe: Timeframe) -> None:
     far_start = _NOW - timedelta(days=600)
-    view_only = _recent_history_start(timeframe, far_start, _NOW)
-    capped = _recent_history_start(timeframe, far_start, _NOW, bars_for_n_days(500, timeframe))
+    view_only = _recent_history_start(timeframe, far_start, _NOW, hours=US_EQUITY)
+    capped = _recent_history_start(
+        timeframe, far_start, _NOW, bars_for_n_days(500, timeframe), hours=US_EQUITY,
+    )
 
     assert capped == min(
         view_only,
         exchange_day_start(
-            _NOW - timedelta(days=controller_module._MAX_RECENT_WINDOW_DAYS)
+            _NOW - timedelta(days=controller_module._MAX_RECENT_WINDOW_DAYS),
+            US_EQUITY,
         ),
     )
-    assert _recent_history_start(timeframe, far_start, _NOW, 0) == view_only
+    assert _recent_history_start(timeframe, far_start, _NOW, 0, hours=US_EQUITY) == view_only
 
 
 def test_recent_window_never_precedes_history_start() -> None:
     history_start = _NOW - timedelta(days=5)
 
-    assert _recent_history_start(Timeframe.MIN65, history_start, _NOW) == history_start
+    assert _recent_history_start(Timeframe.MIN65, history_start, _NOW, hours=US_EQUITY) == history_start
 
 
 class SessionProvider(DataProvider):
@@ -246,8 +250,8 @@ def _load(
 def _windows(timeframe: Timeframe) -> tuple[datetime, datetime, datetime]:
     aggregator = Aggregator(SessionProvider(None))
     end = _history_end(timeframe, aggregator, _NOW)
-    full_start = _history_start(timeframe, aggregator, end)
-    return full_start, _recent_history_start(timeframe, full_start, end), end
+    full_start = _history_start(timeframe, aggregator, end, US_EQUITY)
+    return full_start, _recent_history_start(timeframe, full_start, end, hours=US_EQUITY), end
 
 
 def _bar_tuples(series: OHLCVSeries) -> list[tuple[object, ...]]:
@@ -371,7 +375,7 @@ def _seed_raw_and_target(
         cache.replace_bar_fetch_coverage(
             namespace, "XBI", Timeframe.MIN5,
             int(raw_start.timestamp() * 1000),
-            int(aggregator.completed_history_end(Timeframe.MIN5, end).timestamp() * 1000),
+            int(aggregator.completed_history_end(Timeframe.MIN5, end, US_EQUITY).timestamp() * 1000),
         )
         # Wrong (repairable) target rows inside the target coverage.
         wrong = [
@@ -392,7 +396,7 @@ def test_legacy_synthesized_target_stays_single_phase_and_is_repaired(
     timeframe: Timeframe,
 ) -> None:
     full_start, recent_start, end = _windows(timeframe)
-    raw_start = exchange_day_start(recent_start - timedelta(days=60))
+    raw_start = exchange_day_start(recent_start - timedelta(days=60), US_EQUITY)
     db_path = tmp_path / "legacy.db"
     # Legacy watermark: not on a completed-interval boundary, starting after
     # the full window start so only the legacy rule keeps it single-phase.
@@ -423,8 +427,8 @@ def test_complete_synthesized_target_stays_single_phase(
     aggregator = Aggregator(SessionProvider(None))
     _seed_raw_and_target(
         db_path, timeframe, full_start,
-        int(aggregator.completed_history_end(timeframe, end).timestamp() * 1000),
-        exchange_day_start(recent_start - timedelta(days=60)), end,
+        int(aggregator.completed_history_end(timeframe, end, US_EQUITY).timestamp() * 1000),
+        exchange_day_start(recent_start - timedelta(days=60), US_EQUITY), end,
     )
 
     recent, finished, errors = _load(db_path, SessionProvider(_SPAN), timeframe, monkeypatch)

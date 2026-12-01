@@ -15,6 +15,7 @@ from data.provider.registry import ProviderRegistry
 from data.aggregator import Aggregator
 from data.cache import Cache
 from data.models import Bar, Level1Quote, MarketSnapshot, OHLCVSeries, Timeframe
+from data.trading_hours import TradingHours
 from data.provider.base import DataProvider
 from data.provider.routing import DataRoute
 from providers.alpaca.implementation import AlpacaProvider
@@ -709,8 +710,9 @@ def test_cancel_after_synthesis_preserves_existing_materialized_cache(
         self: Aggregator,
         bars: list[Bar],
         timeframe: Timeframe,
+        hours: TradingHours | None,
     ) -> list[Bar]:
-        result = original_synthesize(self, bars, timeframe)
+        result = original_synthesize(self, bars, timeframe, hours)
         materialization_calls.append(True)
         cancelled.set()
         return result

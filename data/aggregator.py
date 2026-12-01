@@ -104,7 +104,7 @@ class Aggregator:
             start,
             end,
         )
-        return resample(base_bars, timeframe)
+        return resample(base_bars, timeframe, self.trading_hours(symbol))
 
     def fetch_snapshots(self, symbols: list[str]) -> dict[str, MarketSnapshot]:
         return self._provider.fetch_snapshots(symbols)
@@ -170,10 +170,11 @@ class Aggregator:
         self,
         timeframe: Timeframe,
         endpoint: datetime,
+        hours: TradingHours | None,
     ) -> datetime:
         native_timeframe = self.native_timeframe(timeframe)
         if native_timeframe == Timeframe.DAILY:
-            return exchange_day_start(endpoint)
+            return exchange_day_start(endpoint, hours)
         if native_timeframe == Timeframe.WEEKLY:
             return completed_week_start(endpoint)
 
@@ -182,28 +183,30 @@ class Aggregator:
             raise ValueError(
                 f"No completed-interval boundary for {native_timeframe!r}."
             )
-        return _bucket_start(endpoint, period_minutes)
+        return _bucket_start(endpoint, period_minutes, hours)
 
     def refresh_start(
         self,
         timeframe: Timeframe,
         coverage_end: datetime,
+        hours: TradingHours | None,
     ) -> datetime:
         if self.native_timeframe(timeframe) == timeframe:
             return coverage_end
         period_minutes = timeframe.minutes
         if period_minutes is None:
             raise ValueError(f"Cannot synthesize non-intraday {timeframe!r}.")
-        return _bucket_start(coverage_end, period_minutes)
+        return _bucket_start(coverage_end, period_minutes, hours)
 
     def synthesize_cached_bars(
         self,
         bars: list[Bar],
         target: Timeframe,
+        hours: TradingHours | None,
     ) -> list[Bar]:
         if self.native_timeframe(target) == target:
             raise ValueError(f"Cannot synthesize native timeframe {target!r}.")
-        return resample(bars, target)
+        return resample(bars, target, hours)
 
 
 # ------------------------------------------------------------------
@@ -230,7 +233,11 @@ def _select_base(target: Timeframe, available: list[Timeframe]) -> Timeframe:
 # Resampling
 # ------------------------------------------------------------------
 
-def resample(bars: list[Bar], target: Timeframe) -> list[Bar]:
+def resample(
+    bars: list[Bar],
+    target: Timeframe,
+    hours: TradingHours | None,
+) -> list[Bar]:
     """
     Resample a list of bars into a larger timeframe.
 
@@ -246,7 +253,7 @@ def resample(bars: list[Bar], target: Timeframe) -> list[Bar]:
     # and makes the reduce step straightforward.
     groups: dict[tuple[date, int], list[Bar]] = {}
     for bar in bars:
-        key = _group_key(bar.timestamp, period_minutes)
+        key = _group_key(bar.timestamp, period_minutes, hours)
         if key not in groups:
             groups[key] = []
         groups[key].append(bar)
@@ -254,18 +261,12 @@ def resample(bars: list[Bar], target: Timeframe) -> list[Bar]:
     return [combine_bars(group_bars) for group_bars in groups.values()]
 
 
-def _group_key(ts: datetime, period_minutes: int) -> tuple[date, int]:
-    """
-    Return a (date, period_index) key for a bar timestamp.
-
-    Converts the UTC timestamp to ET, then computes how many minutes have
-    elapsed since the session open (9:30 AM ET). Integer division by
-    period_minutes gives the period index for that day.
-
-    Using ET for the calculation ensures period boundaries align with the
-    NYSE session regardless of DST shifts.
-    """
-    session_open, period_index = _session_period(ts, period_minutes)
+def _group_key(
+    ts: datetime,
+    period_minutes: int,
+    hours: TradingHours | None,
+) -> tuple[date, int]:
+    session_open, period_index = _session_period(ts, period_minutes, hours)
     return (session_open.date(), period_index)
 
 

@@ -12,6 +12,7 @@ from data.session import (
     latest_expected_regular_session,
     regular_session_settled_at,
 )
+from providers.yahoo import PROVIDER as YAHOO
 
 
 _ET = ZoneInfo("America/New_York")
@@ -134,7 +135,7 @@ def test_synthesized_futures_keep_weekend_and_preopen_buckets() -> None:
         _bar(datetime(2026, 1, 12, 13, 5, tzinfo=UTC), 4.0),
     ]
 
-    result = aggregator.synthesize_cached_bars(bars, Timeframe.MIN39)
+    result = aggregator.synthesize_cached_bars(bars, Timeframe.MIN39, YAHOO.trading_hours("GC=F"))
 
     assert [bar.timestamp for bar in result] == [
         datetime(2026, 1, 10, 13, 0, tzinfo=UTC),

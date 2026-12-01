@@ -24,6 +24,7 @@ class TradingHours:
     early_close: Callable[[date], time | None] = _no_early_close
     # Time before the close without bars, such as a closing auction.
     closing_gap: timedelta = timedelta(0)
+    stock_session: bool = True
 
     def __post_init__(self) -> None:
         times: tuple[time, ...] = (self.open, self.close, self.rollover)
@@ -36,6 +37,7 @@ class TradingHours:
             or any(type(value) is not time or value.tzinfo is not None for value in times)
             or type(self.open_previous_day) is not bool
             or type(self.regular_session_only) is not bool
+            or type(self.stock_session) is not bool
             or type(self.weekdays) is not frozenset
             or not self.weekdays
             or any(type(day) is not int or not 0 <= day <= 6 for day in self.weekdays)

@@ -23,6 +23,8 @@ Data → Indicator engine → Charting (finplot) → Glue/orchestration
 
 5m, 15m, 30m, 39m, 65m, daily, weekly.
 39m and 65m are non-standard and synthesized by aggregating smaller bars.
+They are offered on stock sessions (and symbols with unknown hours), aligned
+to the declared session open.
 
 ## Domain vocabulary
 

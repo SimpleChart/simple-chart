@@ -7,6 +7,7 @@ import pytest
 from data.aggregator import resample
 from data.cache import Cache, IdenticalCorrectionError
 from data.models import Bar, BarCorrection, Timeframe
+from data.trading_hours import US_EQUITY
 from provider_support import startup_registry
 
 
@@ -1048,7 +1049,7 @@ def test_refresh_provider_bar_resynthesizes_that_session_of_39m_and_65m(
             # Built as the controller materializes them: regular session only.
             cache.put_bars(
                 namespace, "SPY", synthesized,
-                resample(first[1:] + second[1:], synthesized),
+                resample(first[1:] + second[1:], synthesized, US_EQUITY),
             )
             cache.replace_bar_fetch_coverage(
                 namespace, "SPY", synthesized,
@@ -1069,10 +1070,10 @@ def test_refresh_provider_bar_resynthesizes_that_session_of_39m_and_65m(
         for synthesized in (Timeframe.MIN39, Timeframe.MIN65):
             assert cache.get_raw_bars(
                 namespace, "SPY", synthesized, 0, _timestamp_ms(second_open) - 1,
-            ) == resample(refreshed_first, synthesized)
+            ) == resample(refreshed_first, synthesized, US_EQUITY)
             assert cache.get_raw_bars(
                 namespace, "SPY", synthesized, _timestamp_ms(second_open), 2**62,
-            ) == resample(second[1:], synthesized)
+            ) == resample(second[1:], synthesized, US_EQUITY)
         assert cache.get_bar_fetch_coverage(namespace, "SPY", Timeframe.MIN39) == coverage_before
 
 

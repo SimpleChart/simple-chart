@@ -26,6 +26,7 @@ from data.provider.registry import ProviderRegistry
 from data.aggregator import Aggregator
 from data.cache import Cache
 from data.models import Bar, Level1Quote, MarketSnapshot, Timeframe
+from data.trading_hours import US_EQUITY
 from data.provider import ProviderAvailability
 from data.provider.base import DataProvider
 from data.provider.config import ProviderConnection
@@ -197,7 +198,7 @@ def _seed(
                 namespace,
                 _SYMBOL,
                 Timeframe.MIN39,
-                aggregator.synthesize_cached_bars(bars, Timeframe.MIN39),
+                aggregator.synthesize_cached_bars(bars, Timeframe.MIN39, US_EQUITY),
             )
             cache.replace_bar_fetch_coverage(
                 namespace,
@@ -502,7 +503,7 @@ def test_synthesized_history_is_built_from_older_cached_base_bars(
     provider = _SourceProvider(_YAHOO_LIMIT)
     window = _window(provider_registry, qtbot, db_path, monkeypatch, provider)
     expected = Aggregator(_SourceProvider(None)).synthesize_cached_bars(
-        _session_bars(_OLD_START, _LAST_SESSION), target,
+        _session_bars(_OLD_START, _LAST_SESSION), target, US_EQUITY,
     )
 
     first = _show(qtbot, window, target)

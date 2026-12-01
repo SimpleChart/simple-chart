@@ -13,6 +13,7 @@ from app.controller import MainWindow
 from app.extension_config import ExtensionConfigDialog
 from chart.window import ChartWidget
 from data.models import OHLCVSeries, Timeframe
+from data.trading_hours import US_EQUITY
 from data.provider.base import DataProvider
 from data.provider.config import ProviderConnection
 from data.provider.registry import ProviderRegistry
@@ -114,8 +115,8 @@ def test_daily_average_defaults_and_per_line_config_survive_chart_loads(
     request = window._current_chart_request
     assert request is not None and request.lookback_bars == 0
     first_start, end = next((start, end) for tf, start, end in source.calls if tf == Timeframe.MIN30)
-    floor = controller._history_start(Timeframe.MIN30, window._selected_route.aggregator, end)
-    assert first_start == controller._recent_history_start(Timeframe.MIN30, floor, end, 0)
+    floor = controller._history_start(Timeframe.MIN30, window._selected_route.aggregator, end, US_EQUITY)
+    assert first_start == controller._recent_history_start(Timeframe.MIN30, floor, end, 0, hours=US_EQUITY)
 
     for days in (5, 20, 50):
         key = f"sma_{days}"

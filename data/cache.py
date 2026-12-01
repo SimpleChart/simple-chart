@@ -42,7 +42,12 @@ from data.models import (
     Timeframe,
 )
 from data.timestamps import ms_to_datetime
-from data.session import daily_bar_date, daily_date_start, is_regular_session_timestamp
+from data.session import (
+    daily_bar_date,
+    daily_date_start,
+    is_regular_session_timestamp,
+    session_grid_hours,
+)
 from data.trading_hours import US_EQUITY, TradingHours
 from data.provider.config import ProviderConnection
 from data.provider.registry import ProviderRegistry
@@ -72,6 +77,7 @@ _MAX_TIMESTAMP_MS = 2**63 - 1
 _DAY_MS = 86_400_000
 _BASIS_CHANGE_CHOICE_SETTING = "basis_change_choice"
 _SPLIT_ONLY_MIGRATION_SETTING = "split_only_bar_cache_migrated"
+_FOREIGN_SYNTHESIZED_MIGRATION_SETTING = "foreign_stock_synthesized_bars_cleared"
 _SHOW_LAST_PRICE_LINE_SETTING = "show_last_price_line"
 _SHOW_PAST_EARNINGS_SETTING = "show_past_earnings"
 _SHOW_DIVIDENDS_SETTING = "show_dividends"
@@ -133,6 +139,7 @@ class Cache:
         self._init_provider_connections()
         self._migrate_asset_reference_source()
         self._migrate_split_only_bar_cache()
+        self._migrate_foreign_stock_synthesized_bars()
         # Last, so a failed startup leaves an existing database unchanged.
         self._conn.execute(_TEMPORARY_DAILY_BARS_DDL)
 
@@ -202,6 +209,52 @@ class Cache:
             self._conn.execute(
                 "INSERT INTO application_settings (setting_key, setting_value) VALUES (?, '1')",
                 (_SPLIT_ONLY_MIGRATION_SETTING,),
+            )
+
+    def _migrate_foreign_stock_synthesized_bars(self) -> None:
+        timeframes = (Timeframe.MIN39.value, Timeframe.MIN65.value)
+        with self._conn:
+            self._conn.execute("BEGIN IMMEDIATE")
+            marker = self._conn.execute(
+                "SELECT 1 FROM application_settings WHERE setting_key = ?",
+                (_FOREIGN_SYNTHESIZED_MIGRATION_SETTING,),
+            ).fetchone()
+            if marker is not None:
+                return
+
+            rows = self._conn.execute(
+                """
+                SELECT DISTINCT cache_namespace, symbol FROM bars
+                WHERE timeframe IN (?, ?)
+                UNION
+                SELECT DISTINCT cache_namespace, symbol FROM bar_fetch_coverage
+                WHERE timeframe IN (?, ?)
+                """,
+                (*timeframes, *timeframes),
+            ).fetchall()
+            targets = [
+                (row["cache_namespace"], row["symbol"])
+                for row in rows
+                if (
+                    (hours := self.registry.trading_hours_for_namespace(
+                        row["cache_namespace"], row["symbol"],
+                    ))
+                    is not None
+                    and hours.stock_session
+                    and (hours.timezone != US_EQUITY.timezone or hours.open != US_EQUITY.open)
+                )
+            ]
+            if targets:
+                params = [(namespace, symbol, *timeframes) for namespace, symbol in targets]
+                for table in ("bars", "bar_fetch_coverage"):
+                    self._conn.executemany(
+                        f"DELETE FROM {table} WHERE cache_namespace = ? AND symbol = ? AND timeframe IN (?, ?)",
+                        params,
+                    )
+
+            self._conn.execute(
+                "INSERT INTO application_settings (setting_key, setting_value) VALUES (?, '1')",
+                (_FOREIGN_SYNTHESIZED_MIGRATION_SETTING,),
             )
 
     def _migrate_watchlist_sort_order(self) -> None:
@@ -932,12 +985,13 @@ class Cache:
         them. A day with no synthesized bars is left alone. Runs inside the
         caller's transaction.
         """
-        day = timestamp.astimezone(MARKET_TIMEZONE).date()
+        grid = session_grid_hours(hours)
+        day = timestamp.astimezone(grid.timezone).date()
         start_ms = _datetime_to_ms(
-            datetime.combine(day, time.min, tzinfo=MARKET_TIMEZONE)
+            datetime.combine(day, time.min, tzinfo=grid.timezone)
         )
         end_ms = _datetime_to_ms(
-            datetime.combine(day + timedelta(days=1), time.min, tzinfo=MARKET_TIMEZONE)
+            datetime.combine(day + timedelta(days=1), time.min, tzinfo=grid.timezone)
         ) - 1
         key = (cache_namespace, symbol, timeframe.value)
         materialized = self._conn.execute(
@@ -994,7 +1048,7 @@ class Cache:
                     bar.volume,
                     bar.vwap,
                 )
-                for bar in resample(base_bars, timeframe)
+                for bar in resample(base_bars, timeframe, hours)
             ],
         )
 

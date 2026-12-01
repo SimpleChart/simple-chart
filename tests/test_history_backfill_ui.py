@@ -19,6 +19,7 @@ from app.state import ChartExtensionState
 from data.provider.registry import ProviderRegistry
 from data.cache import Cache
 from data.models import Bar, Level1Quote, MarketSnapshot, OHLCVSeries, Timeframe
+from data.trading_hours import US_EQUITY
 from data.provider.base import DataProvider
 from data.provider.config import ProviderConnection
 from data.provider.credentials import (
@@ -393,6 +394,7 @@ def _production_recent_start(window: MainWindow, now: datetime) -> datetime:
         now - timedelta(days=600),
         now,
         window._extension_lookback_bars("XBI", Timeframe.MIN5),
+        hours=US_EQUITY,
     )
 
 

@@ -107,7 +107,7 @@ class _SessionSource(_AdjustedSource):
             return [bar for bar in self.weekly if start <= bar.timestamp < end]
         if timeframe == Timeframe.MIN5 and self.before_five_minute is not None:
             self.before_five_minute()
-        step = 6 if timeframe == Timeframe.MIN30 else 1
+        step = 6 if timeframe == Timeframe.MIN30 else 3 if timeframe == Timeframe.MIN15 else 1
         return [bar for bar in self.five_minute[::step] if start <= bar.timestamp < end]
 
     def temporary_requests(self, first: datetime) -> list[tuple[Timeframe, datetime, datetime]]:
@@ -433,7 +433,7 @@ def test_session_reference_and_values_survive_five_thirty_sixty_five_daily_and_w
     daily_values = _indicator_values(plots, 3)[:, -2]
     assert daily_values[0] == pytest.approx((official[-2].close + official[-1].close + expected.close) / 3)
 
-    for timeframe in (Timeframe.MIN5, Timeframe.MIN30, Timeframe.MIN65, Timeframe.WEEKLY):
+    for timeframe in (Timeframe.MIN5, Timeframe.MIN15, Timeframe.MIN30, Timeframe.WEEKLY):
         plots.clear()
         bars = _load(qtbot, window, symbol, timeframe)
         series = window._current_series
@@ -452,7 +452,7 @@ def test_session_reference_and_values_survive_five_thirty_sixty_five_daily_and_w
                 if segment.key.endswith(f"_{_MONDAY.isoformat()}_p")
             )
             assert monday_pivot.y_value == pytest.approx((expected.high + expected.low + expected.close) / 3)
-            if timeframe == Timeframe.MIN65:
+            if timeframe == Timeframe.MIN30:
                 previous = _indicator_values(plots, 3)[:, -1]
                 older = _bar(_et(_FRIDAY - 8 * _DAY, 11), 75)
                 window._apply_history_merge(OHLCVSeries(symbol, timeframe, [older, *bars], hours=series.hours))

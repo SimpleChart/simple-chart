@@ -339,7 +339,9 @@ def test_runtime_renders_symbol_sessions_and_invalidates_only_used_daily_referen
     )
     assert rendered["five_day_marker"].vertical_lines[0].x_index == len(bars) - period
     assert bars_for_n_days(5, Timeframe.MIN15, series.hours) == period
-    recent_start = _recent_history_start(Timeframe.MIN15, daily[0].timestamp, bars[-1].timestamp)
+    recent_start = _recent_history_start(
+        Timeframe.MIN15, daily[0].timestamp, bars[-1].timestamp, hours=series.hours,
+    )
     assert sum(bar.timestamp >= recent_start for bar in bars) >= period
 
 
