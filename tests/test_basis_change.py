@@ -30,6 +30,7 @@ from data.adjustment import BasisChange, BasisChangeChoice, detect_basis_change
 from data.aggregator import Aggregator
 from data.cache import Cache
 from data.models import Bar, BarCorrection, Level1Quote, MarketSnapshot, OHLCVSeries, Timeframe
+from data.session import is_regular_session_timestamp
 from data.trading_hours import US_EQUITY
 from data.provider import ProviderAvailability
 from data.provider.base import DataProvider
@@ -1098,7 +1099,11 @@ def test_a_39m_first_load_after_an_alpaca_split_rebuilds_the_whole_window(
     bars = _show(qtbot, window, Timeframe.MIN39)
 
     assert bars == Aggregator(provider).synthesize_cached_bars(
-        _adjusted(_bars(Timeframe.MIN5, _ALPACA_FETCH_START.date(), _LAST_SESSION), 0.5, 2.0),
+        [
+            bar
+            for bar in _adjusted(_bars(Timeframe.MIN5, _ALPACA_FETCH_START.date(), _LAST_SESSION), 0.5, 2.0)
+            if is_regular_session_timestamp(bar.timestamp, US_EQUITY)
+        ],
         Timeframe.MIN39,
         US_EQUITY,
     )

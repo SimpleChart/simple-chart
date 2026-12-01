@@ -715,7 +715,7 @@ def _live_refresh_due(hours: TradingHours | None, endpoint: datetime) -> bool:
         return True
     local = endpoint.astimezone(hours.timezone)
     session_open = datetime.combine(local.date(), hours.open, tzinfo=hours.timezone)
-    session_close = datetime.combine(local.date(), hours.close, tzinfo=hours.timezone)
+    session_close = datetime.combine(local.date(), hours.close_on(local.date()), tzinfo=hours.timezone)
     return local.weekday() in hours.weekdays and session_open <= local < session_close + _LIVE_REFRESH_GRACE
 
 

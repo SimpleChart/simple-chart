@@ -55,6 +55,10 @@ class TradingHours:
     def duration_minutes(self) -> int:
         return (minutes_since_midnight(self.close) - minutes_since_midnight(self.open)) % 1440 or 1440
 
+    def close_on(self, day: date) -> time:
+        early = self.early_close(day)
+        return self.close if early is None else early
+
     def session_date(self, timestamp: datetime) -> date:
         local = timestamp.astimezone(self.timezone)
         return local.date() + _DAY if self.rollover != time.min and local.time() >= self.rollover else local.date()

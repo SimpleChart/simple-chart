@@ -19,8 +19,9 @@ before writing code.
 ## Step 2 — Specify the provider
 
 Produce a short spec and wait for user approval before coding. Include the
-provider name and label, supported symbols and capabilities, native
-timeframes and history limits, connection IDs, namespaces, non-secret option
+provider name and label, supported symbols and capabilities, the trading
+hours of each kind of symbol, native timeframes and history limits,
+connection IDs, namespaces, non-secret option
 choices and defaults, credential field names, optional dependencies, the
 activation check, Yahoo fallback behavior, and the offline test plan. Get
 explicit approval for any new dependency.
@@ -71,7 +72,8 @@ trusted in-process code. The plugin folder is only for chart extensions.
 Return the models from `data/models.py`. Return bars oldest-first with
 UTC-aware timestamps. Return news timestamps normalized to aware UTC, or
 `None` for missing timestamps. Keep symbol and timeframe context in method
-arguments, and let the aggregator synthesize non-native timeframes.
+arguments. The aggregator synthesizes only 39m and 65m, from 5m or 1m bars.
+Temporary daily bars need native 5m bars.
 
 Translate SDK failures using the error types in `data/provider/base.py`.
 Pass the application-controlled arguments those types expect. When an error
@@ -145,6 +147,85 @@ lines, and polylines saved at old-basis prices can sit away from the repriced
 candles by the accumulated dividend adjustments. AVWAP anchors and earnings
 and dividend markers keep their existing behavior.
 
+## Trading hours
+
+Declare `trading_hours: Callable[[str], TradingHours | None]` on `ProviderSpec`
+whenever a provider serves anything beyond US stocks; omitting it (default
+`US_EQUITY`) only passes conformance if `serves_symbol` restricts the provider
+to US stocks. Days-based indicators, pivots, smoothing, 5-Day Marker, and
+temporary daily bars use this declaration alone. The callable must be offline,
+pure, stable across repeated calls, case/whitespace insensitive, and must not
+import the SDK or `implementation.py`. Return `None` for unknown hours (Eastern
+dates, no temporary daily bars, `39m`/`65m` on the US-equity grid).
+
+Fields on `TradingHours` (`data/trading_hours.py`):
+
+- `timezone`, `open`, `close` — exchange `tzinfo` and local open/close times
+  (`00:00` and `00:00` for a 24-hour session).
+- `open_previous_day` — `True` when a session opens the evening before (e.g.
+  futures at 18:00 ET).
+- `weekdays` — `frozenset[int]` of session weekdays (`0` = Mon .. `6` = Sun).
+- `rollover` — local time when the trading date advances (`00:00` day, `18:00`
+  evening futures).
+- `core` — optional `(start, end)` local daytime window that gates observed
+  missing-session detection (`observed_session_dates`); it does **not** drive
+  bar-to-date assignment, which rolls by `weekdays` and available daily rows
+  when `regular_session_only=False`.
+- `regular_session_only` — `True` selects regular-session bar filtering,
+  smoothing, polling, and settlement (whose clocks assume same-day hours);
+  `False` enables weekday/closure rolling and the 3-day recent daily refetch.
+- `early_close` — callable returning a date's early local close time or `None`.
+- `closing_gap` — `timedelta` before `close` where the venue sends no bars
+  (used as the temporary-daily completeness threshold).
+- `stock_session` — `True` enables synthesized `39m`/`65m` aligned to `open`;
+  `False` disables them.
+
+Daily and weekly dates are read as the **later of the UTC date and
+exchange-local date** (`daily_bar_date`). Stamp daily bars at local or UTC
+midnight of the session date (strictly increasing, declared weekdays) and
+weekly bars at local or UTC midnight of Monday, covering the daily weeks.
+
+Minimal declaration:
+
+```python
+_TOKYO = TradingHours(
+    timezone=ZoneInfo("Asia/Tokyo"), open=time(9, 0), close=time(15, 30),
+    open_previous_day=False, weekdays=frozenset(range(5)), rollover=time.min,
+    core=None, regular_session_only=False, closing_gap=timedelta(minutes=5),
+    stock_session=True,
+)
+PROVIDER = ProviderSpec(..., trading_hours=lambda s: _TOKYO if s.strip().upper().endswith(".T") else None)
+```
+
+Register at least one offline adapter sample in `SAMPLES_BY_PROVIDER` inside
+`tests/test_trading_hours_conformance.py` (with any raw recordings under
+`tests/fixtures/trading_hours/<provider>/`, real timestamps and synthetic OHLCV
+preserving `null` gaps):
+
+```python
+"acme": (
+    ConformanceSample("acme", "tokyo_week", "7203.T", TradingHoursFacts(
+        frozenset(range(5)), stock_session=True, regular_session_only=False, core=None,
+        complete_sessions=(_s("2026-11-24", "2026-11-24T00:00", "2026-11-24T06:30", "2026-11-24T06:15"),),
+        closed_dates=_d("2026-11-23"),
+        session_dates=(_p("2026-11-23T14:30", "2026-11-23"), _p("2026-11-23T15:30", "2026-11-24"), _p("2026-11-23T16:30", "2026-11-24")),
+        daily_dates=_d("2026-11-20", "2026-11-24", "2026-11-25"),
+    ), _fetch_acme_tokyo),
+)
+```
+
+Write `TradingHoursFacts` from the exchange's published schedule, not from
+production code. Choose dates that exercise the calendar: mark only full,
+unclipped sessions in `complete_sessions` with UTC open/close bounds and one
+complete date's last bar start (leave clipped, halted, thin, or unpublished
+dates out so they get inside-bounds checks only); include a holiday or weekend
+in `closed_dates`; include both sides of a clock change and an early close
+where applicable; and put `session_dates` instants just before and after
+rollover (plus inside the no-trade gap). The structural check runs discovery,
+normalization, stability, and `early_close` in an isolated child process
+(`-I -B`) with SDK/implementation imports and Python `socket` blocked — a
+regression check, not a sandboxing proof.
+
 ## Step 5 — Verify
 
 In the project's dev environment, run the discovered-provider conformance
@@ -152,6 +233,7 @@ checks and the application integration example.
 
 ```bash
 QT_QPA_PLATFORM=offscreen python -m pytest -q -p no:cacheprovider tests/test_data_provider_boundaries.py
+QT_QPA_PLATFORM=offscreen python -m pytest -q -p no:cacheprovider tests/test_trading_hours_conformance.py
 QT_QPA_PLATFORM=offscreen python -m pytest -q -p no:cacheprovider tests/test_data_provider_integration.py
 ```
 
@@ -164,6 +246,8 @@ conformance test so it runs your real news parser.
 
 - [ ] Discovery accepts the declaration, and every capability and the
   connection check have an implementation.
+- [ ] Trading hours pass the conformance check with at least one registered
+  sample.
 - [ ] Settings shows the expected connection, choice controls, and masked
   credentials. Saving and activating work through the production path.
 - [ ] Data and source labels come from the expected provider, including

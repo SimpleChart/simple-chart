@@ -159,6 +159,7 @@ def test_startup_migrates_split_only_cache_once(
         assert migrated_settings.keys() - settings.keys() == {
             "split_only_bar_cache_migrated",
             "foreign_stock_synthesized_bars_cleared",
+            "early_close_intraday_bars_repaired",
         }
         retained_rows = {table: _table_rows(db, table) for table in _BAR_INSERTS}
 

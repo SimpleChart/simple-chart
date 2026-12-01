@@ -43,6 +43,7 @@ from data.models import (
 )
 from data.timestamps import ms_to_datetime
 from data.session import (
+    bucket_start,
     daily_bar_date,
     daily_date_start,
     is_regular_session_timestamp,
@@ -78,6 +79,20 @@ _DAY_MS = 86_400_000
 _BASIS_CHANGE_CHOICE_SETTING = "basis_change_choice"
 _SPLIT_ONLY_MIGRATION_SETTING = "split_only_bar_cache_migrated"
 _FOREIGN_SYNTHESIZED_MIGRATION_SETTING = "foreign_stock_synthesized_bars_cleared"
+_EARLY_CLOSE_INTRADAY_MIGRATION_SETTING = "early_close_intraday_bars_repaired"
+_NATIVE_INTRADAY_TIMEFRAMES = (
+    Timeframe.MIN1.value,
+    Timeframe.MIN5.value,
+    Timeframe.MIN15.value,
+    Timeframe.MIN30.value,
+)
+_SYNTHESIZED_TIMEFRAMES = (Timeframe.MIN39, Timeframe.MIN65)
+_SYNTHESIS_BASE_TIMEFRAMES = (Timeframe.MIN5, Timeframe.MIN1)
+_INTRADAY_TIMEFRAMES = (
+    *_NATIVE_INTRADAY_TIMEFRAMES,
+    Timeframe.MIN39.value,
+    Timeframe.MIN65.value,
+)
 _SHOW_LAST_PRICE_LINE_SETTING = "show_last_price_line"
 _SHOW_PAST_EARNINGS_SETTING = "show_past_earnings"
 _SHOW_DIVIDENDS_SETTING = "show_dividends"
@@ -140,6 +155,7 @@ class Cache:
         self._migrate_asset_reference_source()
         self._migrate_split_only_bar_cache()
         self._migrate_foreign_stock_synthesized_bars()
+        self._migrate_early_close_intraday_bars()
         # Last, so a failed startup leaves an existing database unchanged.
         self._conn.execute(_TEMPORARY_DAILY_BARS_DDL)
 
@@ -255,6 +271,118 @@ class Cache:
             self._conn.execute(
                 "INSERT INTO application_settings (setting_key, setting_value) VALUES (?, '1')",
                 (_FOREIGN_SYNTHESIZED_MIGRATION_SETTING,),
+            )
+
+    def _migrate_early_close_intraday_bars(self) -> None:
+        with self._conn:
+            self._conn.execute("BEGIN IMMEDIATE")
+            marker = self._conn.execute(
+                "SELECT 1 FROM application_settings WHERE setting_key = ?",
+                (_EARLY_CLOSE_INTRADAY_MIGRATION_SETTING,),
+            ).fetchone()
+            if marker is not None:
+                return
+
+            spans = self._conn.execute(
+                """
+                SELECT cache_namespace, symbol,
+                       MIN(timestamp) AS min_ts, MAX(timestamp) AS max_ts
+                FROM bars
+                WHERE timeframe IN (?, ?, ?, ?, ?, ?)
+                GROUP BY cache_namespace, symbol
+                """,
+                _INTRADAY_TIMEFRAMES,
+            ).fetchall()
+
+            for row in spans:
+                namespace = row["cache_namespace"]
+                symbol = row["symbol"]
+                hours = self.registry.trading_hours_for_namespace(namespace, symbol)
+                if hours is None or not hours.regular_session_only:
+                    continue
+                first_day = ms_to_datetime(row["min_ts"]).astimezone(hours.timezone).date()
+                last_day = ms_to_datetime(row["max_ts"]).astimezone(hours.timezone).date()
+                day = first_day
+                while day <= last_day:
+                    early = hours.early_close(day) if day.weekday() in hours.weekdays else None
+                    if early is not None:
+                        self._repair_early_close_day(namespace, symbol, hours, day, early)
+                    day += timedelta(days=1)
+
+            self._conn.execute(
+                "INSERT INTO application_settings (setting_key, setting_value) VALUES (?, '1')",
+                (_EARLY_CLOSE_INTRADAY_MIGRATION_SETTING,),
+            )
+
+    def _repair_early_close_day(
+        self,
+        cache_namespace: str,
+        symbol: str,
+        hours: TradingHours,
+        day: date,
+        early_close: time,
+    ) -> None:
+        closed_at = datetime.combine(day, early_close, tzinfo=hours.timezone)
+        day_end_ms = _datetime_to_ms(
+            datetime.combine(day + timedelta(days=1), time.min, tzinfo=hours.timezone)
+        ) - 1
+        self._conn.execute(
+            """
+            DELETE FROM bars
+            WHERE cache_namespace = ?
+              AND symbol = ?
+              AND timeframe IN (?, ?, ?, ?)
+              AND timestamp >= ?
+              AND timestamp <= ?
+            """,
+            (cache_namespace, symbol, *_NATIVE_INTRADAY_TIMEFRAMES, _datetime_to_ms(closed_at), day_end_ms),
+        )
+        for timeframe in _SYNTHESIZED_TIMEFRAMES:
+            minutes = timeframe.minutes
+            assert minutes is not None
+            # Only the bar holding the last minute can mix in later prices.
+            start_ms = _datetime_to_ms(bucket_start(closed_at - timedelta(minutes=1), minutes, hours))
+            key = (cache_namespace, symbol, timeframe.value)
+            if self._conn.execute(
+                """
+                SELECT 1 FROM bars
+                WHERE cache_namespace = ? AND symbol = ? AND timeframe = ?
+                  AND timestamp BETWEEN ? AND ?
+                LIMIT 1
+                """,
+                (*key, start_ms, day_end_ms),
+            ).fetchone() is None:
+                continue
+            base_bars: list[Bar] = []
+            for base in _SYNTHESIS_BASE_TIMEFRAMES:
+                base_bars = self.get_raw_bars(cache_namespace, symbol, base, start_ms, day_end_ms)
+                if base_bars:
+                    break
+            self._replace_bar_range(
+                cache_namespace, symbol, timeframe, start_ms, day_end_ms,
+                resample(base_bars, timeframe, hours),
+            )
+            if base_bars:
+                continue
+            self._conn.execute(
+                """
+                DELETE FROM bar_fetch_coverage
+                WHERE cache_namespace = ?
+                  AND symbol = ?
+                  AND timeframe = ?
+                  AND start_timestamp >= ?
+                """,
+                (*key, start_ms),
+            )
+            self._conn.execute(
+                """
+                UPDATE bar_fetch_coverage
+                SET end_timestamp = MIN(end_timestamp, ?)
+                WHERE cache_namespace = ?
+                  AND symbol = ?
+                  AND timeframe = ?
+                """,
+                (start_ms, *key),
             )
 
     def _migrate_watchlist_sort_order(self) -> None:
@@ -1019,6 +1147,25 @@ class Cache:
             base_bars = [
                 bar for bar in base_bars if is_regular_session_timestamp(bar.timestamp, hours)
             ]
+        self._replace_bar_range(
+            cache_namespace,
+            symbol,
+            timeframe,
+            start_ms,
+            end_ms,
+            resample(base_bars, timeframe, hours),
+        )
+
+    def _replace_bar_range(
+        self,
+        cache_namespace: str,
+        symbol: str,
+        timeframe: Timeframe,
+        start_ms: int,
+        end_ms: int,
+        bars: list[Bar],
+    ) -> None:
+        key = (cache_namespace, symbol, timeframe.value)
         self._conn.execute(
             """
             DELETE FROM bars
@@ -1030,27 +1177,28 @@ class Cache:
             """,
             (*key, start_ms, end_ms),
         )
-        self._conn.executemany(
-            """
-            INSERT INTO bars
-                (cache_namespace, symbol, timeframe, timestamp,
-                 open, high, low, close, volume, vwap)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            [
-                (
-                    *key,
-                    _datetime_to_ms(bar.timestamp),
-                    bar.open,
-                    bar.high,
-                    bar.low,
-                    bar.close,
-                    bar.volume,
-                    bar.vwap,
-                )
-                for bar in resample(base_bars, timeframe, hours)
-            ],
-        )
+        if bars:
+            self._conn.executemany(
+                """
+                INSERT INTO bars
+                    (cache_namespace, symbol, timeframe, timestamp,
+                     open, high, low, close, volume, vwap)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                [
+                    (
+                        *key,
+                        _datetime_to_ms(bar.timestamp),
+                        bar.open,
+                        bar.high,
+                        bar.low,
+                        bar.close,
+                        bar.volume,
+                        bar.vwap,
+                    )
+                    for bar in bars
+                ],
+            )
 
     def get_bar_inspection(
         self,

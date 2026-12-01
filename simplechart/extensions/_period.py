@@ -197,7 +197,7 @@ def _regular_blend_fractions(
     today = np.datetime64(today_date, "D")
     duration = hours.duration_minutes
     session_lengths = np.where(sessions < today, np.minimum(bar_ends[last], duration), duration)
-    close = hours.early_close(today_date) or hours.close
+    close = hours.close_on(today_date)
     session_lengths[sessions == today] = minutes_since_midnight(close) - open_minutes
 
     return cast(np.ndarray, np.clip(bar_ends / session_lengths[session_index], 0, 1))

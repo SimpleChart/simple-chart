@@ -39,7 +39,7 @@ def _recent_finished_sessions(hours: TradingHours, endpoint: datetime) -> list[_
             midnight = datetime.combine(day, time.min, tzinfo=hours.timezone)
             open_day = day - _DAY if hours.open_previous_day else day
             start = datetime.combine(open_day, hours.open, tzinfo=hours.timezone)
-            close = hours.early_close(day) or hours.close
+            close = hours.close_on(day)
             scheduled_close = datetime.combine(day, close, tzinfo=hours.timezone)
             if scheduled_close <= start:
                 scheduled_close += _DAY

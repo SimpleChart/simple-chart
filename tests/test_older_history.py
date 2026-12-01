@@ -22,6 +22,7 @@ from data.aggregator import Aggregator
 from data.cache import Cache
 from app.state import ChartExtensionState
 from data.models import Bar, OHLCVSeries, Timeframe
+from data.session import is_regular_session_timestamp
 from data.trading_hours import US_EQUITY
 from simplechart.api import (
     ChartExtension,
@@ -290,7 +291,11 @@ def test_older_39m_history_is_built_from_older_5m(
 
     assert bars[0].timestamp == _FIRST_CHUNK_START
     assert bars == Aggregator(provider).synthesize_cached_bars(
-        _bars(Timeframe.MIN5, _FIRST_CHUNK_START.date(), date(2026, 10, 23)),
+        [
+            bar
+            for bar in _bars(Timeframe.MIN5, _FIRST_CHUNK_START.date(), date(2026, 10, 23))
+            if is_regular_session_timestamp(bar.timestamp, US_EQUITY)
+        ],
         Timeframe.MIN39,
         US_EQUITY,
     )

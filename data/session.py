@@ -171,7 +171,7 @@ def is_regular_session_timestamp(timestamp: datetime, hours: TradingHours = US_E
     local = timestamp.astimezone(hours.timezone)
     return (
         local.weekday() in hours.weekdays
-        and hours.open <= local.time() < hours.close
+        and hours.open <= local.time() < hours.close_on(local.date())
     )
 
 
@@ -179,7 +179,7 @@ def daily_session_is_settled(endpoint: datetime, hours: TradingHours = US_EQUITY
     local = endpoint.astimezone(hours.timezone)
     settled_at = datetime.combine(
         local.date(),
-        hours.close,
+        hours.close_on(local.date()),
         tzinfo=hours.timezone,
     ) + DAILY_SETTLEMENT_DELAY
     return local.weekday() in hours.weekdays and local >= settled_at
@@ -190,12 +190,13 @@ def latest_expected_regular_session(
 ) -> tuple[date, bool]:
     local = endpoint.astimezone(hours.timezone)
     local_time = local.time().replace(tzinfo=None)
+    close = hours.close_on(local.date())
     if (
         local.weekday() in hours.weekdays
-        and hours.open <= local_time < hours.close
+        and hours.open <= local_time < close
     ):
         return (local.date(), True)
-    if local.weekday() in hours.weekdays and local_time >= hours.close:
+    if local.weekday() in hours.weekdays and local_time >= close:
         return (local.date(), False)
 
     session_date = local.date() - timedelta(days=1)
@@ -220,7 +221,11 @@ def expected_last_session_bar_start(
     period_minutes = timeframe.minutes
     if period_minutes is None:
         raise ValueError(f"No regular-session bar boundary for {timeframe!r}.")
-    final_period = (hours.duration_minutes - 1) // period_minutes
+    duration_minutes = (
+        minutes_since_midnight(hours.close_on(session_date))
+        - minutes_since_midnight(hours.open)
+    ) % 1440 or 1440
+    final_period = (duration_minutes - 1) // period_minutes
     return (
         session_open + timedelta(minutes=final_period * period_minutes)
     ).astimezone(tz)
@@ -240,7 +245,7 @@ def regular_session_settled_at(
     boundary_time = (
         time.min
         if timeframe == Timeframe.DAILY
-        else hours.close
+        else hours.close_on(session_date)
     )
     return datetime.combine(
         boundary_date,
