@@ -114,18 +114,19 @@ from data.adjustment import (
 )
 from data.aggregator import Aggregator
 from data.cache import Cache
-from data.calendar import bars_for_n_days
+from data.calendar import bars_for_n_days, session_date_anchor
 from data.errors import describe
 from data.models import Bar, Level1Quote, MarketSnapshot, OHLCVSeries, Timeframe
 from data.temporary_daily import refresh_temporary_daily_bars
 from data.timestamps import ms_to_datetime
+from data.trading_hours import US_EQUITY, TradingHours
 from data.session import (
     DAILY_SETTLEMENT_DELAY,
     MARKET_TIMEZONE,
-    REGULAR_SESSION_CLOSE,
     REGULAR_SESSION_OPEN,
-    SessionKind,
     completed_week_start,
+    daily_bar_date,
+    daily_date_start,
     daily_read_end,
     exchange_day_start as _exchange_day_start,
     daily_session_is_settled,
@@ -133,8 +134,6 @@ from data.session import (
     is_regular_session_timestamp,
     latest_expected_regular_session as _latest_expected_regular_session,
     regular_session_settled_at as _regular_session_settled_at,
-    session_kind,
-    uses_regular_equity_session as _uses_regular_equity_session,
 )
 from data.provider import (
     ProviderAvailability,
@@ -333,7 +332,7 @@ def _first_session_open_at_or_after(cutoff: datetime) -> datetime:
     day = local.date()
     if local.time() > REGULAR_SESSION_OPEN:
         day += timedelta(days=1)
-    while day.weekday() >= 5:
+    while day.weekday() not in US_EQUITY.weekdays:
         day += timedelta(days=1)
     return datetime.combine(
         day,
@@ -590,32 +589,40 @@ def _refreshed_off_screen_text(symbol: str, rewound_at: datetime) -> str:
 
 
 def _completed_coverage_end(
-    symbol: str,
+    hours: TradingHours | None,
     timeframe: Timeframe,
     endpoint: datetime,
     completed_end: datetime,
 ) -> datetime:
-    revisable_start = _revisable_daily_start(symbol, timeframe, endpoint)
+    revisable_start = _revisable_daily_start(hours, timeframe, endpoint)
     if revisable_start is not None:
         return revisable_start
-    if timeframe != Timeframe.DAILY or not _uses_regular_equity_session(symbol):
+    if timeframe != Timeframe.DAILY or hours is None or not hours.regular_session_only:
         return completed_end
-    if not daily_session_is_settled(endpoint):
+    if not daily_session_is_settled(endpoint, hours):
         return completed_end
-    session_date, _ = _latest_expected_regular_session(endpoint)
+    session_date, _ = _latest_expected_regular_session(endpoint, hours)
     return _regular_session_settled_at(
         timeframe,
         session_date,
         endpoint.tzinfo,
+        hours,
     )
 
 
-def _revisable_daily_start(symbol: str, timeframe: Timeframe, endpoint: datetime) -> datetime | None:
-    kind = session_kind(symbol)
-    if timeframe != Timeframe.DAILY or kind == SessionKind.EASTERN:
+def _exchange_week_start(hours: TradingHours, moment: datetime) -> datetime:
+    """No later than the stamp of the exchange's week containing moment."""
+    day = moment.astimezone(hours.timezone).date()
+    return daily_date_start(session_date_anchor(day, Timeframe.WEEKLY), hours)
+
+
+def _revisable_daily_start(
+    hours: TradingHours | None, timeframe: Timeframe, endpoint: datetime,
+) -> datetime | None:
+    if timeframe != Timeframe.DAILY or hours is None or hours == US_EQUITY:
         return None
-    day = endpoint.astimezone(kind.zone).date() - timedelta(days=3)
-    return datetime.combine(day, datetime.min.time(), tzinfo=timezone.utc)
+    day = endpoint.astimezone(hours.timezone).date() - timedelta(days=3)
+    return daily_date_start(day, hours)
 
 
 def _cached_tail_refresh_start(
@@ -628,13 +635,11 @@ def _cached_tail_refresh_start(
     endpoint: datetime,
 ) -> datetime | None:
     coverage_overlap = aggregator.refresh_start(timeframe, coverage_end)
-    if (
-        timeframe == Timeframe.WEEKLY
-        or not _uses_regular_equity_session(symbol)
-    ):
+    hours = aggregator.trading_hours(symbol)
+    if timeframe == Timeframe.WEEKLY or hours is None or not hours.regular_session_only:
         return coverage_overlap
 
-    session_date, session_active = _latest_expected_regular_session(endpoint)
+    session_date, session_active = _latest_expected_regular_session(endpoint, hours)
     if session_active:
         return coverage_overlap
 
@@ -642,11 +647,13 @@ def _cached_tail_refresh_start(
         timeframe,
         session_date,
         endpoint.tzinfo,
+        hours,
     )
     settled_at = _regular_session_settled_at(
         timeframe,
         session_date,
         endpoint.tzinfo,
+        hours,
     )
     coverage_is_settled = (
         coverage_end >= settled_at
@@ -687,17 +694,14 @@ def _chart_colors(theme: Theme) -> ChartColors:
     )
 
 
-def _live_refresh_due(symbol: str, endpoint: datetime) -> bool:
-    """
-    Whether a chart of symbol, whose provider returns bars up to endpoint,
-    can have new bars to poll for.
-    """
-    if not _uses_regular_equity_session(symbol):
+def _live_refresh_due(hours: TradingHours | None, endpoint: datetime) -> bool:
+    """Whether the chart can have new bars up to the provider's endpoint."""
+    if hours is None or not hours.regular_session_only:
         return True
-    local = endpoint.astimezone(MARKET_TIMEZONE)
-    session_open = datetime.combine(local.date(), REGULAR_SESSION_OPEN, tzinfo=MARKET_TIMEZONE)
-    session_close = datetime.combine(local.date(), REGULAR_SESSION_CLOSE, tzinfo=MARKET_TIMEZONE)
-    return local.weekday() < 5 and session_open <= local < session_close + _LIVE_REFRESH_GRACE
+    local = endpoint.astimezone(hours.timezone)
+    session_open = datetime.combine(local.date(), hours.open, tzinfo=hours.timezone)
+    session_close = datetime.combine(local.date(), hours.close, tzinfo=hours.timezone)
+    return local.weekday() in hours.weekdays and session_open <= local < session_close + _LIVE_REFRESH_GRACE
 
 
 def _provider_availability_by_name(
@@ -738,7 +742,9 @@ def _build_startup_routes(
         raise ProviderConfigurationError(f"{fallback_connection.display_name} is unavailable: {reason}")
 
     fallback_route = _DataRoute(
-        Aggregator(registry.create_provider(fallback_connection, credential_store)),
+        registry.aggregator(
+            fallback_connection, registry.create_provider(fallback_connection, credential_store),
+        ),
         fallback_connection,
         registry,
     )
@@ -771,7 +777,7 @@ def _build_startup_routes(
             report_error(_LOGGER, exc, context),
         )
     return _StartupRoutes(
-        _DataRoute(Aggregator(selected_provider), selected_connection, registry),
+        _DataRoute(registry.aggregator(selected_connection, selected_provider), selected_connection, registry),
         fallback_route,
         None,
     )
@@ -851,7 +857,7 @@ class _FetchWorker(QObject):
                 self._credential_store,
             )
             self._record_step("provider ready")
-            aggregator = Aggregator(provider)
+            aggregator = self._registry.aggregator(self._request.connection, provider)
             now = datetime.now(tz=timezone.utc)
             with Cache(self._db_path, registry=self._registry) as cache:
                 try:
@@ -1004,8 +1010,8 @@ class _OlderHistoryWorker(QObject):
         request = self._request
         try:
             _check_chart_load_cancelled(self._cancellation_event)
-            aggregator = Aggregator(
-                self._provider_factory(request.connection, self._credential_store)
+            aggregator = self._registry.aggregator(
+                request.connection, self._provider_factory(request.connection, self._credential_store),
             )
             with background_requests(self._cancellation_event), Cache(
                 self._db_path, registry=self._registry
@@ -1084,8 +1090,8 @@ class _LiveRefreshWorker(QObject):
         displayed_start = self._displayed.bars[0].timestamp
         try:
             _check_chart_load_cancelled(self._cancellation_event)
-            aggregator = Aggregator(
-                self._provider_factory(request.connection, self._credential_store)
+            aggregator = self._registry.aggregator(
+                request.connection, self._provider_factory(request.connection, self._credential_store),
             )
             now = datetime.now(tz=timezone.utc)
             with background_requests(self._cancellation_event), Cache(
@@ -1117,9 +1123,9 @@ class _LiveRefreshWorker(QObject):
                         series = None
                     else:
                         history_end = _history_end(request.timeframe, aggregator, now)
-                        if request.timeframe == Timeframe.DAILY:
-                            history_end = daily_read_end(request.symbol, history_end)
-                        series = OHLCVSeries(
+                        if not request.timeframe.is_intraday:
+                            history_end = daily_read_end(aggregator.trading_hours(request.symbol), history_end)
+                        series = aggregator.series(
                             request.symbol,
                             request.timeframe,
                             cache.get_bars(
@@ -1193,7 +1199,7 @@ def _fetch_older_history(
     ):
         seam = _seam_validation_bars(
             cache, cache_namespace, symbol, native, coverage[0],
-            _revisable_daily_start(symbol, native, now),
+            _revisable_daily_start(aggregator.trading_hours(symbol), native, now),
         )
         if seam:
             # The seam range has cached bars, so the provider has them too:
@@ -1264,7 +1270,7 @@ def _fetch_older_history(
     display_start = max(want, coverage_start)
     if display_start >= displayed_start:
         return None, _OLDER_EXHAUSTED
-    series = OHLCVSeries(
+    series = aggregator.series(
         symbol,
         timeframe,
         cache.get_bars(
@@ -1827,8 +1833,8 @@ def _fetch_series(
         )
     if series is not None and display_start == history_start:
         return series
-    if timeframe == Timeframe.DAILY:
-        history_end = daily_read_end(symbol, history_end)
+    if not timeframe.is_intraday:
+        history_end = daily_read_end(aggregator.trading_hours(symbol), history_end)
     bars = cache.get_bars(
         cache_namespace,
         symbol,
@@ -1836,7 +1842,7 @@ def _fetch_series(
         int(display_start.timestamp() * 1000),
         int(history_end.timestamp() * 1000),
     )
-    return OHLCVSeries(
+    return aggregator.series(
         symbol=symbol,
         timeframe=timeframe,
         bars=bars,
@@ -1995,7 +2001,7 @@ def _fetch_synthesized_series(
         target_refresh_start,
     )
     if base_history_start is None:
-        return OHLCVSeries(symbol, timeframe, existing)
+        return aggregator.series(symbol, timeframe, existing)
     try:
         if _fetch_and_cache_bars(
             aggregator,
@@ -2024,7 +2030,7 @@ def _fetch_synthesized_series(
         if base_coverage is None:
             if not existing:
                 raise
-            return OHLCVSeries(symbol, timeframe, existing)
+            return aggregator.series(symbol, timeframe, existing)
 
     base_coverage = cache.get_bar_fetch_coverage(
         cache_namespace,
@@ -2032,11 +2038,11 @@ def _fetch_synthesized_series(
         base_timeframe,
     )
     if base_coverage is None:
-        return OHLCVSeries(symbol, timeframe, existing)
+        return aggregator.series(symbol, timeframe, existing)
     source_start_ms = max(requested_start_ms, base_coverage[0])
     source_end_ms = min(requested_end_ms, base_coverage[1])
     if source_start_ms > source_end_ms:
-        return OHLCVSeries(symbol, timeframe, existing)
+        return aggregator.series(symbol, timeframe, existing)
 
     completed_target_end = aggregator.completed_history_end(
         timeframe,
@@ -2058,13 +2064,14 @@ def _fetch_synthesized_series(
         materialization_range.range_start_ms,
         materialization_range.range_end_ms,
     )
-    if _uses_regular_equity_session(symbol):
-        raw_bars = [bar for bar in raw_bars if _is_regular_session_bar(bar)]
+    hours = aggregator.trading_hours(symbol)
+    if hours is not None and hours.regular_session_only:
+        raw_bars = [bar for bar in raw_bars if _is_regular_session_bar(bar, hours)]
     _check_chart_load_cancelled(cancellation_event)
     materialized = aggregator.synthesize_cached_bars(raw_bars, timeframe)
     _check_chart_load_cancelled(cancellation_event)
     if not materialized:
-        return OHLCVSeries(symbol, timeframe, existing)
+        return aggregator.series(symbol, timeframe, existing)
 
     cache.replace_materialized_bars(
         cache_namespace,
@@ -2083,7 +2090,7 @@ def _fetch_synthesized_series(
         requested_start_ms,
         requested_end_ms,
     )
-    return OHLCVSeries(symbol, timeframe, bars)
+    return aggregator.series(symbol, timeframe, bars)
 
 
 def _materialize_older_cached_history(
@@ -2165,8 +2172,9 @@ def _materialize_synthesized_history(
         start_ms,
         end_ms,
     )
-    if _uses_regular_equity_session(symbol):
-        raw_bars = [bar for bar in raw_bars if _is_regular_session_bar(bar)]
+    hours = aggregator.trading_hours(symbol)
+    if hours is not None and hours.regular_session_only:
+        raw_bars = [bar for bar in raw_bars if _is_regular_session_bar(bar, hours)]
     materialized = aggregator.synthesize_cached_bars(raw_bars, timeframe)
     if not materialized:
         return
@@ -2195,8 +2203,8 @@ def _is_legacy_target_coverage(
     return aligned_previous_end_ms != previous_end_ms
 
 
-def _is_regular_session_bar(bar: Bar) -> bool:
-    return is_regular_session_timestamp(bar.timestamp)
+def _is_regular_session_bar(bar: Bar, hours: TradingHours = US_EQUITY) -> bool:
+    return is_regular_session_timestamp(bar.timestamp, hours)
 
 
 def _fetch_and_cache_bars(
@@ -2226,12 +2234,23 @@ def _fetch_and_cache_bars(
         )
     requested_start_ms = int(history_start.timestamp() * 1000)
     requested_end_ms = int(now.timestamp() * 1000)
-    revisable_start = _revisable_daily_start(symbol, timeframe, now)
-    futures_daily = timeframe == Timeframe.DAILY and session_kind(symbol) == SessionKind.FUTURES
-    if futures_daily:
-        cache.prune_futures_daily_bars(cache_namespace, symbol)
+    hours = aggregator.trading_hours(symbol)
+    revisable_start = _revisable_daily_start(hours, timeframe, now)
+    if timeframe == Timeframe.DAILY and hours is not None and hours.open_previous_day:
+        cache.prune_daily_bars(cache_namespace, symbol, hours)
+    if timeframe == Timeframe.WEEKLY and any(
+        daily_bar_date(ms_to_datetime(stamp), hours).weekday() != 0
+        for stamp in cache.bar_timestamps(cache_namespace, symbol, timeframe)
+    ):
+        cache.rewind_symbol_history(
+            cache_namespace,
+            symbol,
+            {Timeframe.WEEKLY: _OLDEST_TIMESTAMP_MS},
+            (),
+            hours=hours,
+        )
     completed_end = _completed_coverage_end(
-        symbol,
+        hours,
         timeframe,
         now,
         aggregator.completed_history_end(timeframe, now),
@@ -2283,11 +2302,14 @@ def _fetch_and_cache_bars(
 
     coverage_start_ms, coverage_end_ms = coverage
     coverage_end = ms_to_datetime(coverage_end_ms)
-    normalized_coverage_end = (
-        min(coverage_end.replace(hour=0, minute=0, second=0, microsecond=0), revisable_start)
-        if revisable_start is not None
-        else aggregator.completed_history_end(timeframe, coverage_end)
-    )
+    if revisable_start is not None:
+        normalized_coverage_end = min(
+            daily_date_start(daily_bar_date(coverage_end, hours), hours), revisable_start,
+        )
+    elif timeframe == Timeframe.WEEKLY and hours is not None and hours != US_EQUITY:
+        normalized_coverage_end = _exchange_week_start(hours, coverage_end)
+    else:
+        normalized_coverage_end = aggregator.completed_history_end(timeframe, coverage_end)
     normalized_coverage_end_ms = int(
         normalized_coverage_end.timestamp() * 1000
     )
@@ -2322,7 +2344,7 @@ def _fetch_and_cache_bars(
         requested_end_ms > coverage_end_ms
         or (
             timeframe == Timeframe.DAILY
-            and _uses_regular_equity_session(symbol)
+            and hours is not None and hours.regular_session_only
         )
     ):
         newest_ts = cache.newest_cached_timestamp(
@@ -2460,11 +2482,12 @@ def _refresh_cached_tail(
         return True
     _check_chart_load_cancelled(cancellation_event)
     tail = [bar for bar in fetched if bar.timestamp >= refresh_start]
-    replace_futures_tail = timeframe == Timeframe.DAILY and session_kind(symbol) == SessionKind.FUTURES
+    hours = aggregator.trading_hours(symbol)
+    replace_futures_tail = timeframe == Timeframe.DAILY and hours is not None and hours.open_previous_day
     if not fetched or (not tail and not replace_futures_tail):
         return False
     cache.put_bars(
-        cache_namespace, symbol, timeframe, tail,
+        cache_namespace, symbol, timeframe, tail, hours=hours,
         replace_futures_tail_from=refresh_start if replace_futures_tail else None,
     )
     cache.extend_bar_fetch_coverage(
@@ -2514,6 +2537,7 @@ def _reset_for_basis_change(
         change,
         boundary_ms,
         shown_from_ms,
+        hours=aggregator.trading_hours(symbol),
     )
 
 
@@ -2621,7 +2645,7 @@ def _fetch_bar_range(
         return
     new_bars = aggregator.fetch_bars(symbol, timeframe, start, end)
     if new_bars:
-        cache.put_bars(cache_namespace, symbol, timeframe, new_bars)
+        cache.put_bars(cache_namespace, symbol, timeframe, new_bars, hours=aggregator.trading_hours(symbol))
     elif require_bars:
         return
     coverage_writer = (
@@ -2681,13 +2705,14 @@ def _fetch_bar_range_chunked(
     next_chunk = 0
     replace_next = replace_coverage
     failure: Exception | None = None
+    hours = aggregator.trading_hours(symbol)
 
     def commit_contiguous() -> None:
         nonlocal committed, replace_next
         while committed in results:
             bars = results.pop(committed)
             if bars:
-                cache.put_bars(cache_namespace, symbol, timeframe, bars)
+                cache.put_bars(cache_namespace, symbol, timeframe, bars, hours=hours)
             coverage_writer = (
                 cache.replace_bar_fetch_coverage
                 if replace_next
@@ -3467,7 +3492,7 @@ class MainWindow(QMainWindow):
 
         return SymbolRefreshPlan(
             intraday_days,
-            history_starts[Timeframe.DAILY].date(),
+            daily_bar_date(history_starts[Timeframe.DAILY], route.aggregator.trading_hours(symbol)),
             hides_older_intraday,
             refresh,
         )
@@ -3515,6 +3540,7 @@ class MainWindow(QMainWindow):
                     refresh.symbol,
                     _rewind_boundaries(history_starts),
                     (),
+                    hours=refresh.aggregator.trading_hours(refresh.symbol),
                 )
             except sqlite3.Error:
                 # The rewind is one transaction, so the cache is unchanged
@@ -3642,7 +3668,7 @@ class MainWindow(QMainWindow):
             return
         self._last_history_refresh = time.monotonic()
         self._apply_history_merge(
-            OHLCVSeries(request.symbol, request.timeframe, bars),
+            self._route_for_symbol(request.symbol).aggregator.series(request.symbol, request.timeframe, bars),
             history_complete=False,
         )
         self._record_load_step(request, "interim history merged")
@@ -4007,7 +4033,7 @@ class MainWindow(QMainWindow):
             request.timeframe,
             datetime.now(tz=timezone.utc),
         )
-        if not _live_refresh_due(request.symbol, endpoint):
+        if not _live_refresh_due(series.hours, endpoint):
             return
         cancellation_event = threading.Event()
         worker = _LiveRefreshWorker(
@@ -4666,8 +4692,8 @@ class MainWindow(QMainWindow):
                 self._state.timeframe,
                 int(history_start.timestamp() * 1000),
                 int((
-                    daily_read_end(self._state.symbol, history_end)
-                    if self._state.timeframe == Timeframe.DAILY else history_end
+                    daily_read_end(route.aggregator.trading_hours(self._state.symbol), history_end)
+                    if not self._state.timeframe.is_intraday else history_end
                 ).timestamp() * 1000),
             )
             if (
@@ -4679,7 +4705,7 @@ class MainWindow(QMainWindow):
                 series = self._current_series
                 draw_bars = False
             else:
-                series = OHLCVSeries(
+                series = route.aggregator.series(
                     symbol=self._state.symbol,
                     timeframe=self._state.timeframe,
                     bars=bars,
@@ -4940,7 +4966,9 @@ class MainWindow(QMainWindow):
             )
             return
 
-        self._pending_route = _DataRoute(Aggregator(provider), connection, self._provider_registry)
+        self._pending_route = _DataRoute(
+            self._provider_registry.aggregator(connection, provider), connection, self._provider_registry,
+        )
         cancellation_event = threading.Event()
         worker = _ProviderValidationWorker(
             provider,

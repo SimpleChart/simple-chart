@@ -1168,7 +1168,7 @@ def test_provider_refresh_failure_from_outside_the_app_is_shielded(
     with Cache(str(tmp_path / "test.db"), registry=startup_registry()) as cache:
         tab = _refresh_ready_tab(qtbot, cache)
 
-        def fail(*args: object) -> None:
+        def fail(*args: object, **kwargs: object) -> None:
             raise exc
 
         monkeypatch.setattr(cache, "refresh_provider_bar", fail)

@@ -1,110 +1,114 @@
-import re
 from datetime import UTC, date, datetime, time, timedelta, tzinfo
-from enum import Enum
-from typing import cast
-from zoneinfo import ZoneInfo
+from typing import cast, overload
 
 import numpy as np
 
 from data.models import Bar, Timeframe
+from data.trading_hours import US_EQUITY, TradingHours, minutes_since_midnight
 
 
-MARKET_TIMEZONE = ZoneInfo("America/New_York")
-REGULAR_SESSION_OPEN = time(9, 30)
-REGULAR_SESSION_CLOSE = time(16, 0)
-REGULAR_SESSION_MINUTES = 390
+MARKET_TIMEZONE = US_EQUITY.timezone
+REGULAR_SESSION_OPEN = US_EQUITY.open
 DAILY_SETTLEMENT_DELAY = timedelta(minutes=5)
-_REGULAR_EQUITY_SYMBOL = re.compile(r"[A-Z]{1,5}")
-_CRYPTO_PAIR = re.compile(r"[A-Z0-9]+-(?:USD|EUR|GBP|JPY|CAD|AUD)")
 
 
-class SessionKind(Enum):
-    zone: tzinfo
-    rollover_hours: int
-    duration_minutes: int
-
-    EASTERN = (MARKET_TIMEZONE, 0, REGULAR_SESSION_MINUTES)
-    FUTURES = (MARKET_TIMEZONE, 6, 23 * 60)
-    CRYPTO = (UTC, 0, 24 * 60)
-
-    def __init__(self, zone: tzinfo, rollover_hours: int, duration_minutes: int) -> None:
-        self.zone = zone
-        self.rollover_hours = rollover_hours
-        self.duration_minutes = duration_minutes
-
-    def date(self, timestamp: datetime) -> date:
-        return (timestamp.astimezone(self.zone) + timedelta(hours=self.rollover_hours)).date()
-
-    def wall_times(self, timestamps_ms: np.ndarray) -> np.ndarray:
-        if self == SessionKind.CRYPTO:
-            return timestamps_ms.astype("datetime64[ms]")
-
-        import pandas as pd
-
-        times = pd.to_datetime(timestamps_ms, unit="ms", utc=True).tz_convert(self.zone)
-        return cast(np.ndarray, times.tz_localize(None).to_numpy(dtype="datetime64[ms]"))
-
-    def dates(self, local_times: np.ndarray) -> np.ndarray:
-        if self.rollover_hours:
-            local_times = local_times + np.timedelta64(self.rollover_hours, "h")
-        return local_times.astype("datetime64[D]")
-
-    def observed_dates(self, local_times: np.ndarray, dates: np.ndarray) -> np.ndarray:
-        """Observed dates whose missing daily row can break a Days indicator."""
-        if self == SessionKind.FUTURES:
-            minutes = (local_times - dates).astype("timedelta64[m]").astype(np.int64)
-            start = REGULAR_SESSION_OPEN.hour * 60 + REGULAR_SESSION_OPEN.minute
-            daytime = (minutes >= start) & (minutes < start + REGULAR_SESSION_MINUTES)
-            dates = dates[daytime & np.is_busday(dates)]
-        return np.unique(dates)
-
-
-def session_kind(symbol: str) -> SessionKind:
-    symbol = symbol.strip().upper()
-    if symbol.endswith("=F"):
-        return SessionKind.FUTURES
-    if _CRYPTO_PAIR.fullmatch(symbol):
-        return SessionKind.CRYPTO
-    return SessionKind.EASTERN
-
-
-def futures_weekday(day: date) -> date:
-    weekday = day.weekday()
-    return day if weekday < 5 else day + timedelta(days=7 - weekday)
-
-
-def daily_read_end(symbol: str, endpoint: datetime) -> datetime:
-    if session_kind(symbol) != SessionKind.FUTURES:
+def daily_read_end(hours: TradingHours | None, endpoint: datetime) -> datetime:
+    if hours is None or not hours.open_previous_day:
         return endpoint
-    day = futures_weekday(SessionKind.FUTURES.date(endpoint))
+    day = hours.next_session_date(hours.session_date(endpoint))
     next_midnight = datetime.combine(day + timedelta(days=1), time.min, tzinfo=UTC)
     return max(endpoint, next_midnight - timedelta(milliseconds=1))
 
 
-def regular_session_close(day: date) -> time:
-    weekday = day.weekday()
-    # The Friday after the fourth Thursday falls on November 23 through 29.
-    if weekday == 4 and day.month == 11 and 23 <= day.day <= 29:
-        return time(13)
-    if weekday < 4 and (day.month, day.day) in ((7, 3), (12, 24)):
-        return time(13)
-    return REGULAR_SESSION_CLOSE
+def wall_times(hours: TradingHours, timestamps_ms: np.ndarray) -> np.ndarray:
+    if hours.timezone == UTC:
+        return timestamps_ms.astype("datetime64[ms]")
+
+    import pandas as pd
+
+    times = pd.to_datetime(timestamps_ms, unit="ms", utc=True).tz_convert(hours.timezone)
+    return cast(np.ndarray, times.tz_localize(None).to_numpy(dtype="datetime64[ms]"))
 
 
-def daily_session_dates(daily_bars: list[Bar]) -> np.ndarray:
-    return np.array(
-        [bar.timestamp.astimezone(UTC).date() for bar in daily_bars], dtype="datetime64[D]",
-    )
+def _daily_dates_use_utc(hours: TradingHours | None) -> bool:
+    # Eastern is always behind UTC, so the later date is already the UTC date.
+    return hours is None or hours.timezone in (UTC, MARKET_TIMEZONE)
+
+
+@overload
+def daily_bar_date(stamp: datetime, hours: TradingHours | None) -> date: ...
+
+
+@overload
+def daily_bar_date(stamp: np.ndarray, hours: TradingHours | None) -> np.ndarray: ...
+
+
+@overload
+def daily_bar_date(stamp: list[Bar], hours: TradingHours | None) -> np.ndarray: ...
+
+
+def daily_bar_date(
+    stamp: datetime | np.ndarray | list[Bar], hours: TradingHours | None,
+) -> date | np.ndarray:
+    """Read daily or weekly dates from a timestamp, bars, or UTC milliseconds."""
+    use_utc = _daily_dates_use_utc(hours)
+    if isinstance(stamp, datetime):
+        utc_date = stamp.astimezone(UTC).date()
+        if use_utc or hours is None:
+            return utc_date
+        return max(utc_date, stamp.astimezone(hours.timezone).date())
+    if isinstance(stamp, list):
+        if use_utc:
+            return np.array(
+                [bar.timestamp.astimezone(UTC).date() for bar in stamp], dtype="datetime64[D]",
+            )
+        stamp = np.fromiter(
+            (int(bar.timestamp.timestamp() * 1000) for bar in stamp),
+            dtype=np.int64, count=len(stamp),
+        )
+    utc_dates = stamp.astype("datetime64[ms]").astype("datetime64[D]")
+    if use_utc or hours is None:
+        return utc_dates
+    local_dates = wall_times(hours, stamp).astype("datetime64[D]")
+    return cast(np.ndarray, np.maximum(utc_dates, local_dates))
+
+
+def daily_date_start(day: date, hours: TradingHours | None) -> datetime:
+    """First instant with this daily date, including either midnight stamp."""
+    utc_midnight = datetime.combine(day, time.min, UTC)
+    if hours is None or _daily_dates_use_utc(hours):
+        return utc_midnight
+    local_midnight = datetime.combine(day, time.min, hours.timezone).astimezone(UTC)
+    return min(utc_midnight, local_midnight)
+
+
+def session_dates(hours: TradingHours, local_times: np.ndarray) -> np.ndarray:
+    if hours.rollover != time.min:
+        local_times = local_times + np.timedelta64(hours.rollover_offset)
+    return local_times.astype("datetime64[D]")
+
+
+def observed_session_dates(
+    hours: TradingHours, local_times: np.ndarray, dates: np.ndarray,
+) -> np.ndarray:
+    """Observed dates whose missing daily row can break a Days indicator."""
+    if hours.core is not None:
+        minutes = (local_times - dates).astype("timedelta64[m]").astype(np.int64)
+        start, end = (minutes_since_midnight(boundary) for boundary in hours.core)
+        daytime = (minutes >= start) & (minutes < end)
+        dates = dates[daytime]
+    if hours.core is not None or (not hours.regular_session_only and len(hours.weekdays) < 7):
+        dates = dates[np.is_busday(dates, weekmask=_weekmask(hours))]
+    return np.unique(dates)
 
 
 def assign_session_dates(
-    kind: SessionKind, dates: np.ndarray, daily_dates: np.ndarray,
+    hours: TradingHours, dates: np.ndarray, daily_dates: np.ndarray,
 ) -> np.ndarray:
-    if kind == SessionKind.EASTERN:
+    if hours.regular_session_only:
         return dates
-    if kind == SessionKind.FUTURES:
-        # Weekend trading belongs to Monday, before its daily row exists too.
-        dates = np.busday_offset(dates, 0, roll="forward")
+    if len(hours.weekdays) < 7:
+        dates = np.busday_offset(dates, 0, roll="forward", weekmask=_weekmask(hours))
     if not daily_dates.size:
         return dates
     indices = np.searchsorted(daily_dates, dates)
@@ -114,83 +118,88 @@ def assign_session_dates(
     return assigned
 
 
+def _weekmask(hours: TradingHours) -> str:
+    return "".join("1" if day in hours.weekdays else "0" for day in range(7))
+
+
 def intraday_session_dates(
-    timestamps_ms: np.ndarray, symbol: str, daily_bars: list[Bar],
+    timestamps_ms: np.ndarray, hours: TradingHours | None, daily_bars: list[Bar],
 ) -> np.ndarray:
-    """Return chart-aligned session dates, assigning futures and crypto to daily rows."""
-    kind = session_kind(symbol)
-    dates = kind.dates(kind.wall_times(timestamps_ms))
-    return assign_session_dates(kind, dates, daily_session_dates(daily_bars))
+    """Return chart-aligned session dates, using Eastern dates for unknown hours."""
+    hours = US_EQUITY if hours is None else hours
+    dates = session_dates(hours, wall_times(hours, timestamps_ms))
+    if hours.regular_session_only:
+        return dates
+    return assign_session_dates(hours, dates, daily_bar_date(daily_bars, hours))
 
 
 def session_blend_fractions(
-    kind: SessionKind,
+    hours: TradingHours,
     timestamps_ms: np.ndarray,
-    session_dates: np.ndarray,
+    session_dates_for_bars: np.ndarray,
     bar_minutes: int,
     now: datetime,
 ) -> np.ndarray:
     """Blend through wider sessions and any observed dates assigned to them."""
     sessions, first, groups = np.unique(
-        session_dates, return_index=True, return_inverse=True,
+        session_dates_for_bars, return_index=True, return_inverse=True,
     )
     last = np.r_[first[1:] - 1, len(timestamps_ms) - 1]
-    first_dates = kind.dates(kind.wall_times(timestamps_ms[first]))
-    last_dates = kind.dates(kind.wall_times(timestamps_ms[last]))
-    start = first_dates - np.timedelta64(kind.rollover_hours, "h")
-    end = sessions - np.timedelta64(kind.rollover_hours, "h") + np.timedelta64(kind.duration_minutes, "m")
-    if kind == SessionKind.FUTURES:
+    first_dates = session_dates(hours, wall_times(hours, timestamps_ms[first]))
+    last_dates = session_dates(hours, wall_times(hours, timestamps_ms[last]))
+    start = first_dates + np.timedelta64(minutes_since_midnight(hours.open), "m")
+    if hours.open_previous_day:
+        start -= np.timedelta64(1, "D")
+    end = sessions + np.timedelta64(minutes_since_midnight(hours.close), "m")
+    if hours.close <= hours.open and not hours.open_previous_day:
+        end += np.timedelta64(1, "D")
+    if hours.timezone != UTC:
         import pandas as pd
 
-        start = pd.DatetimeIndex(start).tz_localize(kind.zone).tz_convert(UTC).to_numpy(dtype="datetime64[m]")
-        end = pd.DatetimeIndex(end).tz_localize(kind.zone).tz_convert(UTC).to_numpy(dtype="datetime64[m]")
+        start = pd.DatetimeIndex(start).tz_localize(hours.timezone).tz_convert(UTC).to_numpy(dtype="datetime64[m]")
+        end = pd.DatetimeIndex(end).tz_localize(hours.timezone).tz_convert(UTC).to_numpy(dtype="datetime64[m]")
 
     bar_ends = timestamps_ms.astype("datetime64[ms]") + np.timedelta64(bar_minutes, "m")
-    ended = (sessions < np.datetime64(kind.date(now), "D")) & (last_dates == sessions)
+    ended = (sessions < np.datetime64(hours.session_date(now), "D")) & (last_dates == sessions)
     end = np.where(ended, np.minimum(bar_ends[last], end), end)
-    return np.clip((bar_ends - start[groups]) / (end - start)[groups], 0, 1)
+    # Bars outside the declared hours can end a past session before its open.
+    span = np.maximum(end - start, np.timedelta64(bar_minutes, "m"))
+    return np.clip((bar_ends - start[groups]) / span[groups], 0, 1)
 
 
-def uses_regular_equity_session(symbol: str) -> bool:
-    """
-    True for plain US equity tickers, whose intraday history is kept to the
-    regular session.
-    """
-    normalized = symbol.strip().upper()
-    return _REGULAR_EQUITY_SYMBOL.fullmatch(normalized) is not None
-
-
-def is_regular_session_timestamp(timestamp: datetime) -> bool:
-    local = timestamp.astimezone(MARKET_TIMEZONE)
+def is_regular_session_timestamp(timestamp: datetime, hours: TradingHours = US_EQUITY) -> bool:
+    local = timestamp.astimezone(hours.timezone)
     return (
-        local.weekday() < 5
-        and REGULAR_SESSION_OPEN <= local.time() < REGULAR_SESSION_CLOSE
+        local.weekday() in hours.weekdays
+        and hours.open <= local.time() < hours.close
     )
 
 
-def daily_session_is_settled(endpoint: datetime) -> bool:
-    local = endpoint.astimezone(MARKET_TIMEZONE)
+def daily_session_is_settled(endpoint: datetime, hours: TradingHours = US_EQUITY) -> bool:
+    local = endpoint.astimezone(hours.timezone)
     settled_at = datetime.combine(
         local.date(),
-        REGULAR_SESSION_CLOSE,
-        tzinfo=MARKET_TIMEZONE,
+        hours.close,
+        tzinfo=hours.timezone,
     ) + DAILY_SETTLEMENT_DELAY
-    return local.weekday() < 5 and local >= settled_at
+    return local.weekday() in hours.weekdays and local >= settled_at
 
 
-def latest_expected_regular_session(endpoint: datetime) -> tuple[date, bool]:
-    local = endpoint.astimezone(MARKET_TIMEZONE)
+def latest_expected_regular_session(
+    endpoint: datetime, hours: TradingHours = US_EQUITY,
+) -> tuple[date, bool]:
+    local = endpoint.astimezone(hours.timezone)
     local_time = local.time().replace(tzinfo=None)
     if (
-        local.weekday() < 5
-        and REGULAR_SESSION_OPEN <= local_time < REGULAR_SESSION_CLOSE
+        local.weekday() in hours.weekdays
+        and hours.open <= local_time < hours.close
     ):
         return (local.date(), True)
-    if local.weekday() < 5 and local_time >= REGULAR_SESSION_CLOSE:
+    if local.weekday() in hours.weekdays and local_time >= hours.close:
         return (local.date(), False)
 
     session_date = local.date() - timedelta(days=1)
-    while session_date.weekday() >= 5:
+    while session_date.weekday() not in hours.weekdays:
         session_date -= timedelta(days=1)
     return (session_date, False)
 
@@ -199,18 +208,19 @@ def expected_last_session_bar_start(
     timeframe: Timeframe,
     session_date: date,
     tz: tzinfo | None,
+    hours: TradingHours = US_EQUITY,
 ) -> datetime:
     session_open = datetime.combine(
         session_date,
-        REGULAR_SESSION_OPEN,
-        tzinfo=MARKET_TIMEZONE,
+        hours.open,
+        tzinfo=hours.timezone,
     )
     if timeframe == Timeframe.DAILY:
         return session_open.replace(hour=0, minute=0).astimezone(tz)
     period_minutes = timeframe.minutes
     if period_minutes is None:
         raise ValueError(f"No regular-session bar boundary for {timeframe!r}.")
-    final_period = (REGULAR_SESSION_MINUTES - 1) // period_minutes
+    final_period = (hours.duration_minutes - 1) // period_minutes
     return (
         session_open + timedelta(minutes=final_period * period_minutes)
     ).astimezone(tz)
@@ -220,6 +230,7 @@ def regular_session_settled_at(
     timeframe: Timeframe,
     session_date: date,
     tz: tzinfo | None,
+    hours: TradingHours = US_EQUITY,
 ) -> datetime:
     boundary_date = (
         session_date + timedelta(days=1)
@@ -229,12 +240,12 @@ def regular_session_settled_at(
     boundary_time = (
         time.min
         if timeframe == Timeframe.DAILY
-        else REGULAR_SESSION_CLOSE
+        else hours.close
     )
     return datetime.combine(
         boundary_date,
         boundary_time,
-        tzinfo=MARKET_TIMEZONE,
+        tzinfo=hours.timezone,
     ).astimezone(tz)
 
 

@@ -19,6 +19,7 @@ import app.controller as controller_module
 from app.controller import MainWindow, _live_refresh_due
 from data.cache import Cache
 from data.models import Bar, OHLCVSeries, Timeframe
+from providers.yahoo import PROVIDER as YAHOO
 from test_basis_change import (  # noqa: F401  (fixture)
     ET,
     _SYMBOL,
@@ -303,7 +304,7 @@ def test_polls_are_due_only_in_the_regular_session_for_equities(
     moment: datetime,
     due: bool,
 ) -> None:
-    assert _live_refresh_due(symbol, moment) is due
+    assert _live_refresh_due(YAHOO.trading_hours(symbol), moment) is due
 
 
 def test_no_poll_request_outside_the_session(

@@ -10,6 +10,7 @@ from PyQt6.QtWidgets import QCheckBox, QDialog, QFormLayout, QLabel, QMenu, QSpi
 
 from app.extension_config import ExtensionConfigDialog
 from app.state import ChartExtensionState
+from data.trading_hours import US_EQUITY, minutes_since_midnight
 from data.models import Timeframe
 from simplechart.api import OHLCVSeries, SeriesRender, get_extension
 from simplechart.extensions import _period
@@ -41,7 +42,8 @@ _NEXT_DAY = date(2025, 12, 1)
     (_FULL_DAY, 390),
 ])
 def test_regular_session_minutes(session_date: date, minutes: int) -> None:
-    assert _period._regular_session_minutes(session_date) == minutes
+    close = US_EQUITY.early_close(session_date) or US_EQUITY.close
+    assert minutes_since_midnight(close) - minutes_since_midnight(US_EQUITY.open) == minutes
 
 
 @pytest.mark.parametrize("name", ["sma", "ema"])

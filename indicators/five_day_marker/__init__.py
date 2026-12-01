@@ -147,7 +147,7 @@ register_extension(FiveDayMarkerIndicator)
 def _marker_index(series: OHLCVSeries) -> int | None:
     if series.timeframe == Timeframe.WEEKLY:
         return None
-    period = bars_for_n_days(_DAYS, series.timeframe, series.symbol)
+    period = bars_for_n_days(_DAYS, series.timeframe, series.hours)
     marker_index = len(series.bars) - period
     if marker_index < 0:
         return None

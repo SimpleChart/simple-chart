@@ -630,9 +630,10 @@ def _record_rewinds(
         symbol: str,
         boundaries: Any,
         synthesized_timeframes: Any,
+        **kwargs: Any,
     ) -> None:
         calls.append((dict(boundaries), tuple(synthesized_timeframes)))
-        production_rewind(cache_namespace, symbol, boundaries, synthesized_timeframes)
+        production_rewind(cache_namespace, symbol, boundaries, synthesized_timeframes, **kwargs)
 
     monkeypatch.setattr(window._cache, "rewind_symbol_history", rewind)
     return calls
@@ -2069,7 +2070,7 @@ def test_rewind_error_stops_the_refresh_and_lifts_the_barrier(
     seen = _record_status(window, tab)
     rewinds: list[str] = []
 
-    def locked(*_args: Any) -> None:
+    def locked(*_args: Any, **_kwargs: Any) -> None:
         rewinds.append("attempted")
         raise sqlite3.OperationalError("database is locked")
 

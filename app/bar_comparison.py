@@ -1,6 +1,6 @@
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import UTC, date, datetime, timedelta
 from enum import StrEnum
 import logging
 from statistics import median
@@ -22,6 +22,8 @@ from data.provider.config import ProviderConnection
 from data.provider.credentials import CredentialStore
 from data.provider.registry import ProviderRegistry
 from data.provider.spec import Capability, NamespaceSpec, ProviderSpec
+from data.session import daily_date_start
+from data.trading_hours import TradingHours
 
 
 BarField = Literal["open", "high", "low", "close", "volume"]
@@ -115,7 +117,9 @@ class BarComparisonService:
             )
 
         origin_label = self._registry.namespace_label(origin_namespace)
-        requests = self._source_requests(origin_namespace, origin_label)
+        origin_hours = self._registry.trading_hours_for_namespace(origin_namespace, symbol)
+        target_key = bar_session_key(cached_bar.timestamp, timeframe, origin_hours)
+        requests = self._source_requests(origin_namespace, origin_label, symbol)
         rows: list[BarComparisonRow] = [
             BarComparisonRow(
                 origin_namespace,
@@ -128,7 +132,7 @@ class BarComparisonService:
             if should_cancel():
                 raise InterruptedError
             rows.append(
-                self._fetch_source(request, symbol, timeframe, cached_bar)
+                self._fetch_source(request, symbol, timeframe, cached_bar.timestamp, target_key)
             )
 
         refreshed_bar = next(
@@ -160,12 +164,12 @@ class BarComparisonService:
         )
 
     def _source_requests(
-        self, origin_namespace: str, origin_label: str,
+        self, origin_namespace: str, origin_label: str, symbol: str,
     ) -> list[_SourceRequest]:
         origin_connection = None
         corroboration: list[_SourceRequest] = []
         for spec in self._registry.providers.values():
-            if Capability.BARS not in spec.capabilities:
+            if Capability.BARS not in spec.capabilities or not spec.serves_symbol(symbol):
                 continue
             namespaces = [
                 namespace for namespace in spec.namespaces
@@ -236,7 +240,8 @@ class BarComparisonService:
         request: _SourceRequest,
         symbol: str,
         timeframe: Timeframe,
-        cached_bar: Bar,
+        timestamp: datetime,
+        target_key: int | date,
     ) -> BarComparisonRow:
         if request.connection is None:
             return _failed_row(request, "This data source is unavailable.")
@@ -245,22 +250,16 @@ class BarComparisonService:
                 request.connection,
                 self._credential_store,
             )
-            if timeframe not in provider.native_timeframes():
-                return _failed_row(
-                    request,
-                    "This source does not provide the selected timeframe.",
-                )
-            earliest = provider.earliest_history_start(
-                timeframe,
-                datetime.now(UTC),
-            )
-            if earliest is not None and cached_bar.timestamp < earliest:
+            aggregator = self._registry.aggregator(request.connection, provider)
+            hours = aggregator.trading_hours(symbol)
+            earliest = aggregator.earliest_history_start(timeframe, datetime.now(UTC))
+            if earliest is not None and timestamp < earliest:
                 return _failed_row(
                     request,
                     "This bar is older than the source provides.",
                 )
-            start, end = _request_window(cached_bar.timestamp, timeframe)
-            bars = provider.fetch_bars(symbol, timeframe, start, end)
+            start, end = _request_window(timestamp, timeframe, target_key, hours)
+            bars = aggregator.fetch_bars(symbol, timeframe, start, end)
         except MarketDataEntitlementError:
             return _failed_row(
                 request,
@@ -277,12 +276,11 @@ class BarComparisonService:
             _LOGGER.warning("Comparison provider request failed: %s", describe(exc))
             return _failed_row(request, "The provider request failed.")
 
-        target_key = bar_session_key(cached_bar.timestamp, timeframe)
         try:
             matching = [
                 bar
                 for bar in bars
-                if bar_session_key(bar.timestamp, timeframe) == target_key
+                if bar_session_key(bar.timestamp, timeframe, hours) == target_key
             ]
         except ValueError:
             return _failed_row(request, "The provider returned an invalid timestamp.")
@@ -301,12 +299,12 @@ class BarComparisonService:
 def _request_window(
     timestamp: datetime,
     timeframe: Timeframe,
+    key: int | date,
+    hours: TradingHours | None,
 ) -> tuple[datetime, datetime]:
-    key = bar_session_key(timestamp, timeframe)
     if isinstance(key, date):
-        start = datetime.combine(key, time.min, tzinfo=UTC)
         days = 7 if timeframe == Timeframe.WEEKLY else 1
-        return (start, start + timedelta(days=days))
+        return daily_date_start(key, hours), daily_date_start(key + timedelta(days=days), hours)
     minutes = 1 if timeframe == Timeframe.MIN1 else timeframe.minutes
     if minutes is None:
         raise ValueError(f"No request duration exists for {timeframe.value}.")

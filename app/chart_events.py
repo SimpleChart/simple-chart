@@ -1,9 +1,9 @@
-from datetime import date, timezone
+from datetime import date
 
 from app.earnings import HistoricalEventDates
 from app.theme import active_colors
 from data.calendar import session_date_anchor
-from data.session import MARKET_TIMEZONE
+from data.session import MARKET_TIMEZONE, daily_bar_date
 from simplechart.api import MarkerRender, OHLCVSeries
 
 
@@ -22,11 +22,14 @@ def chart_event_markers(
     if not by_bar_day:
         return []
 
-    timezone_for_bar = MARKET_TIMEZONE if series.timeframe.is_intraday else timezone.utc
+    exchange_timezone = MARKET_TIMEZONE if series.hours is None else series.hours.timezone
     color = active_colors()["foreground"]
     markers: list[MarkerRender] = []
     for index, bar in enumerate(series.bars):
-        bar_day = bar.timestamp.astimezone(timezone_for_bar).date()
+        bar_day = (
+            bar.timestamp.astimezone(exchange_timezone).date() if series.timeframe.is_intraday
+            else daily_bar_date(bar.timestamp, series.hours)
+        )
         labels = by_bar_day.pop(session_date_anchor(bar_day, series.timeframe), None)
         if labels is None:
             continue

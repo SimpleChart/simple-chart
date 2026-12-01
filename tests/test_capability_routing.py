@@ -233,8 +233,9 @@ def test_capabilities_route_each_production_request_and_attribute_details(
     assert (Capability.NEWS, "ACME") not in providers["profileonly"].calls
 
 
-def test_alpaca_futures_use_fallback_for_bars_snapshots_and_level1(
-    routing_window: tuple[MainWindow, dict[str, RecordingProvider]], qtbot: QtBot,
+@pytest.mark.parametrize("symbol", ["ES=F", "VOD.L", "SIE.F", "7203.T", "BRK-B", "BTC-USD", "EURUSD=X", "^GSPC"])
+def test_alpaca_ineligible_symbols_use_fallback_for_bars_snapshots_and_level1(
+    routing_window: tuple[MainWindow, dict[str, RecordingProvider]], qtbot: QtBot, symbol: str,
 ) -> None:
     window, providers = routing_window
     _activate(window, "alpaca-paper", qtbot)
@@ -242,16 +243,28 @@ def test_alpaca_futures_use_fallback_for_bars_snapshots_and_level1(
     qtbot.waitUntil(lambda: market <= {
         capability for capability, symbol in providers["alpaca"].calls if symbol == "ACME"
     }, timeout=5000)
-    window._on_watchlist_add("ES=F")
-    window._on_symbol_changed("ES=F")
+    window._on_watchlist_add(symbol)
+    window._on_symbol_changed(symbol)
     qtbot.waitUntil(lambda: market <= {
-        capability for capability, symbol in providers[YAHOO.name].calls if symbol == "ES=F"
+        capability for capability, requested in providers[YAHOO.name].calls if requested == symbol
     }, timeout=5000)
-    assert all(symbol != "ES=F" for _, symbol in providers["alpaca"].calls)
+    assert all(requested != symbol for _, requested in providers["alpaca"].calls)
     assert market <= {capability for capability, symbol in providers["alpaca"].calls if symbol == "ACME"}
     assert not market.intersection({
         capability for capability, symbol in providers[YAHOO.name].calls if symbol == "ACME"
     })
+
+
+def test_alpaca_route_accepts_us_class_share_suffixes(
+    routing_window: tuple[MainWindow, dict[str, RecordingProvider]], qtbot: QtBot,
+) -> None:
+    window, providers = routing_window
+    _activate(window, "alpaca-paper", qtbot)
+    for symbol in ("BRK.A", "BRK.B", "ACME.C", "ACME.U", "ACME.WS"):
+        assert window._route_for_symbol(symbol).spec.name == ALPACA.name
+    window._on_symbol_changed("BRK.B")
+    qtbot.waitUntil(lambda: (Capability.BARS, "BRK.B") in providers["alpaca"].calls)
+    assert (Capability.BARS, "BRK.B") not in providers[YAHOO.name].calls
 
 
 def test_same_symbol_switch_discards_in_flight_details_earnings_and_name(

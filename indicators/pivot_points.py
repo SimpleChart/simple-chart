@@ -1,5 +1,5 @@
 from bisect import bisect_left
-from datetime import UTC, date, datetime, time
+from datetime import date
 from typing import Any
 
 import numpy as np
@@ -14,6 +14,8 @@ from simplechart.api import (
     MarkerRender,
     OHLCVSeries,
     Timeframe,
+    daily_bar_date,
+    daily_date_start,
     intraday_session_dates,
     register_extension,
     series_arrays,
@@ -79,7 +81,7 @@ class PivotPointsIndicator(ChartExtension):
         primary_key_used = False
 
         for i in range(first_session, len(daily_bars)):
-            session_date = _daily_bar_date(daily_bars[i])
+            session_date = daily_bar_date(daily_bars[i].timestamp, series.hours)
             segment_range = session_ranges.get(session_date)
             if segment_range is None:
                 continue
@@ -143,7 +145,7 @@ def _session_ranges(
 ) -> dict[date, _SegmentRange]:
     if first_session >= len(daily_bars):
         return {}
-    displayed = [_daily_bar_date(bar) for bar in daily_bars[first_session:]]
+    displayed = [daily_bar_date(bar.timestamp, series.hours) for bar in daily_bars[first_session:]]
     if not series.timeframe.is_intraday:
         return {
             day: _SegmentRange(index - 0.45, index + 0.45, index)
@@ -151,12 +153,12 @@ def _session_ranges(
         }
 
     # Include dates after the preceding daily row, which can roll into the
-    # first displayed session. That row's UTC midnight bounds this slice.
-    previous = _daily_bar_date(daily_bars[first_session - 1])
-    cutoff = datetime.combine(previous, time.min, UTC)
+    # first displayed session.
+    previous = daily_bar_date(daily_bars[first_session - 1].timestamp, series.hours)
+    cutoff = daily_date_start(previous, series.hours)
     start = bisect_left(series.bars, cutoff, key=lambda bar: bar.timestamp)
     dates = intraday_session_dates(
-        series_arrays(series).timestamps_ms[start:], series.symbol, daily_bars[first_session - 1:],
+        series_arrays(series).timestamps_ms[start:], series.hours, daily_bars[first_session - 1:],
     )
     targets = np.array(displayed, dtype="datetime64[D]")
     starts = np.searchsorted(dates, targets, side="left") + start
@@ -221,10 +223,6 @@ def _method_value(value: Any) -> str:
     if method == "classic":
         return "standard"
     return method
-
-
-def _daily_bar_date(bar: Bar) -> date:
-    return bar.timestamp.date()
 
 
 def _series_key(method: str, session_date: date, level: str) -> str:

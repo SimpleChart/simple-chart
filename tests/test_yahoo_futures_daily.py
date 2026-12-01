@@ -118,7 +118,7 @@ def test_yfinance_drops_finished_row_in_evening_and_official_row_replaces_it_aft
     monkeypatch.setattr(yahoo_transport, "request", request)
     with Cache(str(tmp_path / "chart.db"), registry=provider_registry) as cache:
         first = controller._fetch_series(
-            Aggregator(source), cache, "yfinance", symbol, Timeframe.DAILY, evening,
+            Aggregator(source, provider_registry.fallback_provider.trading_hours), cache, "yfinance", symbol, Timeframe.DAILY, evening,
         ).bars
         temporary, forming = first[-2:]
         assert isinstance(temporary, TemporaryDailyBar)
@@ -130,7 +130,7 @@ def test_yfinance_drops_finished_row_in_evening_and_official_row_replaces_it_aft
         rows[-1] = _et(_TUESDAY, 0, 5)
         trade = _et(_TUESDAY, 0, 10)
         second = controller._fetch_series(
-            Aggregator(source), cache, "yfinance", symbol, Timeframe.DAILY, midnight,
+            Aggregator(source, provider_registry.fallback_provider.trading_hours), cache, "yfinance", symbol, Timeframe.DAILY, midnight,
         ).bars
         assert second[-2].timestamp == temporary.timestamp
         assert second[-2].close == 150

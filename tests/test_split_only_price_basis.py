@@ -34,7 +34,7 @@ _SCHEMA = Path(__file__).resolve().parents[1] / "data" / "schema.sql"
     ("timeframe", "interval", "timestamp", "close", "adj_close"),
     [
         (Timeframe.DAILY, "1d", _COST_PRIOR_CLOSE, 1097.91, 1067.91),
-        (Timeframe.WEEKLY, "1wk", datetime(2026, 11, 16, tzinfo=UTC), 1080.0, 1050.0),
+        (Timeframe.WEEKLY, "1d", datetime(2026, 11, 16, tzinfo=UTC), 1080.0, 1050.0),
     ],
 )
 def test_yahoo_fetch_bars_uses_close_on_split_only_basis(

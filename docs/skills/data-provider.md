@@ -85,6 +85,9 @@ Yahoo supplies undeclared capabilities and requests for symbols excluded by
 `serves_symbol`. For example, a bars-and-profile provider gets quotes,
 snapshots, company names, news, search, earnings, and dividends from Yahoo.
 An empty result from a declared capability stays empty.
+Alpaca serves US stock symbols of one to five letters with an optional
+`.A`, `.B`, `.C`, `.U`, or `.WS` suffix. Yahoo serves symbols outside
+that format. Compare Bars applies the same eligibility rules.
 
 ## Price basis
 

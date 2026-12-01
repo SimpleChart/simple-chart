@@ -55,6 +55,7 @@ from chart.viewport import (
     unlock_x_pan,
 )
 from data.models import OHLCVSeries, Timeframe
+from data.session import daily_bar_date
 from simplechart.api import (
     AxisPriceLabelRender,
     FillBetweenRender,
@@ -876,18 +877,18 @@ def _hollow_candle_colorfilter(
         yield shadow, frame, body, df.loc[mask]
 
 
-_DAY_MS = 86_400_000
 _HALF_DAY_MS = 43_200_000
 
 
 def _bar_datetime_index(series: OHLCVSeries) -> pd.Index:
     """
     Return the UTC DatetimeIndex finplot uses as the source x-axis. Daily
-    and weekly bars sit at 12:00 UTC of their UTC date.
+    and weekly bars sit at 12:00 UTC of their displayed date.
     """
     timestamps_ms = series_arrays(series).timestamps_ms
     if series.timeframe in (Timeframe.DAILY, Timeframe.WEEKLY):
-        timestamps_ms = timestamps_ms // _DAY_MS * _DAY_MS + _HALF_DAY_MS
+        dates = daily_bar_date(timestamps_ms, series.hours)
+        timestamps_ms = dates.astype("datetime64[ms]").view("int64") + _HALF_DAY_MS
     return pd.DatetimeIndex(
         pd.to_datetime(timestamps_ms, unit="ms", utc=True),
         dtype="datetime64[ns, UTC]",

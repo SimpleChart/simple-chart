@@ -1,6 +1,6 @@
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import UTC, date, datetime
+from datetime import date, datetime
 from enum import Enum
 from typing import cast
 
@@ -9,16 +9,14 @@ import numpy as np
 from data.calendar import session_date_anchor
 from data.models import Bar, OHLCVSeries, Timeframe
 from data.session import (
-    MARKET_TIMEZONE,
-    REGULAR_SESSION_MINUTES,
-    REGULAR_SESSION_OPEN,
-    SessionKind,
     assign_session_dates,
-    daily_session_dates,
-    regular_session_close,
+    daily_bar_date,
+    observed_session_dates,
     session_blend_fractions,
-    session_kind,
+    session_dates,
+    wall_times,
 )
+from data.trading_hours import US_EQUITY, TradingHours, minutes_since_midnight
 from simplechart.extensions._series_arrays import series_arrays
 
 
@@ -90,17 +88,16 @@ def build_period_view(
             np.zeros(len(closes), dtype=np.intp), np.ones(len(closes), dtype=bool),
         )
 
-    daily_dates = daily_session_dates(daily_bars)
+    daily_dates = daily_bar_date(daily_bars, series.hours)
     history = np.fromiter((bar.close for bar in daily_bars), dtype=float, count=len(daily_bars))
     if series.timeframe == Timeframe.WEEKLY:
         last_by_week = {
-            session_date_anchor(bar.timestamp.astimezone(UTC).date(), Timeframe.WEEKLY): index
-            for index, bar in enumerate(daily_bars)
+            session_date_anchor(day, Timeframe.WEEKLY): index
+            for index, day in enumerate(daily_dates.tolist())
         }
         indices = np.fromiter(
-            (last_by_week.get(
-                session_date_anchor(bar.timestamp.astimezone(UTC).date(), Timeframe.WEEKLY), -1,
-            ) for bar in series.bars),
+            (last_by_week.get(session_date_anchor(day, Timeframe.WEEKLY), -1)
+             for day in daily_bar_date(series.bars, series.hours).tolist()),
             dtype=np.intp, count=len(series.bars),
         )
         sample_dates = np.full(len(indices), np.datetime64("NaT", "D"))
@@ -111,15 +108,15 @@ def build_period_view(
         return _project_days(daily_dates, history, sample_dates, current)
 
     samples = series_arrays(series)
-    kind = session_kind(series.symbol)
-    local_times = kind.wall_times(samples.timestamps_ms)
-    sample_dates = kind.dates(local_times)
+    hours = US_EQUITY if series.hours is None else series.hours
+    local_times = wall_times(hours, samples.timestamps_ms)
+    sample_dates = session_dates(hours, local_times)
     assigned_dates = (
-        None if kind == SessionKind.EASTERN else assign_session_dates(kind, sample_dates, daily_dates)
+        None if hours.regular_session_only else assign_session_dates(hours, sample_dates, daily_dates)
     )
     return _project_days(
         daily_dates, history, sample_dates, samples.close,
-        known_session_dates=kind.observed_dates(local_times, sample_dates),
+        known_session_dates=observed_session_dates(hours, local_times, sample_dates),
         reference_start=reference_start, assigned_dates=assigned_dates,
     )
 
@@ -166,14 +163,14 @@ def smooth_intraday(
         return live
 
     timestamps_ms = series_arrays(series).timestamps_ms
-    kind = session_kind(series.symbol)
-    if kind == SessionKind.EASTERN:
-        fractions = _regular_blend_fractions(timestamps_ms, bar_minutes)
+    hours = US_EQUITY if series.hours is None else series.hours
+    if hours.regular_session_only:
+        fractions = _regular_blend_fractions(hours, timestamps_ms, bar_minutes)
     else:
         dates = view._session_dates
         if dates is None:
-            dates = kind.dates(kind.wall_times(timestamps_ms))
-        fractions = session_blend_fractions(kind, timestamps_ms, dates, bar_minutes, datetime.now(kind.zone))
+            dates = session_dates(hours, wall_times(hours, timestamps_ms))
+        fractions = session_blend_fractions(hours, timestamps_ms, dates, bar_minutes, datetime.now(hours.timezone))
 
     previous = view.prior_close()
     anchors = np.where(np.isnan(previous.current), np.nan, formula(previous))
@@ -185,27 +182,22 @@ def smooth_intraday(
     )
 
 
-def _regular_blend_fractions(timestamps_ms: np.ndarray, bar_minutes: int) -> np.ndarray:
-    local_times = SessionKind.EASTERN.wall_times(timestamps_ms)
-    sample_dates = SessionKind.EASTERN.dates(local_times)
+def _regular_blend_fractions(
+    hours: TradingHours, timestamps_ms: np.ndarray, bar_minutes: int,
+) -> np.ndarray:
+    local_times = wall_times(hours, timestamps_ms)
+    sample_dates = session_dates(hours, local_times)
     sessions, first, session_index = np.unique(
         sample_dates, return_index=True, return_inverse=True,
     )
     last = np.r_[first[1:] - 1, len(timestamps_ms) - 1]
-    open_minutes = REGULAR_SESSION_OPEN.hour * 60 + REGULAR_SESSION_OPEN.minute
+    open_minutes = minutes_since_midnight(hours.open)
     bar_ends = (local_times - sample_dates) / np.timedelta64(1, "m") - open_minutes + bar_minutes
-    today_date = datetime.now(MARKET_TIMEZONE).date()
+    today_date = datetime.now(hours.timezone).date()
     today = np.datetime64(today_date, "D")
-    session_lengths = np.where(
-        sessions < today,
-        np.minimum(bar_ends[last], REGULAR_SESSION_MINUTES),
-        REGULAR_SESSION_MINUTES,
-    )
-    session_lengths[sessions == today] = _regular_session_minutes(today_date)
+    duration = hours.duration_minutes
+    session_lengths = np.where(sessions < today, np.minimum(bar_ends[last], duration), duration)
+    close = hours.early_close(today_date) or hours.close
+    session_lengths[sessions == today] = minutes_since_midnight(close) - open_minutes
 
     return cast(np.ndarray, np.clip(bar_ends / session_lengths[session_index], 0, 1))
-
-
-def _regular_session_minutes(session_date: date) -> int:
-    close = regular_session_close(session_date)
-    return (close.hour - REGULAR_SESSION_OPEN.hour) * 60 + close.minute - REGULAR_SESSION_OPEN.minute

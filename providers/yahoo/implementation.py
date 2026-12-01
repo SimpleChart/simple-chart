@@ -28,6 +28,8 @@ import yfinance as yf
 from curl_cffi.requests import exceptions as curl_exceptions
 from yfinance.exceptions import YFPricesMissingError, YFRateLimitError
 
+from data.aggregator import combine_bars
+from data.calendar import session_date_anchor
 from data.errors import describe, http_status
 from data.models import (
     Bar,
@@ -49,7 +51,8 @@ from data.provider.base import (
     ProviderUnreachableError,
     UnsupportedTimeframeError,
 )
-from data.session import MARKET_TIMEZONE, SessionKind, futures_weekday, session_kind
+from data.session import MARKET_TIMEZONE, daily_bar_date, daily_date_start
+from providers.yahoo import PROVIDER
 
 
 yf.config.debug.hide_exceptions = False
@@ -64,7 +67,6 @@ _TIMEFRAME_MAP: dict[Timeframe, str] = {
     Timeframe.MIN15:  "15m",
     Timeframe.MIN30:  "30m",
     Timeframe.DAILY:  "1d",
-    Timeframe.WEEKLY: "1wk",
 }
 
 _LOGGER = logging.getLogger(__name__)
@@ -107,6 +109,9 @@ class YFinanceProvider(DataProvider):
         An empty list is returned if Yahoo has no data for the range
         (e.g. the symbol didn't exist yet, or the range is all holidays).
         """
+        if timeframe == Timeframe.WEEKLY:
+            return self._fetch_weekly_bars(symbol, start, end)
+
         interval = _TIMEFRAME_MAP.get(timeframe)
         if interval is None:
             raise UnsupportedTimeframeError(
@@ -133,14 +138,12 @@ class YFinanceProvider(DataProvider):
 
         bars = _rows_to_bars(
             df,
-            drop_flat_zero_volume_placeholders=timeframe in (
-                Timeframe.DAILY,
-                Timeframe.WEEKLY,
-            ),
+            drop_flat_zero_volume_placeholders=timeframe == Timeframe.DAILY,
         )
-        if timeframe == Timeframe.DAILY and session_kind(symbol) == SessionKind.FUTURES and bars:
-            last_day = bars[-1].timestamp.date()
-            session_day = futures_weekday(last_day)
+        hours = PROVIDER.trading_hours(symbol) if timeframe == Timeframe.DAILY else None
+        if hours is not None and hours.open_previous_day and bars:
+            last_day = daily_bar_date(bars[-1].timestamp, hours)
+            session_day = hours.next_session_date(last_day)
             if session_day == last_day and bars[-1].timestamp == _normalize_timestamp(df.index[-1]):
                 metadata = ticker.get_history_metadata()
                 market_time = metadata.get("regularMarketTime")
@@ -152,13 +155,40 @@ class YFinanceProvider(DataProvider):
                 if (
                     metadata.get("lastTrade") is not None
                     and trade is not None
-                    and last_day == trade.astimezone(MARKET_TIMEZONE).date()
+                    and last_day == trade.astimezone(hours.timezone).date()
                 ):
-                    session_day = futures_weekday(SessionKind.FUTURES.date(trade))
+                    session_day = hours.next_session_date(hours.session_date(trade))
             if session_day != last_day:
-                stamp = datetime.combine(session_day, time.min, tzinfo=MARKET_TIMEZONE).astimezone(UTC)
+                stamp = datetime.combine(session_day, time.min, tzinfo=hours.timezone).astimezone(UTC)
                 bars[-1] = replace(bars[-1], timestamp=stamp)
         return bars
+
+    def _fetch_weekly_bars(
+        self,
+        symbol: str,
+        start: datetime,
+        end: datetime,
+    ) -> list[Bar]:
+        hours = PROVIDER.trading_hours(symbol)
+        zone = MARKET_TIMEZONE if hours is None else hours.timezone
+        monday = session_date_anchor(daily_bar_date(start, hours), Timeframe.WEEKLY)
+        daily_start = daily_date_start(monday, hours)
+        try:
+            daily_bars = self.fetch_bars(symbol, Timeframe.DAILY, daily_start, end)
+        except HistoryUnavailableError as exc:
+            raise HistoryUnavailableError(symbol, Timeframe.WEEKLY) from exc.__cause__
+        groups: dict[date, list[Bar]] = {}
+        for bar in daily_bars:
+            week = session_date_anchor(daily_bar_date(bar.timestamp, hours), Timeframe.WEEKLY)
+            if week >= monday:
+                groups.setdefault(week, []).append(bar)
+        return [
+            combine_bars(
+                group,
+                timestamp=datetime.combine(week, time.min, tzinfo=zone).astimezone(UTC),
+            )
+            for week, group in sorted(groups.items())
+        ]
 
     def fetch_snapshots(self, symbols: list[str]) -> dict[str, MarketSnapshot]:
         requested = _unique_symbols(symbols)
@@ -296,7 +326,9 @@ class YFinanceProvider(DataProvider):
         dates = calendar.get("Earnings Date") if isinstance(calendar, dict) else None
         if not isinstance(dates, list):
             return None
-        today = datetime.now(MARKET_TIMEZONE).date()
+        hours = PROVIDER.trading_hours(normalized)
+        zone = MARKET_TIMEZONE if hours is None else hours.timezone
+        today = datetime.now(zone).date()
         upcoming = [
             value for value in dates
             if isinstance(value, date) and not isinstance(value, datetime)
@@ -312,14 +344,16 @@ class YFinanceProvider(DataProvider):
             return ()
         if rows is None or "Reported EPS" not in rows:
             return ()
-        today = datetime.now(MARKET_TIMEZONE).date()
+        hours = PROVIDER.trading_hours(symbol)
+        zone = MARKET_TIMEZONE if hours is None else hours.timezone
+        today = datetime.now(zone).date()
         reported = rows.loc[rows["Reported EPS"].notna()]
         return tuple(sorted({
             event_day
             for stamp in reported.index
             if isinstance(stamp, pd.Timestamp)
             and stamp.tzinfo is not None
-            and (event_day := stamp.tz_convert(MARKET_TIMEZONE).date()) < today
+            and (event_day := stamp.tz_convert(zone).date()) < today
         }))
 
     def fetch_dividend_dates(self, symbol: str) -> tuple[date, ...]:
@@ -328,9 +362,11 @@ class YFinanceProvider(DataProvider):
         except Exception as exc:
             _LOGGER.debug("Yahoo dividends request failed: %s", describe(exc))
             return ()
+        hours = PROVIDER.trading_hours(symbol)
         return tuple(sorted({
-            stamp.date() for stamp in dividends.index
-            if isinstance(stamp, pd.Timestamp)
+            (stamp.tz_convert(hours.timezone) if hours is not None and stamp.tzinfo is not None
+             else stamp).date()
+            for stamp in dividends.index if isinstance(stamp, pd.Timestamp)
         }))
 
     def earliest_history_start(

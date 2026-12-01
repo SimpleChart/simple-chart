@@ -4,6 +4,7 @@ from enum import StrEnum, auto
 from typing import TYPE_CHECKING
 
 from data.models import Timeframe
+from data.trading_hours import TradingHours, default_trading_hours
 
 if TYPE_CHECKING:
     from data.provider.base import DataProvider
@@ -75,6 +76,7 @@ class ProviderSpec:
     serves_symbol: Callable[[str], bool] = _all_symbols
     # Scope of the one-time split-only cache migration. None means all timeframes.
     legacy_dividend_adjusted_timeframes: tuple[Timeframe, ...] | None = ()
+    trading_hours: Callable[[str], TradingHours | None] = default_trading_hours
 
     @property
     def requires_credentials(self) -> bool:

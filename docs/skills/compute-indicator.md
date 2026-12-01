@@ -265,19 +265,23 @@ Key rules for `compute()`:
   render method. It uses the series key by default. Custom render output sets
   its own labels.
 - Day-based settings count trading sessions. Half days count as one session.
-  Most symbols use Eastern calendar dates. Futures (`=F`) roll at 18:00 ET.
-  Crypto pairs quoted in USD, EUR, GBP, JPY, CAD or AUD use UTC dates and
-  trade seven days a week. The Daily chart calculates from daily bars.
+  The bar provider supplies the calendar through `series.hours`. The stock
+  default and unknown hours use Eastern time. Daily and weekly bars use
+  the later of the stamp's UTC date and exchange-local date. The futures
+  declaration rolls at 18:00 ET, and the crypto declaration uses UTC dates
+  and a seven-day week. The Daily chart calculates from daily bars.
   Each intraday bar shows the daily value as of that bar, using
   its close as the session's close so far. When that close equals the daily
   close, the two values match. Each weekly bar shows the daily value as of
   that week's latest daily row, including today's forming row when available.
-  Futures and crypto dates without a daily row roll into the next available
-  row and keep their own date after the newest row. A missing futures row
+  For declarations that allow it, dates without a daily row roll into the
+  next available row and keep their own date after the newest row. A missing futures row
   breaks history for an observed weekday with a bar between 09:30 and 16:00 ET.
   A missing crypto row breaks history for any observed UTC day before the
   newest observed day. Custom overlays that need the assigned dates can use
-  `intraday_session_dates` from `simplechart.api`.
+  `intraday_session_dates(timestamps_ms, series.hours, daily_bars)` from
+  `simplechart.api`. Use `bars_for_n_days(days, series.timeframe, series.hours)`
+  for nominal bar counts.
 - Override `period_unit()` with `PeriodUnit.DAYS` for trading-day periods.
   The default `PeriodUnit.BARS` counts bars on the current chart. Call
   `self.period_view(series, params)` for either unit. It supplies the history

@@ -50,6 +50,7 @@ import numpy as np
 from simplechart.api import (
     ChartEvent,
     ChoiceParam,
+    daily_bar_date,
     DragSession,
     HitTestResult,
     ChartExtension,
@@ -227,7 +228,7 @@ class AVWAPIndicator(ChartExtension):
         if action_key != "add_anchor" or event.timestamp_ms is None:
             return None
         anchors: list[AnchorRecord] = params.get("anchors", [])
-        label = _utc_from_ms(event.timestamp_ms).strftime("%Y-%m-%d")
+        label = _anchor_label(_utc_from_ms(event.timestamp_ms), series)
         color = _AVWAP_PALETTE[len(anchors) % len(_AVWAP_PALETTE)]
         return ChartExtensionMutation(
             extension_name=self.name(),
@@ -577,13 +578,14 @@ def _updated_drag_anchor(
         return None
     if _anchor_target_is_duplicate(series, anchors, target_idx, session.handle_key):
         return None
-    target_ts = int(series.bars[target_idx].timestamp.timestamp() * 1000)
+    stamp = series.bars[target_idx].timestamp
+    target_ts = int(stamp.timestamp() * 1000)
     if target_ts == anchor.anchor_ts:
         return None
     return AnchorRecord(
         symbol=anchor.symbol,
         anchor_ts=target_ts,
-        label=_utc_from_ms(target_ts).strftime("%Y-%m-%d"),
+        label=_anchor_label(stamp, series),
         color=anchor.color,
         line_width=anchor.line_width,
         line_style=anchor.line_style,
@@ -613,3 +615,8 @@ register_store_handler(AvwapAnchorStore)
 def _utc_from_ms(timestamp_ms: int) -> datetime:
     # Not datetime.fromtimestamp: it rejects times before 1970 on Windows.
     return datetime(1970, 1, 1, tzinfo=timezone.utc) + timedelta(milliseconds=timestamp_ms)
+
+
+def _anchor_label(stamp: datetime, series: OHLCVSeries) -> str:
+    day = stamp.astimezone(timezone.utc).date() if series.timeframe.is_intraday else daily_bar_date(stamp, series.hours)
+    return day.isoformat()

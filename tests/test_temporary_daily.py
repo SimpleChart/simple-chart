@@ -18,6 +18,7 @@ from data.models import Bar, OHLCVSeries, Timeframe
 from data.provider.base import HistoryUnavailableError, RequestCancelledError
 from data.provider.registry import ProviderRegistry
 from indicators.pivot_points import PivotPointsIndicator
+from providers.yahoo import PROVIDER as YAHOO
 from test_basis_change import (
     ET,
     _YAHOO,
@@ -117,7 +118,8 @@ def _fetch_daily(
     cache: Cache, source: _SessionSource, symbol: str, now: datetime, cancellation: Event | None = None,
 ) -> list[Bar]:
     return controller._fetch_series(
-        Aggregator(source), cache, _YAHOO, symbol, Timeframe.DAILY, now, cancellation_event=cancellation,
+        Aggregator(source, YAHOO.trading_hours), cache, _YAHOO, symbol, Timeframe.DAILY, now,
+        cancellation_event=cancellation,
     ).bars
 
 
@@ -306,7 +308,7 @@ def test_provider_midnight_utc_prevents_a_late_eastern_midnight_temporary_write(
 
     def provider_arrives() -> None:
         with Cache(path, registry=provider_registry) as other:
-            other.put_bars(_YAHOO, symbol, Timeframe.DAILY, [provider])
+            other.put_bars(_YAHOO, symbol, Timeframe.DAILY, [provider], hours=YAHOO.trading_hours(symbol))
 
     source.before_five_minute = provider_arrives
     now = _et(_MONDAY, 19)
@@ -453,7 +455,7 @@ def test_session_reference_and_values_survive_five_thirty_sixty_five_daily_and_w
             if timeframe == Timeframe.MIN65:
                 previous = _indicator_values(plots, 3)[:, -1]
                 older = _bar(_et(_FRIDAY - 8 * _DAY, 11), 75)
-                window._apply_history_merge(OHLCVSeries(symbol, timeframe, [older, *bars]))
+                window._apply_history_merge(OHLCVSeries(symbol, timeframe, [older, *bars], hours=series.hours))
                 np.testing.assert_array_equal(_indicator_values(plots, 3)[:, -1], previous)
     assert source.temporary_requests(_et(_FRIDAY - _DAY, 18)) == [
         (Timeframe.MIN5, _et(_FRIDAY - _DAY, 18), now),
@@ -540,7 +542,7 @@ def test_recent_daily_revisions_are_excluded_from_basis_validation(
     assert detect_basis_change(recent, revised) is not None
     source = _SessionSource([older, *revised], [])
     with Cache(str(tmp_path / "chart.db"), registry=provider_registry) as cache:
-        cache.put_bars(_YAHOO, symbol, Timeframe.DAILY, [older, *recent])
+        cache.put_bars(_YAHOO, symbol, Timeframe.DAILY, [older, *recent], hours=YAHOO.trading_hours(symbol))
         cache.replace_bar_fetch_coverage(_YAHOO, symbol, Timeframe.DAILY, _ms(_START), _ms(now))
         assert _fetch_daily(cache, source, symbol, now) == source.daily
         assert cache.get_basis_changes(_YAHOO, symbol) == []

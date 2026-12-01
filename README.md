@@ -182,8 +182,9 @@ The default data provider is `yfinance`:
 simplechart --provider yfinance
 ```
 
-The selected provider supplies equity and cryptocurrency market data. Futures
-symbols ending in `=F` always use Yahoo Finance. Company and fund names are
+Alpaca supplies US stock data, including dot-suffixed class shares such as
+`BRK.B`. Yahoo Finance supplies data for other symbols, including crypto,
+futures, currencies, indexes, and foreign stocks. Company and fund names are
 also resolved through Yahoo Finance, stored in the provider-neutral SQLite
 reference table, and refreshed automatically after 30 days. A failed refresh
 keeps the last known name and is retried later.

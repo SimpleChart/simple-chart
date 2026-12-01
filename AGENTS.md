@@ -31,16 +31,18 @@ Data → Indicator engine → Charting (finplot) → Glue/orchestration
 - **Day-based indicator (Days)** — settings count trading sessions and use
   daily closes. On an intraday chart each bar's close stands in for the
   session's close. The closing bar matches the Daily chart when their closes
-  agree. Futures and crypto dates without a daily row roll forward to the
-  next daily row when available. Each weekly bar uses its week's last daily
-  close. Daily SMA, Daily EMA and Daily RSI use Days.
+  agree. Sessions without a daily row can roll forward to the next daily
+  row when the declaration allows it. Each weekly bar uses its week's last
+  daily close. Daily SMA, Daily EMA and Daily RSI use Days.
 - **Period-based indicator (Bars)** — settings count bars of the chart's
   timeframe. Simple Moving Average uses Bars, so its span changes with the
   timeframe.
-- **Trading day** — an Eastern calendar date for most symbols, a session
-  starting at 18:00 ET for futures (`=F`), or a UTC calendar date for
-  crypto pairs quoted in USD, EUR, GBP, JPY, CAD or AUD. A half day counts
-  as one day. Crypto trades every day.
+- **Trading day** — defined by the bar provider's `TradingHours` declaration
+  and carried on `OHLCVSeries.hours`. Intraday dates use the declared
+  timezone and rollover. The default and unknown hours use Eastern time.
+  Futures roll at 18:00 ET and crypto uses UTC dates seven days a week.
+  Daily and weekly bars use the later of the stored stamp's UTC date and
+  exchange-local date. A half day counts as one day.
 - **`_kernel.py`** — pure numeric kernel file eligible for mypyc compilation.
   Lives inside its indicator's directory (e.g. `indicators/ema/_kernel.py`).
   Accepts and returns numpy arrays; no I/O. Only reach for a kernel when the
@@ -168,9 +170,9 @@ material when useful, but do not treat them as automatic dependencies.
 `ChartExtensionMutation`, `ChartExtensionConfig`, `ChartExtensionAddMode`,
 `HitTestResult`, `DragSession`, `DrawingSession`, `DrawingToolResult`,
 `register_extension`, `register_store_handler`, `all_extensions`,
-`get_extension`, `OHLCVSeries`, `Bar`, `Timeframe`, `ChartExtensionStoreRecord`,
+`get_extension`, `OHLCVSeries`, `Bar`, `Timeframe`, `TradingHours`, `US_EQUITY`, `ChartExtensionStoreRecord`,
 `ChartExtensionStoreContext`, `ChartExtensionStoreHandler`, `DrawingStore`,
-`AxisPolicy`, `bars_for_n_days`, `intraday_session_dates`, `timestamp_ms_to_bar_index`,
+`AxisPolicy`, `bars_for_n_days`, `daily_bar_date`, `daily_date_start`, `intraday_session_dates`, `timestamp_ms_to_bar_index`,
 `SeriesArrays`, `series_arrays`, `PeriodUnit`, `PeriodView`, and
 `smooth_intraday`. `ChartExtension` is the single base class for both
 indicators and tools.

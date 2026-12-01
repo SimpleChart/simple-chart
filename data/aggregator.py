@@ -26,10 +26,11 @@ Grouping strategy:
     volume = sum of all volumes
 """
 
+from collections.abc import Callable
 from datetime import date, datetime, timedelta
 
 from data.models import (
-    Bar, Level1Quote, MarketSnapshot, NewsArticle, SymbolMatch, SymbolProfile, Timeframe,
+    Bar, Level1Quote, MarketSnapshot, NewsArticle, OHLCVSeries, SymbolMatch, SymbolProfile, Timeframe,
 )
 from data.provider.base import DataProvider, UnsupportedTimeframeError
 from data.session import (
@@ -38,6 +39,7 @@ from data.session import (
     exchange_day_start,
     session_period as _session_period,
 )
+from data.trading_hours import TradingHours, default_trading_hours
 
 # Ordered list of base timeframes to try for each non-native timeframe.
 # The aggregator picks the first one the active provider supports.
@@ -67,8 +69,16 @@ class Aggregator:
     For MIN39 and MIN65, fetches a smaller base timeframe and resamples.
     """
 
-    def __init__(self, provider: DataProvider) -> None:
+    def __init__(
+        self,
+        provider: DataProvider,
+        trading_hours: Callable[[str], TradingHours | None] = default_trading_hours,
+    ) -> None:
         self._provider = provider
+        self.trading_hours = trading_hours
+
+    def series(self, symbol: str, timeframe: Timeframe, bars: list[Bar]) -> OHLCVSeries:
+        return OHLCVSeries(symbol, timeframe, bars, self.trading_hours(symbol))
 
     def fetch_bars(
         self,

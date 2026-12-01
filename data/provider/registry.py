@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import logging
 import pkgutil
 import re
@@ -6,7 +8,7 @@ from dataclasses import dataclass
 from importlib import import_module
 from itertools import chain, product
 from types import MappingProxyType, ModuleType
-from typing import TypeIs
+from typing import TYPE_CHECKING, TypeIs
 
 from data.models import Timeframe
 from data.provider.base import DataProvider, ProviderConfigurationError
@@ -26,6 +28,10 @@ from data.provider.spec import (
     OptionField,
     ProviderSpec,
 )
+from data.trading_hours import TradingHours
+
+if TYPE_CHECKING:
+    from data.aggregator import Aggregator
 
 
 FALLBACK_PROVIDER = "yfinance"
@@ -74,6 +80,18 @@ class ProviderRegistry:
             ),
             namespace,
         )
+
+    def aggregator(self, connection: ProviderConnection, provider: DataProvider) -> Aggregator:
+        from data.aggregator import Aggregator
+
+        spec, _ = self.connection_template(connection.connection_id)
+        return Aggregator(provider, spec.trading_hours)
+
+    def trading_hours_for_namespace(self, namespace: str, symbol: str) -> TradingHours | None:
+        for spec in self.providers.values():
+            if any(entry.namespace == namespace for entry in spec.namespaces):
+                return spec.trading_hours(symbol)
+        return None
 
     @property
     def legacy_dividend_adjusted_namespaces(self) -> dict[str, tuple[Timeframe, ...] | None]:
@@ -288,6 +306,7 @@ def _validate_spec(value: object) -> ProviderSpec:
         or not _text(value.display_name)
         or not callable(value.factory)
         or not callable(value.serves_symbol)
+        or not callable(value.trading_hours)
         or type(value.capabilities) is not frozenset
         or any(type(capability) is not Capability for capability in value.capabilities)
         or not _string_pairs(value.required_modules)
@@ -299,6 +318,10 @@ def _validate_spec(value: object) -> ProviderSpec:
         or not value.namespaces
     ):
         raise ValueError("Invalid provider declaration.")
+
+    hours = value.trading_hours("TEST")
+    if hours is not None and type(hours) is not TradingHours:
+        raise ValueError("Invalid trading hours declaration.")
 
     timeframes = value.legacy_dividend_adjusted_timeframes
     if (

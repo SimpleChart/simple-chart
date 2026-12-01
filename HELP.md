@@ -89,7 +89,8 @@ things:
   A 5-day moving average is always 5 days, even on an intraday chart. These
   indicators have "Daily" in their names. A futures day starts at 6 p.m.
   Eastern. Crypto pairs quoted in USD, EUR, GBP, JPY, CAD or AUD use UTC days,
-  including weekends. Other symbols use Eastern dates.
+  including weekends. Supported foreign stocks and indexes use exchange-local
+  days. Currencies use London days. Symbols with unknown hours use Eastern time.
 - **Bars** counts the candles on the chart, so the span changes when you switch
   timeframes. Twenty bars is 20 days on a daily chart and 100 minutes on a 5m
   chart.

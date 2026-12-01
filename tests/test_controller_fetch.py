@@ -602,7 +602,7 @@ def test_unknown_or_non_equity_symbols_retain_tail_refresh(
         )
 
         _fetch_and_cache_bars(
-            Aggregator(provider),
+            Aggregator(provider, cache.registry.fallback_provider.trading_hours),
             cache,
             "yfinance",
             symbol,
@@ -1235,7 +1235,7 @@ def test_preopen_subminute_endpoint_persists_only_completed_coverage(
 
     with Cache(str(tmp_path / "test.db"), registry=startup_registry()) as cache:
         _fetch_and_cache_bars(
-            Aggregator(EmptyFiveMinuteProvider()),
+            Aggregator(EmptyFiveMinuteProvider(), cache.registry.fallback_provider.trading_hours),
             cache,
             "yfinance",
             "GC=F",

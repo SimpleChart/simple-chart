@@ -1,3 +1,4 @@
+import re
 from enum import StrEnum
 
 from data.provider.base import DataProvider, ProviderConfigurationError
@@ -11,6 +12,10 @@ from data.provider.spec import (
     OptionField,
     ProviderSpec,
 )
+from data.trading_hours import US_EQUITY, TradingHours
+
+
+_US_STOCK = re.compile(r"[A-Z]{1,5}(?:\.(?:A|B|C|U|WS))?")
 
 
 ALPACA_PAPER_CONNECTION_ID = "alpaca-paper"
@@ -54,7 +59,11 @@ def _create_provider(
 
 
 def _serves_symbol(symbol: str) -> bool:
-    return not symbol.strip().upper().endswith("=F")
+    return _US_STOCK.fullmatch(symbol.strip().upper()) is not None
+
+
+def _trading_hours(symbol: str) -> TradingHours | None:
+    return US_EQUITY if _serves_symbol(symbol) else None
 
 
 PROVIDER: ProviderSpec = ProviderSpec(
@@ -80,6 +89,7 @@ PROVIDER: ProviderSpec = ProviderSpec(
         NamespaceSpec("alpaca:sip", "Alpaca / SIP (real-time)", (("feed", "sip"),), False),
     ),
     factory=_create_provider,
+    trading_hours=_trading_hours,
     credential_fields=(
         CredentialField("api_key_id", "API key ID"),
         CredentialField("api_secret", "API secret"),

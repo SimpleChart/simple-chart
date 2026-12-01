@@ -11,7 +11,8 @@ from app.extension_store import ChartExtensionStore
 from app.state import ChartExtensionState, State
 from data.cache import Cache
 from data.provider.registry import ProviderRegistry
-from data.session import MARKET_TIMEZONE as ET, session_kind
+from data.session import MARKET_TIMEZONE as ET, session_dates, wall_times
+from providers.yahoo import PROVIDER as YAHOO
 from indicators.ema import EMAIndicator
 from indicators.five_day_marker import FiveDayMarkerIndicator
 from indicators.pivot_points import PivotPointsIndicator
@@ -86,7 +87,7 @@ def _values(series: OHLCVSeries, daily: list[Bar], *, smooth: bool = False) -> n
 
 
 def _assigned(series: OHLCVSeries, daily: list[Bar]) -> np.ndarray:
-    return intraday_session_dates(series_arrays(series).timestamps_ms, series.symbol, daily)
+    return intraday_session_dates(series_arrays(series).timestamps_ms, series.hours, daily)
 
 
 @pytest.mark.parametrize(("sunday", "utc_hour"), [
@@ -119,16 +120,17 @@ def test_futures_dst_boundary_and_full_week(
     assert bars[0].timestamp == sunday_start
     forming = week[-1] + timedelta(days=3)
     bars.append(_bar(_at(forming - timedelta(days=1), 18), 23))
-    series = OHLCVSeries("  gc=f  ", frame, bars)
+    series = OHLCVSeries("  gc=f  ", frame, bars, hours=YAHOO.trading_hours("  gc=f  "))
     assigned = [day for day in week for _ in range(3)] + [forming]
     dates = _date_array(assigned)
     np.testing.assert_array_equal(_assigned(series, daily), dates)
-    kind = session_kind(series.symbol)
-    local_times = kind.wall_times(np.array(
+    hours = series.hours
+    assert hours is not None
+    local_times = wall_times(hours, np.array(
         [int(bar.timestamp.timestamp() * 1000) for bar in (just_before, bars[0])],
     ))
-    np.testing.assert_array_equal(kind.dates(local_times), _date_array([sunday, monday]))
-    assert [kind.date(bar.timestamp) for bar in (just_before, bars[0])] == [sunday, monday]
+    np.testing.assert_array_equal(session_dates(hours, local_times), _date_array([sunday, monday]))
+    assert [hours.session_date(bar.timestamp) for bar in (just_before, bars[0])] == [sunday, monday]
     np.testing.assert_array_equal(_values(series, daily), _expected(daily, bars, assigned))
 
 
@@ -150,7 +152,7 @@ def test_futures_roll_closures_and_blend_through_early_end(
         # Daytime weekend bars qualify as a closure even when actively traded.
         bars += [_bar(_at(closure, 11), 24), _bar(_at(closure + timedelta(days=1), 11), 23)]
     bars += [_bar(_at(target - timedelta(days=1), 18), 25), _bar(end - timedelta(minutes=15), 21)]
-    series = OHLCVSeries(symbol, Timeframe.MIN15, bars)
+    series = OHLCVSeries(symbol, Timeframe.MIN15, bars, hours=YAHOO.trading_hours(symbol))
     assigned = [target] * len(bars)
     np.testing.assert_array_equal(_assigned(series, daily), _date_array(assigned))
     live = _expected(daily, bars, assigned)
@@ -164,7 +166,7 @@ def test_futures_roll_closures_and_blend_through_early_end(
     np.testing.assert_array_equal(_values(series, daily, smooth=True)[:2, -1], _values(series, daily)[:2, -1])
 
     # A slice ending before the assigned date cannot observe its early close.
-    partial = OHLCVSeries(symbol, Timeframe.MIN15, bars[:2])
+    partial = OHLCVSeries(symbol, Timeframe.MIN15, bars[:2], hours=series.hours)
     scheduled_end = _at(target, 17)
     fraction = timedelta(minutes=15) / (scheduled_end - start)
     np.testing.assert_allclose(
@@ -184,7 +186,7 @@ def test_weekend_futures_bars_keep_their_day_when_mondays_row_arrives() -> None:
     prior = [friday - timedelta(days=i) for i in (4, 3, 2, 1, 0)]
     saturday = friday + timedelta(days=1)
     bars = [_bar(_at(saturday, 11), 20), _bar(_at(saturday + timedelta(days=1), 11), 24)]
-    series = OHLCVSeries("BTC=F", Timeframe.MIN15, bars)
+    series = OHLCVSeries("BTC=F", Timeframe.MIN15, bars, hours=YAHOO.trading_hours("BTC=F"))
     before, after = _daily(prior), _daily(prior + [monday])
     np.testing.assert_array_equal(_assigned(series, before), _date_array([monday] * 2))
     np.testing.assert_array_equal(_assigned(series, []), _date_array([monday] * 2))
@@ -205,7 +207,7 @@ def test_observed_missing_session_blocks_later_values(
     forming = missing + timedelta(days=2)
     daily = _daily(prior + [next_day])
     bars = [_bar(_at(day, 9, 30, zone), 20) for day in (missing, next_day, forming)]
-    series = OHLCVSeries(symbol, Timeframe.MIN15, bars)
+    series = OHLCVSeries(symbol, Timeframe.MIN15, bars, hours=YAHOO.trading_hours(symbol))
     np.testing.assert_array_equal(_assigned(series, daily), _date_array([next_day, next_day, forming]))
     actual = _values(series, daily)
     np.testing.assert_array_equal(actual[:, :1], _expected(daily, bars[:1], [next_day]))
@@ -216,14 +218,19 @@ def test_observed_missing_session_blocks_later_values(
     np.testing.assert_array_equal(_values(series, restored), expected)
 
 
-@pytest.mark.parametrize("symbol", ["BRK-B", "BF-B", "BAC-PL", "7203.T", "EURUSD=X", "BTC-USDT"])
-def test_stock_classes_foreign_stocks_and_fx_keep_eastern_dates(symbol: str) -> None:
+@pytest.mark.parametrize(("symbol", "day_offset", "nominal_bars"), [
+    ("BRK-B", -1, 130), ("BF-B", -1, 130), ("BAC-PL", -1, 130),
+    ("7203.T", 0, 130), ("EURUSD=X", 0, 480), ("BTC-USDT", -1, 130),
+])
+def test_symbol_families_use_declared_dates(
+    symbol: str, day_offset: int, nominal_bars: int,
+) -> None:
     day = date(2026, 5, 5)
     after_utc_midnight = _bar(_at(day, 1, zone=UTC), 1)
     daily = _daily([day])
-    series = OHLCVSeries(symbol, Timeframe.MIN15, [after_utc_midnight])
-    np.testing.assert_array_equal(_assigned(series, daily), _date_array([day - timedelta(days=1)]))
-    assert bars_for_n_days(5, Timeframe.MIN15, symbol) == bars_for_n_days(5, Timeframe.MIN15) == 130
+    series = OHLCVSeries(symbol, Timeframe.MIN15, [after_utc_midnight], hours=YAHOO.trading_hours(symbol))
+    np.testing.assert_array_equal(_assigned(series, daily), _date_array([day + timedelta(days=day_offset)]))
+    assert bars_for_n_days(5, Timeframe.MIN15, series.hours) == nominal_bars
 
 
 @pytest.mark.parametrize("quote", ["USD", "EUR", "GBP", "JPY", "CAD", "AUD"])
@@ -231,19 +238,20 @@ def test_crypto_quotes_use_utc_dates_and_full_days(quote: str) -> None:
     symbol = f"  eth-{quote.lower()}  "
     day = date(2026, 5, 5)
     after_utc_midnight = _bar(_at(day, 1, zone=UTC), 1)
-    series = OHLCVSeries(symbol, Timeframe.MIN15, [after_utc_midnight])
+    series = OHLCVSeries(symbol, Timeframe.MIN15, [after_utc_midnight], hours=YAHOO.trading_hours(symbol))
     np.testing.assert_array_equal(_assigned(series, []), _date_array([day]))
-    assert bars_for_n_days(5, Timeframe.MIN15, symbol) == 480
-    assert bars_for_n_days(4, Timeframe.MIN39, symbol) == 147
-    assert bars_for_n_days(6, Timeframe.DAILY, symbol) == 6
-    assert bars_for_n_days(6, Timeframe.WEEKLY, symbol) == 1
+    assert bars_for_n_days(5, Timeframe.MIN15, series.hours) == 480
+    assert bars_for_n_days(4, Timeframe.MIN39, series.hours) == 147
+    assert bars_for_n_days(6, Timeframe.DAILY, series.hours) == 6
+    assert bars_for_n_days(6, Timeframe.WEEKLY, series.hours) == 1
 
 
 def test_future_bar_counts_round_down_once_for_full_window() -> None:
-    assert bars_for_n_days(5, Timeframe.MIN39, "ES=F") == 176
-    assert bars_for_n_days(5, Timeframe.MIN65, "ES=F") == 106
-    assert bars_for_n_days(6, Timeframe.DAILY, "ES=F") == 6
-    assert bars_for_n_days(6, Timeframe.WEEKLY, "ES=F") == 2
+    hours = YAHOO.trading_hours("ES=F")
+    assert bars_for_n_days(5, Timeframe.MIN39, hours) == 176
+    assert bars_for_n_days(5, Timeframe.MIN65, hours) == 106
+    assert bars_for_n_days(6, Timeframe.DAILY, hours) == 6
+    assert bars_for_n_days(6, Timeframe.WEEKLY, hours) == 2
 
 
 @pytest.mark.parametrize("frame", [Timeframe.DAILY, Timeframe.WEEKLY])
@@ -254,7 +262,7 @@ def test_daily_and_weekly_values_are_independent_of_symbol_kind(frame: Timeframe
     baseline = _values(OHLCVSeries("SPY", frame, chart), daily, smooth=True)
     for symbol in ("ES=F", "BTC-USD"):
         np.testing.assert_array_equal(
-            _values(OHLCVSeries(symbol, frame, chart), daily, smooth=True), baseline,
+            _values(OHLCVSeries(symbol, frame, chart, hours=YAHOO.trading_hours(symbol)), daily, smooth=True), baseline,
         )
 
 
@@ -293,7 +301,7 @@ def test_runtime_renders_symbol_sessions_and_invalidates_only_used_daily_referen
 
     monkeypatch.setattr(_period, "datetime", MarketClock)
     monkeypatch.setattr(extension_runtime, "datetime", MarketClock)
-    series = OHLCVSeries(symbol, Timeframe.MIN15, bars)
+    series = OHLCVSeries(symbol, Timeframe.MIN15, bars, hours=YAHOO.trading_hours(symbol))
     assigned = [day for day in days[3:-1] for _ in range(length)] + days[-1:]
     expected = _expected(daily, bars, assigned)
     state = State(symbol=symbol, timeframe=Timeframe.MIN15, extensions=[
@@ -307,13 +315,13 @@ def test_runtime_renders_symbol_sessions_and_invalidates_only_used_daily_referen
         )
     ])
     with Cache(str(tmp_path / "chart.db"), registry=provider_registry) as cache:
-        cache.put_bars("yfinance", symbol, Timeframe.DAILY, daily[:-1])
+        cache.put_bars("yfinance", symbol, Timeframe.DAILY, daily[:-1], hours=series.hours)
         runtime = ChartExtensionRuntime(state, cache, ChartExtensionStore(state, cache, []), 600)
         rendered = {result.state.name: result.render for result in runtime.render_all(series, history_complete=False)}
         assert not runtime.daily_references_changed(series)
-        cache.put_bars("yfinance", symbol, Timeframe.DAILY, daily[-1:])
+        cache.put_bars("yfinance", symbol, Timeframe.DAILY, daily[-1:], hours=series.hours)
         assert not runtime.daily_references_changed(series)
-        cache.put_bars("yfinance", symbol, Timeframe.DAILY, [_bar(daily[-2].timestamp, 60)])
+        cache.put_bars("yfinance", symbol, Timeframe.DAILY, [_bar(daily[-2].timestamp, 60)], hours=series.hours)
         assert runtime.daily_references_changed(series)
 
     np.testing.assert_array_equal(rendered["ema"].series[0].values, expected[1])
@@ -330,6 +338,16 @@ def test_runtime_renders_symbol_sessions_and_invalidates_only_used_daily_referen
         len(bars) - 1 - length, len(bars) - 1, daily[-3].close,
     )
     assert rendered["five_day_marker"].vertical_lines[0].x_index == len(bars) - period
-    assert bars_for_n_days(5, Timeframe.MIN15, symbol) == period
+    assert bars_for_n_days(5, Timeframe.MIN15, series.hours) == period
     recent_start = _recent_history_start(Timeframe.MIN15, daily[0].timestamp, bars[-1].timestamp)
     assert sum(bar.timestamp >= recent_start for bar in bars) >= period
+
+
+def test_smoothing_stays_finite_when_a_past_day_has_bars_only_before_the_open() -> None:
+    hours = YAHOO.trading_hours("7203.T")
+    assert hours is not None
+    days = [date(2026, 5, 11) + timedelta(days=i) for i in range(4)]
+    bars = [_bar(_at(days[-1], 8, 45, hours.timezone), 20)]
+    series = OHLCVSeries("7203.T", Timeframe.MIN15, bars, hours)
+    with np.errstate(all="raise"):
+        assert np.isfinite(_values(series, _daily(days), smooth=True)[:2]).all()

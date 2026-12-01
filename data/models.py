@@ -11,6 +11,8 @@ from datetime import datetime
 from enum import Enum
 from typing import Any
 
+from data.trading_hours import US_EQUITY, TradingHours
+
 
 class Timeframe(str, Enum):
     """
@@ -132,6 +134,8 @@ class OHLCVSeries:
     symbol: str
     timeframe: Timeframe
     bars: list[Bar] = field(default_factory=list)
+    hours: TradingHours | None = US_EQUITY
+
     def __len__(self) -> int:
         return len(self.bars)
 

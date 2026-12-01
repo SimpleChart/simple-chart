@@ -149,11 +149,20 @@ previous close, keeping the live row's gap constraints. Pass a formula
 taking a PeriodView to smooth_intraday(formula, view, series) to blend
 from its previous-close value on intraday charts.
 
-intraday_session_dates(timestamps_ms, symbol, daily_bars) returns a NumPy
-date per intraday timestamp. Pass oldest-first UTC milliseconds and daily
-reference bars. Futures and crypto dates without a daily row roll forward
-to the next available row. Dates after the newest daily row keep their
-original session date. Other symbols use Eastern calendar dates.
+intraday_session_dates(timestamps_ms, hours, daily_bars) returns a NumPy
+date per intraday timestamp. Pass oldest-first UTC milliseconds, series.hours
+and the daily reference bars. The bar provider supplies series.hours. Unknown
+hours use Eastern dates. For declarations that allow it, dates without a
+daily row roll forward to the next available row. Dates after the newest
+daily row keep their original session date.
+
+daily_bar_date(timestamp, series.hours) returns the date of a daily or weekly
+bar. Use it instead of reading the timestamp's own date, which is wrong for
+exchanges east of UTC.
+
+bars_for_n_days(days, timeframe, hours=None) estimates a count from nominal
+session lengths. Pass series.hours to use the chart's declaration. Unknown
+hours and callers that omit hours use the US equity estimate.
 
 legend_label(series_key, params) defaults to the series key and controls
 labels created by the default render method.
@@ -199,9 +208,13 @@ EXPORTS
   all_extensions               Return registered extension classes
   get_extension                Instantiate a registered extension
   OHLCVSeries                  Bar series type passed to compute()
+  TradingHours                 Frozen source declaration carried by OHLCVSeries
+  US_EQUITY                    Default trading hours for constructed series
   Bar                          Single OHLCV bar
   Timeframe                    Chart timeframe enum
-  bars_for_n_days              Estimate bars from days, timeframe and optional symbol
+  bars_for_n_days              Estimate bars from days, timeframe and optional hours
+  daily_bar_date               Date of a daily or weekly bar's timestamp
+  daily_date_start             First instant with a given daily date
   intraday_session_dates       Map intraday timestamps to their daily sessions
   timestamp_ms_to_bar_index    Convert a UTC ms timestamp to a bar index
   series_arrays                Read-only NumPy arrays of a series' timestamps,
@@ -264,10 +277,11 @@ from data.models import (
     Timeframe,                    # chart timeframe enum
 )
 from data.calendar import (
-    bars_for_n_days,           # bars_for_n_days(days, timeframe, symbol=None) -> int
+    bars_for_n_days,           # bars_for_n_days(days, timeframe, hours=None) -> int
     timestamp_ms_to_bar_index, # timestamp_ms_to_bar_index(ts_ms, series) -> int
 )
-from data.session import intraday_session_dates
+from data.session import daily_bar_date, daily_date_start, intraday_session_dates
+from data.trading_hours import US_EQUITY, TradingHours
 
 
 __all__: list[str] = [
@@ -306,8 +320,12 @@ __all__: list[str] = [
     "Timeframe",
     "ToolIconLine",
     "ToolIconSpec",
+    "TradingHours",
+    "US_EQUITY",
     "VerticalLineRender",
     "bars_for_n_days",
+    "daily_bar_date",
+    "daily_date_start",
     "intraday_session_dates",
     "register_extension",
     "register_store_handler",

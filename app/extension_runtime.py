@@ -14,7 +14,8 @@ from chart.window import INITIAL_VISIBLE_BARS
 from data.cache import Cache, TemporaryDailyBar
 from data.calendar import session_date_anchor
 from data.models import Bar, OHLCVSeries, Timeframe
-from data.session import SessionKind, daily_read_end, futures_weekday, session_kind
+from data.session import daily_bar_date, daily_read_end
+from data.trading_hours import US_EQUITY
 from simplechart.extensions._base import _resolve_period_unit
 from simplechart.extensions._guard import call_extension, is_disabled
 from simplechart.extensions._returns import (
@@ -848,7 +849,7 @@ class ChartExtensionRuntime:
         if self._daily_reference_window is None:
             return self._legacy_daily_bars_for(series), None
         start, end = self._daily_reference_window(series.symbol, datetime.now(tz=timezone.utc))
-        return self._read_daily_bars(series.symbol, start, end), start.astimezone(timezone.utc).date()
+        return self._read_daily_bars(series, start, end), daily_bar_date(start, series.hours)
 
     def _legacy_daily_bars_for(self, series: OHLCVSeries) -> list[Bar]:
         # Other extensions, including pivots, keep their existing reference window.
@@ -859,15 +860,15 @@ class ChartExtensionRuntime:
         start = now - lookback
         if series.bars:
             start = min(start, series.bars[0].timestamp - lookback)
-        return self._read_daily_bars(series.symbol, start, now)
+        return self._read_daily_bars(series, start, now)
 
-    def _read_daily_bars(self, symbol: str, start: datetime, end: datetime) -> list[Bar]:
+    def _read_daily_bars(self, series: OHLCVSeries, start: datetime, end: datetime) -> list[Bar]:
         return self._cache.get_bars(
             self._cache_namespace,
-            symbol,
+            series.symbol,
             Timeframe.DAILY,
             int(start.timestamp() * 1000),
-            int(daily_read_end(symbol, end).timestamp() * 1000),
+            int(daily_read_end(series.hours, end).timestamp() * 1000),
         )
 
     def _nearest_bar_index(self, series: OHLCVSeries, x: float) -> int | None:
@@ -938,15 +939,15 @@ def _used_daily_references(series: OHLCVSeries, daily_bars: list[Bar]) -> list[B
         return []
     last_bar = series.bars[-1].timestamp
     if series.timeframe == Timeframe.WEEKLY:
-        week = session_date_anchor(last_bar.astimezone(timezone.utc).date(), Timeframe.WEEKLY)
+        week = session_date_anchor(daily_bar_date(last_bar, series.hours), Timeframe.WEEKLY)
         cutoff = week + timedelta(days=7)
     else:
-        kind = session_kind(series.symbol)
-        day = kind.date(last_bar)
-        cutoff = futures_weekday(day) if kind == SessionKind.FUTURES else day
-    index = bisect.bisect_left(daily_bars, cutoff, key=lambda bar: bar.timestamp.date())
+        hours = US_EQUITY if series.hours is None else series.hours
+        day = hours.session_date(last_bar)
+        cutoff = hours.next_session_date(day) if hours.open_previous_day else day
+    index = bisect.bisect_left(daily_bars, cutoff, key=lambda bar: daily_bar_date(bar.timestamp, series.hours))
     if (index < len(daily_bars) and isinstance(daily_bars[index], TemporaryDailyBar)
-            and daily_bars[index].timestamp.date() == cutoff):
+            and daily_bar_date(daily_bars[index].timestamp, series.hours) == cutoff):
         index += 1
     return daily_bars[:index]
 

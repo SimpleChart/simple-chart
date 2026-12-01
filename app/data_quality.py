@@ -38,6 +38,7 @@ from app.theme import active_colors, active_theme, render_stylesheet
 from data.errors import describe
 from data.cache import Cache, IdenticalCorrectionError
 from data.calendar import MARKET_TIMEZONE
+from data.session import daily_bar_date
 from data.models import Bar, BarCorrection, BarInspection, Timeframe
 from data.provider.registry import ProviderRegistry
 
@@ -558,6 +559,7 @@ class DataQualityTab(QWidget):
             symbol,
             timeframe,
             self._date.date().toPyDate(),
+            self._cache.registry.trading_hours_for_namespace(namespace, symbol),
         )
         self._set_results([(inspection, None) for inspection in inspections])
 
@@ -671,13 +673,18 @@ class DataQualityTab(QWidget):
         inspection: BarInspection,
         deviation: float | None,
     ) -> None:
-        display_timezone = (
-            MARKET_TIMEZONE if inspection.timeframe.is_intraday else UTC
-        )
-        local = inspection.raw_bar.timestamp.astimezone(display_timezone)
         raw = inspection.raw_bar
+        if inspection.timeframe.is_intraday:
+            local = raw.timestamp.astimezone(MARKET_TIMEZONE)
+            day = local.date()
+        else:
+            hours = self._cache.registry.trading_hours_for_namespace(
+                inspection.cache_namespace, inspection.symbol,
+            )
+            local = raw.timestamp.astimezone(UTC)
+            day = daily_bar_date(raw.timestamp, hours)
         values = (
-            local.strftime("%Y-%m-%d"),
+            day.isoformat(),
             local.strftime("%H:%M"),
             _format_number(raw.open),
             _format_number(raw.high),
@@ -991,6 +998,9 @@ class DataQualityTab(QWidget):
                 _SYNTHESIZED_TIMEFRAMES
                 if inspection.timeframe == _SYNTHESIS_BASE
                 else (),
+                hours=self._cache.registry.trading_hours_for_namespace(
+                    inspection.cache_namespace, inspection.symbol,
+                ),
             )
         except ValueError as exc:
             context = ErrorContext(

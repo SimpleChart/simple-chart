@@ -5,7 +5,8 @@ import pytest
 
 from data.aggregator import resample
 from data.models import Timeframe
-from data.session import MARKET_TIMEZONE, SessionKind
+from data.session import MARKET_TIMEZONE, session_dates, wall_times
+from data.trading_hours import US_EQUITY
 from indicators.ema import _ema
 from indicators.ema._kernel import ema
 from indicators.rsi import _rsi
@@ -57,7 +58,7 @@ def _project(
     )
     view = _project_days(
         daily_timestamps_ms.astype("datetime64[ms]").astype("datetime64[D]"),
-        daily_closes, SessionKind.EASTERN.dates(SessionKind.EASTERN.wall_times(_timestamps(bars))), closes,
+        daily_closes, session_dates(US_EQUITY, wall_times(US_EQUITY, _timestamps(bars))), closes,
         known_session_dates=known_dates,
     )
     return np.stack([formula(view, period) for formula in (_sma, _ema, _rsi)])
@@ -213,7 +214,7 @@ def test_projected_rsi_uses_double_precision_with_float32_closes() -> None:
     view = _project_days(
         daily_timestamps.astype("datetime64[ms]").astype("datetime64[D]"),
         np.array([10, 12, 11, 14], dtype=np.float32),
-        SessionKind.EASTERN.dates(SessionKind.EASTERN.wall_times(sample_timestamps)),
+        session_dates(US_EQUITY, wall_times(US_EQUITY, sample_timestamps)),
         np.array([12], dtype=np.float32),
     )
     value = _rsi(view, 3)

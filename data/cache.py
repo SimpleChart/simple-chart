@@ -21,10 +21,12 @@ import json
 import math
 import sqlite3
 from collections.abc import Collection, Mapping
-from datetime import date, datetime, time, timedelta, timezone
+from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from threading import Event
 from typing import Any
+
+import numpy as np
 
 from data.adjustment import BasisChange, BasisChangeChoice, BasisChangeRecord
 from data.aggregator import resample
@@ -40,12 +42,8 @@ from data.models import (
     Timeframe,
 )
 from data.timestamps import ms_to_datetime
-from data.session import (
-    SessionKind,
-    is_regular_session_timestamp,
-    session_kind,
-    uses_regular_equity_session,
-)
+from data.session import daily_bar_date, daily_date_start, is_regular_session_timestamp
+from data.trading_hours import US_EQUITY, TradingHours
 from data.provider.config import ProviderConnection
 from data.provider.registry import ProviderRegistry
 
@@ -377,7 +375,7 @@ class Cache:
             cache_namespace, symbol, timeframe.value, start_ts_ms, end_ts_ms,
         )
         if timeframe == Timeframe.DAILY:
-            # Provider writes remove temporary rows for the same UTC date.
+            # Provider writes remove temporary rows for the same daily date.
             query += """
                 UNION ALL
                 SELECT timestamp, open, high, low, close, volume,
@@ -422,6 +420,7 @@ class Cache:
         timeframe: Timeframe,
         bars: list[Bar],
         *,
+        hours: TradingHours | None = None,
         replace_futures_tail_from: datetime | None = None,
     ) -> None:
         """
@@ -435,21 +434,23 @@ class Cache:
         performance. Inserting bars one-by-one with auto-commit would be
         significantly slower for large fetches.
         """
-        futures_daily = timeframe == Timeframe.DAILY and session_kind(symbol) == SessionKind.FUTURES
-        futures_dates: dict[int, Bar] = {}
-        if futures_daily:
+        evening_daily = timeframe == Timeframe.DAILY and hours is not None and hours.open_previous_day
+        session_dates: dict[date, Bar] = {}
+        if evening_daily and hours is not None:
             for bar in bars:
-                day = _datetime_to_ms(bar.timestamp) // _DAY_MS * _DAY_MS
-                if ms_to_datetime(day).weekday() < 5:
-                    futures_dates[day] = bar
-            bars = list(futures_dates.values())
+                day = daily_bar_date(bar.timestamp, hours)
+                if day.weekday() in hours.weekdays:
+                    session_dates[day] = bar
+            bars = list(session_dates.values())
         with self._conn:
-            if futures_daily:
+            if evening_daily:
                 # A stale key can hide the finished session's temporary bar.
                 ranges = (
                     [(_datetime_to_ms(replace_futures_tail_from), _MAX_TIMESTAMP_MS)]
                     if replace_futures_tail_from is not None
-                    else [(day, day + _DAY_MS - 1) for day in futures_dates]
+                    else [(start, end - 1) for start, end in (
+                        _daily_date_range(day, hours) for day in session_dates
+                    )]
                 )
                 self._conn.executemany(
                     """DELETE FROM bars WHERE cache_namespace = ? AND symbol = ?
@@ -480,54 +481,76 @@ class Cache:
                 ],
             )
             if timeframe == Timeframe.DAILY and bars:
-                self._conn.execute(
-                    """
-                    DELETE FROM temporary_daily_bars AS temporary
-                    WHERE cache_namespace = ? AND symbol = ? AND EXISTS (
-                        SELECT 1 FROM bars
-                        WHERE bars.cache_namespace = temporary.cache_namespace
-                          AND bars.symbol = temporary.symbol AND bars.timeframe = 'daily'
-                          AND bars.timestamp >= unixepoch(date(temporary.timestamp / 1000.0, 'unixepoch')) * 1000
-                          AND bars.timestamp < unixepoch(date(temporary.timestamp / 1000.0, 'unixepoch', '+1 day')) * 1000
-                    )
-                    """,
-                    (cache_namespace, symbol),
-                )
+                self._drop_replaced_temporary_bars(cache_namespace, symbol, hours)
 
-    def prune_futures_daily_bars(self, cache_namespace: str, symbol: str) -> None:
-        with self._conn:
-            self._conn.execute(
+    def _drop_replaced_temporary_bars(
+        self, cache_namespace: str, symbol: str, hours: TradingHours | None,
+    ) -> None:
+        stamps = self._conn.execute(
+            "SELECT timestamp FROM temporary_daily_bars WHERE cache_namespace = ? AND symbol = ?",
+            (cache_namespace, symbol),
+        ).fetchall()
+        if stamps:
+            self._conn.executemany(
                 """
-                DELETE FROM bars
-                WHERE cache_namespace = ? AND symbol = ? AND timeframe = 'daily'
-                  AND (strftime('%w', timestamp / 1000.0, 'unixepoch') IN ('0', '6')
-                       OR EXISTS (
-                           SELECT 1 FROM bars AS newer
-                           WHERE newer.cache_namespace = bars.cache_namespace
-                             AND newer.symbol = bars.symbol AND newer.timeframe = 'daily'
-                             AND newer.timestamp > bars.timestamp
-                             AND newer.timestamp < unixepoch(date(bars.timestamp / 1000.0, 'unixepoch', '+1 day')) * 1000
-                       ))
+                DELETE FROM temporary_daily_bars AS temporary
+                WHERE cache_namespace = ? AND symbol = ? AND timestamp = ? AND EXISTS (
+                    SELECT 1 FROM bars
+                    WHERE bars.cache_namespace = temporary.cache_namespace
+                      AND bars.symbol = temporary.symbol AND bars.timeframe = 'daily'
+                      AND bars.timestamp >= ? AND bars.timestamp < ?
+                )
                 """,
-                (cache_namespace, symbol),
+                (
+                    (cache_namespace, symbol, stamp, *_daily_date_range(daily_bar_date(ms_to_datetime(stamp), hours), hours))
+                    for (stamp,) in stamps
+                ),
             )
 
-    def deferred_temporary_daily_dates(self, cache_namespace: str, symbol: str, now_ms: int) -> set[int]:
+    def prune_daily_bars(
+        self, cache_namespace: str, symbol: str, hours: TradingHours,
+    ) -> None:
+        with self._conn:
+            self._conn.execute("BEGIN IMMEDIATE")
+            stamps = [
+                stamp for (stamp,) in self._conn.execute(
+                    """SELECT timestamp FROM bars WHERE cache_namespace = ? AND symbol = ?
+                       AND timeframe = 'daily' ORDER BY timestamp DESC""",
+                    (cache_namespace, symbol),
+                )
+            ]
+            days = daily_bar_date(np.array(stamps, dtype=np.int64), hours).tolist()
+            seen: set[date] = set()
+            discard = []
+            for stamp, day in zip(stamps, days, strict=True):
+                if day.weekday() not in hours.weekdays or day in seen:
+                    discard.append((cache_namespace, symbol, stamp))
+                seen.add(day)
+            self._conn.executemany(
+                """DELETE FROM bars WHERE cache_namespace = ? AND symbol = ?
+                   AND timeframe = 'daily' AND timestamp = ?""",
+                discard,
+            )
+
+    def deferred_temporary_daily_dates(
+        self, cache_namespace: str, symbol: str, now_ms: int, hours: TradingHours | None = None,
+    ) -> set[date]:
         rows = self._conn.execute(
             """SELECT timestamp FROM temporary_daily_bars
                WHERE cache_namespace = ? AND symbol = ? AND retry_after > ?""",
             (cache_namespace, symbol, now_ms),
         )
-        return {row[0] // _DAY_MS * _DAY_MS for row in rows}
+        return {daily_bar_date(ms_to_datetime(row[0]), hours) for row in rows}
 
     def store_temporary_daily_bars(
         self,
         cache_namespace: str,
         symbol: str,
-        stamps: list[int],
+        stamps: list[datetime],
         retry_after_ms: int,
         bars: list[Bar],
         cancellation: Event | None,
+        hours: TradingHours,
     ) -> None:
         by_stamp = {
             _datetime_to_ms(bar.timestamp): (bar.open, bar.high, bar.low, bar.close, bar.volume)
@@ -535,9 +558,11 @@ class Cache:
         }
         rows = []
         for stamp in stamps:
-            day = stamp // _DAY_MS * _DAY_MS
-            rows.append((cache_namespace, symbol, stamp, retry_after_ms, *by_stamp.get(stamp, (None,) * 5),
-                         cache_namespace, symbol, day, day + _DAY_MS))
+            start, end = _daily_date_range(daily_bar_date(stamp, hours), hours)
+            stamp_ms = _datetime_to_ms(stamp)
+            values = by_stamp.get(stamp_ms, (None,) * 5)
+            rows.append((cache_namespace, symbol, stamp_ms, retry_after_ms, *values,
+                         cache_namespace, symbol, start, end))
         with self._conn:
             self._conn.executemany(
                 """
@@ -560,14 +585,18 @@ class Cache:
                 self._conn.rollback()
 
     def _rewind_temporary_daily_bars(
-        self, cache_namespace: str, symbol: str, boundary_ms: int,
+        self, cache_namespace: str, symbol: str, boundary_ms: int, hours: TradingHours | None,
     ) -> None:
+        start = boundary_ms
+        if boundary_ms != _MIN_TIMESTAMP_MS:
+            day = daily_bar_date(ms_to_datetime(boundary_ms), hours)
+            start = _datetime_to_ms(daily_date_start(day, hours))
         self._conn.execute(
             """
             DELETE FROM temporary_daily_bars
             WHERE cache_namespace = ? AND symbol = ? AND timestamp >= ?
             """,
-            (cache_namespace, symbol, max(_MIN_TIMESTAMP_MS, boundary_ms // _DAY_MS * _DAY_MS)),
+            (cache_namespace, symbol, start),
         )
 
     def replace_materialized_bars(
@@ -648,6 +677,8 @@ class Cache:
         symbol: str,
         boundaries: Mapping[Timeframe, int],
         synthesized_timeframes: Collection[Timeframe],
+        *,
+        hours: TradingHours | None = None,
     ) -> None:
         """Delete one symbol's bars at or after each timeframe's boundary.
 
@@ -663,7 +694,7 @@ class Cache:
             for timeframe, boundary_ms in boundaries.items():
                 key = (cache_namespace, symbol, timeframe.value)
                 if timeframe == Timeframe.DAILY:
-                    self._rewind_temporary_daily_bars(cache_namespace, symbol, boundary_ms)
+                    self._rewind_temporary_daily_bars(cache_namespace, symbol, boundary_ms, hours)
                 self._conn.execute(
                     """
                     DELETE FROM bars
@@ -714,13 +745,16 @@ class Cache:
         original_timestamp: datetime,
         refreshed_bar: Bar,
         synthesized_timeframes: Collection[Timeframe] = (),
+        *,
+        hours: TradingHours | None = US_EQUITY,
     ) -> None:
         original_timestamp_ms = _datetime_to_ms(original_timestamp)
         refreshed_timestamp_ms = _datetime_to_ms(refreshed_bar.timestamp)
         _validate_bar(refreshed_bar)
-        if bar_session_key(original_timestamp, timeframe) != bar_session_key(
+        if bar_session_key(original_timestamp, timeframe, hours) != bar_session_key(
             refreshed_bar.timestamp,
             timeframe,
+            hours,
         ):
             raise BarCorrectionError(
                 "The refreshed provider bar does not match the same bar session."
@@ -880,6 +914,7 @@ class Cache:
                     timeframe,
                     synthesized,
                     refreshed_bar.timestamp,
+                    hours,
                 )
 
     def _resynthesize_session(
@@ -889,6 +924,7 @@ class Cache:
         base_timeframe: Timeframe,
         timeframe: Timeframe,
         timestamp: datetime,
+        hours: TradingHours | None,
     ) -> None:
         """
         Rebuild a synthesized timeframe's bars for the exchange day holding
@@ -925,9 +961,9 @@ class Cache:
             start_ms,
             end_ms,
         )
-        if uses_regular_equity_session(symbol):
+        if hours is not None and hours.regular_session_only:
             base_bars = [
-                bar for bar in base_bars if is_regular_session_timestamp(bar.timestamp)
+                bar for bar in base_bars if is_regular_session_timestamp(bar.timestamp, hours)
             ]
         self._conn.execute(
             """
@@ -1012,18 +1048,17 @@ class Cache:
         symbol: str,
         timeframe: Timeframe,
         session_date: date,
+        hours: TradingHours | None = None,
     ) -> list[BarInspection]:
         start_date = session_date_anchor(session_date, timeframe)
         period_days = 7 if timeframe == Timeframe.WEEKLY else 1
-        boundary_timezone = (
-            MARKET_TIMEZONE if timeframe.is_intraday else timezone.utc
-        )
-        start = datetime.combine(
-            start_date,
-            time.min,
-            tzinfo=boundary_timezone,
-        )
-        end = start + timedelta(days=period_days)
+        end_date = start_date + timedelta(days=period_days)
+        if timeframe.is_intraday:
+            start = datetime.combine(start_date, time.min, MARKET_TIMEZONE)
+            end = datetime.combine(end_date, time.min, MARKET_TIMEZONE)
+        else:
+            start = daily_date_start(start_date, hours)
+            end = daily_date_start(end_date, hours)
         rows = self._conn.execute(
             """
             SELECT
@@ -1286,6 +1321,23 @@ class Cache:
                 (cache_namespace, symbol, timeframe.value, timestamp_ms),
             )
 
+    def bar_timestamps(
+        self,
+        cache_namespace: str,
+        symbol: str,
+        timeframe: Timeframe,
+    ) -> list[int]:
+        return [
+            int(stamp)
+            for (stamp,) in self._conn.execute(
+                """
+                SELECT timestamp FROM bars
+                WHERE cache_namespace = ? AND symbol = ? AND timeframe = ?
+                """,
+                (cache_namespace, symbol, timeframe.value),
+            )
+        ]
+
     def newest_cached_timestamp(
         self,
         cache_namespace: str,
@@ -1414,6 +1466,8 @@ class Cache:
         change: BasisChange,
         boundary_ms: int,
         shown_from_ms: int,
+        *,
+        hours: TradingHours | None = None,
     ) -> None:
         """Prepare a native timeframe for re-download on a new basis.
 
@@ -1438,7 +1492,7 @@ class Cache:
             for scaled in timeframes:
                 key = (cache_namespace, symbol, scaled.value)
                 if scaled == Timeframe.DAILY:
-                    self._rewind_temporary_daily_bars(cache_namespace, symbol, boundary_ms)
+                    self._rewind_temporary_daily_bars(cache_namespace, symbol, boundary_ms, hours)
                 self._scale_corrections(
                     key,
                     boundary_ms,
@@ -2087,6 +2141,13 @@ def _datetime_to_ms(dt: datetime) -> int:
     if dt.tzinfo is None or dt.utcoffset() is None:
         raise ValueError("Bar timestamps must be timezone-aware.")
     return int(dt.timestamp() * 1000)
+
+
+def _daily_date_range(day: date, hours: TradingHours | None) -> tuple[int, int]:
+    return (
+        _datetime_to_ms(daily_date_start(day, hours)),
+        _datetime_to_ms(daily_date_start(day + timedelta(days=1), hours)),
+    )
 
 
 def _ms_to_datetime(ms: int) -> datetime:
