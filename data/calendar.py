@@ -4,16 +4,12 @@ data/calendar.py
 Trading calendar utilities for SimpleChart.
 
 Two responsibilities:
-  1. Convert a day-count to a bar-count for a given timeframe. This is what
-     makes day-based moving averages work — a "50-day SMA" means the same
-     price value on every timeframe because it always covers the same number
-     of trading days, just expressed as a different bar count.
+  1. Estimate the bars in a day-count for a given timeframe and symbol.
 
   2. Resolve an AVWAP anchor timestamp to a bar index in the current loaded
      series. Anchors are stored as UTC timestamps; the indicator kernel needs
      an integer index into the bar array.
 
-No external dependencies — only the standard library.
 """
 
 import bisect
@@ -21,7 +17,7 @@ import math
 from datetime import date, datetime, timedelta, timezone
 from data.models import Timeframe
 from data.session import MARKET_TIMEZONE as MARKET_TIMEZONE
-from data.session import REGULAR_SESSION_MINUTES
+from data.session import REGULAR_SESSION_MINUTES, SessionKind, session_kind
 
 
 # NYSE regular session: 9:30 AM – 4:00 PM ET = 390 minutes.
@@ -57,30 +53,20 @@ def bar_session_key(timestamp: datetime, timeframe: Timeframe) -> int | date:
     return session_date_anchor(utc_date, timeframe)
 
 
-def bars_for_n_days(n_days: int, timeframe: Timeframe) -> int:
-    """
-    Return the number of bars that span n_days trading days at a given
-    timeframe.
-
-    For intraday and daily timeframes this is a straight multiplication:
-        bars = n_days * bars_per_trading_day
-
-    For weekly, one bar represents a full trading week (~5 days), so we
-    divide and round up to include any partial week at the boundary:
-        bars = ceil(n_days / 5)
-
-    Examples:
-        bars_for_n_days(50, Timeframe.DAILY)   ->   50
-        bars_for_n_days(50, Timeframe.MIN5)    -> 3900
-        bars_for_n_days(50, Timeframe.MIN65)   ->  300
-        bars_for_n_days(50, Timeframe.WEEKLY)  ->   10
-    """
+def bars_for_n_days(n_days: int, timeframe: Timeframe, symbol: str | None = None) -> int:
+    """Estimate bars using nominal session lengths, defaulting to the US equity session."""
     if n_days <= 0:
         raise ValueError(f"n_days must be positive, got {n_days}")
 
+    kind = SessionKind.EASTERN if symbol is None else session_kind(symbol)
     if timeframe == Timeframe.WEEKLY:
-        return math.ceil(n_days / _TRADING_DAYS_PER_WEEK)
+        days_per_week = 7 if kind == SessionKind.CRYPTO else _TRADING_DAYS_PER_WEEK
+        return math.ceil(n_days / days_per_week)
 
+    if kind != SessionKind.EASTERN:
+        bar_minutes = timeframe.minutes
+        if bar_minutes is not None:
+            return max(1, n_days * kind.duration_minutes // bar_minutes)
     return n_days * _BARS_PER_TRADING_DAY[timeframe]
 
 

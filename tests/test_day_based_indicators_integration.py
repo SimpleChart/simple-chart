@@ -15,6 +15,7 @@ from app.controller import MainWindow
 from app.state import ChartExtensionState
 from data.aggregator import Aggregator
 from data.models import Bar, OHLCVSeries, Timeframe
+from data.provider.base import HistoryUnavailableError
 from simplechart.api import ChartExtensionMutation, get_extension
 from test_basis_change import (  # noqa: F401  (fixture)
     ET,
@@ -36,10 +37,12 @@ _NAMES = ("sma", "ema", "rsi")
 
 
 def _configure(window: MainWindow, days: int) -> None:
-    window._state.extensions = [
-        ChartExtensionState(name, get_extension(name).default_params() | {"days": days})
-        for name in _NAMES
-    ]
+    window._state.extensions = []
+    for name in _NAMES:
+        params = get_extension(name).default_params() | {"days": days}
+        if name in ("sma", "ema"):
+            params["smooth_intraday"] = False
+        window._state.extensions.append(ChartExtensionState(name, params))
 
 
 def _capture_plots(
@@ -197,7 +200,7 @@ def test_sma_200_renders_on_view_only_request_and_avwap_still_loads_older_histor
     timeframe = Timeframe.MIN5
     # Leave history that an on-demand AVWAP request can reach within its cap.
     monkeypatch.setattr(controller, "_DEFAULT_LOOKBACK_DAYS", 120)
-    params = get_extension("sma").default_params() | {"days": 200}
+    params = get_extension("sma").default_params() | {"days": 200, "smooth_intraday": False}
     monkeypatch.setattr(controller, "INITIAL_EXTENSIONS", [("sma", params)])
     plots = _capture_plots(window, monkeypatch)
     recent: list[tuple[Bar, int | None, float]] = []
@@ -257,6 +260,8 @@ class _LateDailySource(_AdjustedSource):
     def fetch_bars(
         self, symbol: str, timeframe: Timeframe, start: datetime, end: datetime,
     ) -> list[Bar]:
+        if timeframe == Timeframe.MIN5 and start == _at(self.missing_day):
+            raise HistoryUnavailableError(symbol, timeframe)
         bars = super().fetch_bars(symbol, timeframe, start, end)
         if timeframe == Timeframe.DAILY and not self.include_missing_day:
             return [bar for bar in bars if bar.timestamp.date() != self.missing_day]

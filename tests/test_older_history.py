@@ -773,7 +773,10 @@ def test_saved_visibility_of_removed_series_is_pruned(
     window._state.extensions.append(
         ChartExtensionState(
             name="sma",
-            params={"days": 5, "color": "#FFA500", "line_width": 1.0, "line_style": "solid"},
+            params={
+                "days": 5, "color": "#FFA500", "line_width": 1.0, "line_style": "solid",
+                "smooth_intraday": False,
+            },
             series_visibility={"sma_99": False},
         )
     )

@@ -74,7 +74,7 @@ class EMAIndicator(ChartExtension):
 
         values = (
             smooth_intraday(formula, view, series)
-            if params.get("smooth_intraday", False)
+            if params["smooth_intraday"]
             else formula(view)
         )
         return {f"ema_{days}": values}

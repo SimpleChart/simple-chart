@@ -542,12 +542,12 @@ class Broken(ChartExtension):
         return {}
 
 
-class Overwriter(Broken):
+class Recovered(Broken):
     def name(self) -> str:
-        return "iso_overwritten"
+        return "iso_recovered"
 
     def label(self) -> str:
-        return "Overwritten"
+        return "Recovered"
 
 
 class BrokenStore:
@@ -557,7 +557,7 @@ class BrokenStore:
 
 register_extension(Broken)
 register_store_handler(BrokenStore)
-register_extension(Overwriter)
+register_extension(Recovered)
 COMPLETE = True
 """
 
@@ -604,7 +604,112 @@ def test_failed_plugin_file_is_rolled_back_and_later_plugins_load(
     module = _load_plugin_file(broken)
     assert module is not None
     assert module.COMPLETE is True
-    assert _registry._labels["iso_overwritten"] == "Overwritten"
+    assert _registry._labels["iso_recovered"] == "Recovered"
+
+
+def test_user_plugin_name_clash_rolls_back_the_whole_file_and_allows_retry(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture,
+) -> None:
+    plugins = tmp_path / "plugins"
+    write_plugin(plugins, "a_owner", _registration("iso_taken", "First Owner"))
+    load_plugin_directory(plugins)
+    registered = _registry.snapshot()
+    stores = _store_registry.snapshot()
+    clashing_file = write_plugin(plugins, "b_clash", _BROKEN_FILE + dedent(f"""
+        from simplechart.extensions import _registry
+
+        class Clashing(Broken):
+            def name(self) -> str:
+                return "iso_taken"
+
+            def label(self) -> str:
+                raise RuntimeError({SECRET!r})
+
+
+        before = _registry.snapshot()
+        try:
+            register_extension(Clashing)
+        except Exception:
+            assert _registry.snapshot() == before
+            raise
+    """))
+    write_plugin(plugins, "c_other", _registration("iso_other", "Other"))
+
+    load_plugin_directory(plugins)
+
+    assert _registry.snapshot().registry == registered.registry | {"iso_other": plugin_module("c_other").Registered}
+    assert _registry.extension_label("iso_taken") == "First Owner"
+    assert _store_registry.snapshot() == stores
+    assert "simplechart_user_plugins.b_clash" not in sys.modules
+    assert take_notices() == [
+        "Plugin 'b_clash.py' was skipped because its name is already used by 'First Owner'.",
+    ]
+    _assert_shielded(caplog.text)
+
+    clashing_file.write_text(dedent(_BROKEN_FILE))
+    repaired = _load_plugin_file(clashing_file)
+    assert repaired is not None and repaired.COMPLETE
+    assert _registry.snapshot().registry["iso_broken"] is repaired.Broken
+    assert _store_registry.snapshot() == [*stores, (repaired.BrokenStore, repaired.__name__)]
+    assert take_notices() == []
+
+
+def test_plugin_can_catch_or_wrap_a_name_clash(tmp_path: Path) -> None:
+    plugins = tmp_path / "plugins"
+    write_plugin(plugins, "a_owner", _registration("iso_taken", "First Owner"))
+    clash = dedent("""
+        from simplechart.api import register_extension
+        from simplechart_user_plugins.a_owner import Registered
+
+        try:
+            register_extension(Registered)
+        except ValueError as error:
+    """)
+    write_plugin(plugins, "b_caught", clash + "    CAUGHT = True\n")
+    write_plugin(plugins, "c_wrapped", clash + f"    raise RuntimeError({SECRET!r}) from error\n")
+
+    load_plugin_directory(plugins)
+
+    assert plugin_module("b_caught").CAUGHT is True
+    assert _registry.extensions_owned_by("simplechart_user_plugins.b_caught") == []
+    assert all_extensions()["iso_taken"] is plugin_module("a_owner").Registered
+    assert "simplechart_user_plugins.c_wrapped" not in sys.modules
+    assert take_notices() == [_skipped("c_wrapped.py")]
+
+
+def test_project_plugin_name_clash_keeps_first_module_and_rolls_back_package_store(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    stores = _store_registry.snapshot()
+    package = _temp_package(tmp_path, monkeypatch, {
+        "__init__.py": "",
+        "a_owner.py": dedent(_registration("iso_project_taken", "First Label")) + dedent("""
+            class Replacement(Registered):
+                def label(self) -> str:
+                    return "Replacement Label"
+
+            register_extension(Replacement)
+        """),
+        "b_clash/__init__.py": "from . import store\n"
+        + dedent(_registration("iso_project_taken", "Refused Label")),
+        "b_clash/store.py": _BROKEN_FILE,
+        "c_clash.py": _registration("iso_project_taken", "Another Refused Label"),
+        "d_other.py": _registration("iso_project_other", "Other"),
+    })
+
+    load_plugin_package(package)
+
+    owner = sys.modules[f"{package}.a_owner"]
+    assert all_extensions()["iso_project_taken"] is owner.Replacement
+    assert _registry.extension_label("iso_project_taken") == "Replacement Label"
+    assert _registry.extensions_owned_by(owner.__name__) == ["iso_project_taken"]
+    assert "iso_project_other" in all_extensions() and "iso_broken" not in all_extensions()
+    assert _store_registry.snapshot() == stores
+    assert f"{package}.b_clash" not in sys.modules and f"{package}.b_clash.store" not in sys.modules
+    assert take_notices() == [
+        f"Plugin '{package}.b_clash' was skipped because its name is already used by 'Replacement Label'.",
+        f"Plugin '{package}.c_clash' was skipped because its name is already used by 'Replacement Label'.",
+    ]
 
 
 def test_package_root_failure_rolls_back_the_package_and_its_children(

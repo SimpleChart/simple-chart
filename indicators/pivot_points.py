@@ -1,6 +1,6 @@
-from datetime import date
+from bisect import bisect_left
+from datetime import UTC, date, datetime, time
 from typing import Any
-from zoneinfo import ZoneInfo
 
 import numpy as np
 
@@ -13,10 +13,12 @@ from simplechart.api import (
     LINE_STYLE_OPTIONS,
     MarkerRender,
     OHLCVSeries,
+    Timeframe,
+    intraday_session_dates,
     register_extension,
+    series_arrays,
 )
 
-_ET = ZoneInfo("America/New_York")
 _METHOD_OPTIONS: list[str] = ["standard", "fibonacci", "camarilla"]
 _LEVEL_ORDER_BY_METHOD: dict[str, tuple[str, ...]] = {
     "standard": ("r3", "r2", "r1", "p", "s1", "s2", "s3"),
@@ -62,28 +64,22 @@ class PivotPointsIndicator(ChartExtension):
         params: dict[str, Any],
     ) -> ChartExtensionRender:
         label = self.label()
-        if series.timeframe.value == "weekly":
+        if series.timeframe == Timeframe.WEEKLY:
             return ChartExtensionRender(notice=f"{label} is not drawn on weekly charts.")
 
         method = _method_value(params["method"])
         periods = int(params["periods"])
         daily_bars = _daily_bars_for(series, params)
-        session_dates = _display_session_dates(daily_bars, periods)
-        session_ranges = _session_ranges(
-            series.bars,
-            session_dates,
-            series.timeframe.is_intraday,
-        )
+        first_session = max(1, len(daily_bars) - periods)
+        session_ranges = _session_ranges(series, daily_bars, first_session)
         line_width = float(params["line_width"])
         line_style = _choice_value(params["line_style"])
         show_labels = bool(params["show_labels"])
         render = ChartExtensionRender()
         primary_key_used = False
 
-        for i in range(1, len(daily_bars)):
+        for i in range(first_session, len(daily_bars)):
             session_date = _daily_bar_date(daily_bars[i])
-            if session_date not in session_dates:
-                continue
             segment_range = session_ranges.get(session_date)
             if segment_range is None:
                 continue
@@ -132,16 +128,6 @@ def _daily_bars_for(series: OHLCVSeries, params: dict[str, Any]) -> list[Bar]:
     return series.bars
 
 
-def _display_session_dates(daily_bars: list[Bar], periods: int) -> set[date]:
-    if periods <= 0 or len(daily_bars) < 2:
-        return set()
-    session_bars = daily_bars[1:]
-    return {
-        _daily_bar_date(bar)
-        for bar in session_bars[-periods:]
-    }
-
-
 class _SegmentRange:
 
     def __init__(self, x_start: float, x_end: float, label_index: int) -> None:
@@ -151,42 +137,35 @@ class _SegmentRange:
 
 
 def _session_ranges(
-    bars: list[Bar],
-    session_dates: set[date],
-    is_intraday: bool,
+    series: OHLCVSeries,
+    daily_bars: list[Bar],
+    first_session: int,
 ) -> dict[date, _SegmentRange]:
-    indexes: dict[date, list[int]] = {session_date: [] for session_date in session_dates}
-    if not session_dates:
+    if first_session >= len(daily_bars):
         return {}
-    oldest = min(session_dates)
-    # The displayed sessions are the newest ones: scan back from the end and
-    # stop before the oldest, instead of walking the whole history.
-    for i in range(len(bars) - 1, -1, -1):
-        bar = bars[i]
-        session_date = _intraday_bar_date(bar) if is_intraday else _daily_bar_date(bar)
-        if session_date < oldest:
-            break
-        if session_date in indexes:
-            indexes[session_date].insert(0, i)
-    ranges: dict[date, _SegmentRange] = {}
-    for session_date, session_indexes in indexes.items():
-        if not session_indexes:
-            continue
-        first_index = session_indexes[0]
-        last_index = session_indexes[-1]
-        if is_intraday:
-            ranges[session_date] = _SegmentRange(
-                float(first_index),
-                float(last_index + 1),
-                first_index,
-            )
-            continue
-        ranges[session_date] = _SegmentRange(
-            float(first_index) - 0.45,
-            float(first_index) + 0.45,
-            first_index,
-        )
-    return ranges
+    displayed = [_daily_bar_date(bar) for bar in daily_bars[first_session:]]
+    if not series.timeframe.is_intraday:
+        return {
+            day: _SegmentRange(index - 0.45, index + 0.45, index)
+            for index, day in enumerate(displayed, first_session)
+        }
+
+    # Include dates after the preceding daily row, which can roll into the
+    # first displayed session. That row's UTC midnight bounds this slice.
+    previous = _daily_bar_date(daily_bars[first_session - 1])
+    cutoff = datetime.combine(previous, time.min, UTC)
+    start = bisect_left(series.bars, cutoff, key=lambda bar: bar.timestamp)
+    dates = intraday_session_dates(
+        series_arrays(series).timestamps_ms[start:], series.symbol, daily_bars[first_session - 1:],
+    )
+    targets = np.array(displayed, dtype="datetime64[D]")
+    starts = np.searchsorted(dates, targets, side="left") + start
+    ends = np.searchsorted(dates, targets, side="right") + start
+    return {
+        day: _SegmentRange(float(left), float(right), int(left))
+        for day, left, right in zip(displayed, starts, ends, strict=True)
+        if left < right
+    }
 
 
 def _pivot_levels(previous: Bar, method: str) -> dict[str, float]:
@@ -246,10 +225,6 @@ def _method_value(value: Any) -> str:
 
 def _daily_bar_date(bar: Bar) -> date:
     return bar.timestamp.date()
-
-
-def _intraday_bar_date(bar: Bar) -> date:
-    return bar.timestamp.astimezone(_ET).date()
 
 
 def _series_key(method: str, session_date: date, level: str) -> str:

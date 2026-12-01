@@ -1,5 +1,5 @@
 from collections.abc import Iterator
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from shutil import copyfile
 from typing import Any, cast
@@ -10,7 +10,7 @@ import pytest
 from pytestqt.qtbot import QtBot
 from PyQt6.QtCore import QPointF, QRectF, Qt
 from PyQt6.QtGui import QAction, QColor, QImage, QPainter
-from PyQt6.QtWidgets import QColorDialog, QMenu, QToolButton, QWidget
+from PyQt6.QtWidgets import QColorDialog, QFormLayout, QLabel, QMenu, QSpinBox, QToolButton, QWidget
 
 import app.controller as controller
 from app.controller import MainWindow
@@ -23,14 +23,17 @@ from simplechart.api import (
     get_extension,
 )
 from simplechart.plugins import load_plugin_directory
+from test_basis_change import _isolated_finplot_windows as _isolated_finplot_windows
 from test_controller_render import _render_pass, render_window as render_window
+from test_day_based_indicators_integration import _capture_plots, _daily, _price_bar
 from test_duplicate_line_guard import _render
 from test_live_refresh import (
-    _LiveSource, _at, _isolated_finplot_windows as _isolated_finplot_windows,
-    _live_window, _poll, _production_refresh,
+    _LiveSource, _at, _live_window, _poll, _production_refresh,
 )
+from test_period_model_ui import _legend_click
 
 _BOLLINGER = "fixture_bollinger"
+_DAILY_BOLLINGER = "fixture_daily_bollinger"
 _MIDDLE = f"{_BOLLINGER}_middle"
 _RED = "#ff0000"
 _GREEN = "#00ff00"
@@ -156,6 +159,78 @@ def test_bollinger_plugin_add_configure_toggle_remove_and_switch_symbol(
     window._chart_load_timer.stop()
     assert all(item not in ax.items and item.scene() is None for item in readded)
     assert pm.active_series_keys() == [] and legend._labels == {}
+
+
+def test_bollinger_period_units_share_the_add_menu_and_keep_independent_shading(
+    render_window: MainWindow, bollinger_plugin: ChartExtension, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    window = render_window
+    daily_plugin = get_extension(_DAILY_BOLLINGER)
+    plots = _capture_plots(window, monkeypatch)
+    days = [date(2025, 1, day) for day in (6, 7, 8, 9, 10, 13, 14)]
+    closes = [100.0, 94.0, 111.0, 105.0, 108.0, 104.0, 115.0]
+    daily = [_daily(day, close) for day, close in zip(days, closes, strict=True)]
+    _render(window, OHLCVSeries("SPY", Timeframe.DAILY, daily))
+    window._cache.put_bars("yfinance", "SPY", Timeframe.DAILY, daily)
+    add = window._chart.legend.findChild(QToolButton, "addIndicatorButton")
+    assert add is not None
+    for plugin in (daily_plugin, bollinger_plugin):
+        _select_bollinger(monkeypatch, plugin)
+        add.click()
+
+    daily_key = f"{_DAILY_BOLLINGER}_middle"
+    daily_plots = {band: plots[f"{_DAILY_BOLLINGER}_{band}"] for band in ("middle", "upper", "lower")}
+    for band, values in daily_plots.items():
+        np.testing.assert_array_equal(values, plots[f"{_BOLLINGER}_{band}"])
+        assert np.isnan(values[:4]).all()
+    first_mean, first_width = np.mean(closes[:5]), 2 * np.std(closes[:5])
+    assert [values[4] for values in daily_plots.values()] == [
+        first_mean, first_mean + first_width, first_mean - first_width,
+    ]
+
+    bars: list[Bar] = []
+    for day, close in zip(days, closes, strict=True):
+        opening = datetime(day.year, day.month, day.day, 14, 30, tzinfo=UTC)
+        bars.extend(_price_bar(opening + timedelta(minutes=30 * i), close + i - 12) for i in range(13))
+    _render(window, OHLCVSeries("SPY", Timeframe.MIN30, bars))
+    for band, values in daily_plots.items():
+        np.testing.assert_array_equal(plots[f"{_DAILY_BOLLINGER}_{band}"][12::13], values)
+        assert plots[f"{_DAILY_BOLLINGER}_{band}"][-1] != plots[f"{_BOLLINGER}_{band}"][-1]
+
+    drawn = window._chart.plot_manager._drawn
+    for plugin, key, other, setting in (
+        (daily_plugin, daily_key, _MIDDLE, "Days"),
+        (bollinger_plugin, _MIDDLE, daily_key, "Bars"),
+    ):
+        def configure(dialog: ExtensionConfigDialog) -> ExtensionConfigDialog.DialogCode:
+            form = dialog.findChild(QFormLayout)
+            field = dialog.findChild(QSpinBox)
+            assert form is not None and field is not None and field.value() == 5
+            label = form.labelForField(field)
+            assert isinstance(label, QLabel) and label.text() == setting
+            field.setValue(6)
+            return ExtensionConfigDialog.DialogCode.Accepted
+
+        other_fill = _fill_item(window, other)
+        before, other_before = plots[key], plots[other]
+        monkeypatch.setattr(ExtensionConfigDialog, "exec", configure)
+        _legend_click(window, monkeypatch, key, "Configure...")
+        assert plots[key][-1] != before[-1]
+        np.testing.assert_array_equal(plots[other], other_before)
+        assert _fill_item(window, other) is other_fill
+        own_fill = _fill_item(window, key)
+        assert own_fill._fill is not None
+        np.testing.assert_array_equal(own_fill._fill.first, plots[f"{plugin.name()}_upper"])
+        np.testing.assert_array_equal(own_fill._fill.second, plots[f"{plugin.name()}_lower"])
+        _legend_click(window, monkeypatch, key)
+        assert not own_fill.isVisible() and other_fill.isVisible()
+        assert not drawn[key][SeriesRender].item.isVisible() and drawn[other][SeriesRender].item.isVisible()
+        _legend_click(window, monkeypatch, key, "Remove")
+        assert all(f"{plugin.name()}_{band}" not in drawn for band in daily_plots)
+        assert own_fill.scene() is None and _fill_item(window, other) is other_fill
+        _select_bollinger(monkeypatch, plugin)
+        add.click()
+        assert _fill_item(window, key).isVisible()
 
 
 def test_per_bar_colors_crossings_gaps_and_no_same_color_seam(render_window: MainWindow) -> None:

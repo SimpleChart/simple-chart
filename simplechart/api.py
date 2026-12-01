@@ -32,7 +32,8 @@ a tuple of keys from that dict. Dialog-added indicators default to one
 instance per registered name. Return keys such as ("days",) to distinguish
 instances by settings. ChoiceParam and FloatParam compare by value.
 Render keys must start with the extension's name.
-A returned extension_name must be the answering extension's registered name as a plain str.
+A returned extension_name must match the answering extension's registered name. String subclasses such as StrEnum are accepted.
+Registration rejects names owned by another module and permits a module to register its own name again.
 Line series and fill boundaries align one value per loaded bar. When an
 extension's drawing data causes a failure, the host turns off the extension
 for the session and clears its drawings.
@@ -59,7 +60,7 @@ MINIMAL EXAMPLE — a 20-day simple moving average
 
     from typing import Any
     import numpy as np
-    from simplechart.api import ChartExtension, OHLCVSeries, bars_for_n_days, register_extension
+    from simplechart.api import ChartExtension, OHLCVSeries, PeriodUnit, register_extension
 
     class MySMA(ChartExtension):
 
@@ -72,17 +73,20 @@ MINIMAL EXAMPLE — a 20-day simple moving average
         def default_params(self) -> dict[str, Any]:
             return {"days": 20, "color": "#00BFFF"}
 
+        def period_unit(self) -> PeriodUnit:
+            return PeriodUnit.DAYS
+
+        def lookback_periods(self, params: dict[str, Any]) -> int | None:
+            return int(params["days"])
+
         def compute(
             self,
             series: OHLCVSeries,
             params: dict[str, Any],
         ) -> dict[str, np.ndarray]:
-            period = bars_for_n_days(int(params["days"]), series.timeframe)
-            closes = np.array([bar.close for bar in series.bars], dtype=float)
-            result = np.full(len(closes), np.nan)
-            for i in range(period - 1, len(closes)):
-                result[i] = closes[i - period + 1 : i + 1].mean()
-            return {f"my_sma_{params['days']}": result}
+            days = int(params["days"])
+            view = self.period_view(series, params)
+            return {f"my_sma_{days}": view.rolling(days, lambda windows: windows.mean(axis=1))}
 
     register_extension(MySMA)
 
@@ -145,6 +149,12 @@ previous close, keeping the live row's gap constraints. Pass a formula
 taking a PeriodView to smooth_intraday(formula, view, series) to blend
 from its previous-close value on intraday charts.
 
+intraday_session_dates(timestamps_ms, symbol, daily_bars) returns a NumPy
+date per intraday timestamp. Pass oldest-first UTC milliseconds and daily
+reference bars. Futures and crypto dates without a daily row roll forward
+to the next available row. Dates after the newest daily row keep their
+original session date. Other symbols use Eastern calendar dates.
+
 legend_label(series_key, params) defaults to the series key and controls
 labels created by the default render method.
 
@@ -190,7 +200,9 @@ EXPORTS
   get_extension                Instantiate a registered extension
   OHLCVSeries                  Bar series type passed to compute()
   Bar                          Single OHLCV bar
-  bars_for_n_days              Convert a day count to a bar count for a timeframe
+  Timeframe                    Chart timeframe enum
+  bars_for_n_days              Estimate bars from days, timeframe and optional symbol
+  intraday_session_dates       Map intraday timestamps to their daily sessions
   timestamp_ms_to_bar_index    Convert a UTC ms timestamp to a bar index
   series_arrays                Read-only NumPy arrays of a series' timestamps,
                                prices and volumes, built once per series and
@@ -249,11 +261,13 @@ from data.models import (
     Bar,                          # single OHLCV bar
     ChartExtensionStoreRecord,    # opaque plugin-owned persistence record
     OHLCVSeries,                  # full bar series passed to compute()
+    Timeframe,                    # chart timeframe enum
 )
 from data.calendar import (
-    bars_for_n_days,           # bars_for_n_days(days, timeframe) -> int
+    bars_for_n_days,           # bars_for_n_days(days, timeframe, symbol=None) -> int
     timestamp_ms_to_bar_index, # timestamp_ms_to_bar_index(ts_ms, series) -> int
 )
+from data.session import intraday_session_dates
 
 
 __all__: list[str] = [
@@ -289,10 +303,12 @@ __all__: list[str] = [
     "RENDER_CHART",
     "SeriesArrays",
     "SeriesRender",
+    "Timeframe",
     "ToolIconLine",
     "ToolIconSpec",
     "VerticalLineRender",
     "bars_for_n_days",
+    "intraday_session_dates",
     "register_extension",
     "register_store_handler",
     "series_arrays",

@@ -18,6 +18,7 @@ from simplechart.api import (
     ChoiceParam,
     LINE_STYLE_OPTIONS,
     OHLCVSeries,
+    Timeframe,
     VerticalLineRender,
     bars_for_n_days,
     register_extension,
@@ -144,9 +145,9 @@ register_extension(FiveDayMarkerIndicator)
 
 
 def _marker_index(series: OHLCVSeries) -> int | None:
-    if series.timeframe.value == "weekly":
+    if series.timeframe == Timeframe.WEEKLY:
         return None
-    period = bars_for_n_days(_DAYS, series.timeframe)
+    period = bars_for_n_days(_DAYS, series.timeframe, series.symbol)
     marker_index = len(series.bars) - period
     if marker_index < 0:
         return None

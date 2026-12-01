@@ -41,7 +41,7 @@ class SMAIndicator(ChartExtension):
         return {
             "days": 50,
             **_line_params("#00BFFF"),
-            "smooth_intraday": False,
+            "smooth_intraday": True,
         }
 
     def period_unit(self) -> PeriodUnit:
@@ -67,7 +67,7 @@ class SMAIndicator(ChartExtension):
 
         values = (
             smooth_intraday(formula, view, series)
-            if params.get("smooth_intraday", False)
+            if params["smooth_intraday"]
             else formula(view)
         )
         return {f"sma_{days}": values}

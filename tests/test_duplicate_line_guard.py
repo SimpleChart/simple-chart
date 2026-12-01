@@ -73,7 +73,7 @@ def test_main_window_rejects_duplicate_add_even_with_smoothing_enabled(
     def accept(dialog: ExtensionConfigDialog) -> QDialog.DialogCode:
         assert list(dialog.result_params())[-2:] == ["line_style", "smooth_intraday"]
         checkbox = dialog.findChild(QCheckBox)
-        assert checkbox is not None and not checkbox.isChecked()
+        assert checkbox is not None
         checkbox.setChecked(bool(window._state.extensions))
         return QDialog.DialogCode.Accepted
 

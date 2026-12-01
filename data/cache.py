@@ -23,6 +23,7 @@ import sqlite3
 from collections.abc import Collection, Mapping
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
+from threading import Event
 from typing import Any
 
 from data.adjustment import BasisChange, BasisChangeChoice, BasisChangeRecord
@@ -40,7 +41,9 @@ from data.models import (
 )
 from data.timestamps import ms_to_datetime
 from data.session import (
+    SessionKind,
     is_regular_session_timestamp,
+    session_kind,
     uses_regular_equity_session,
 )
 from data.provider.config import ProviderConnection
@@ -49,7 +52,26 @@ from data.provider.registry import ProviderRegistry
 
 # Path to the DDL file, relative to this module.
 _SCHEMA_PATH = Path(__file__).parent / "schema.sql"
+# Once OHLCV is present it is kept until the provider's row arrives or the
+# history is reset. A row with only retry_after defers the next 5m request.
+_TEMPORARY_DAILY_BARS_DDL = """
+CREATE TABLE IF NOT EXISTS temporary_daily_bars (
+    cache_namespace TEXT NOT NULL,
+    symbol          TEXT NOT NULL,
+    timestamp       INTEGER NOT NULL,
+    retry_after     INTEGER NOT NULL,
+    open            REAL,
+    high            REAL,
+    low             REAL,
+    close           REAL,
+    volume          INTEGER,
+
+    PRIMARY KEY (cache_namespace, symbol, timestamp)
+)
+"""
+_MIN_TIMESTAMP_MS = -(2**63)
 _MAX_TIMESTAMP_MS = 2**63 - 1
+_DAY_MS = 86_400_000
 _BASIS_CHANGE_CHOICE_SETTING = "basis_change_choice"
 _SPLIT_ONLY_MIGRATION_SETTING = "split_only_bar_cache_migrated"
 _SHOW_LAST_PRICE_LINE_SETTING = "show_last_price_line"
@@ -64,6 +86,11 @@ class BarCorrectionError(UserFacingError, ValueError):
 
 class IdenticalCorrectionError(BarCorrectionError):
     """A bar correction whose values all match the provider bar."""
+
+
+class TemporaryDailyBar(Bar):
+    # Bar equality includes the concrete type, so identical provider values still redraw.
+    __slots__ = ()
 
 
 class Cache:
@@ -108,6 +135,8 @@ class Cache:
         self._init_provider_connections()
         self._migrate_asset_reference_source()
         self._migrate_split_only_bar_cache()
+        # Last, so a failed startup leaves an existing database unchanged.
+        self._conn.execute(_TEMPORARY_DAILY_BARS_DDL)
 
     def _migrate_bars_cache_namespace(self) -> None:
         columns = {
@@ -318,8 +347,7 @@ class Cache:
 
         Bars are returned oldest-first (ORDER BY timestamp ASC).
         """
-        cursor = self._conn.execute(
-            """
+        query = """
             SELECT
                 bars.timestamp,
                 COALESCE(bar_corrections.open, bars.open) AS open,
@@ -333,7 +361,8 @@ class Cache:
                 bars.close AS raw_close,
                 bars.volume AS raw_volume,
                 bars.vwap,
-                bar_corrections.timestamp AS correction_timestamp
+                bar_corrections.timestamp AS correction_timestamp,
+                0 AS temporary
             FROM bars
             LEFT JOIN bar_corrections USING (
                 cache_namespace, symbol, timeframe, timestamp
@@ -343,13 +372,24 @@ class Cache:
               AND bars.timeframe = ?
               AND bars.timestamp >= ?
               AND bars.timestamp <= ?
-            ORDER BY bars.timestamp ASC
-            """,
-            (cache_namespace, symbol, timeframe.value, start_ts_ms, end_ts_ms),
+        """
+        parameters: tuple[str | int, ...] = (
+            cache_namespace, symbol, timeframe.value, start_ts_ms, end_ts_ms,
         )
+        if timeframe == Timeframe.DAILY:
+            # Provider writes remove temporary rows for the same UTC date.
+            query += """
+                UNION ALL
+                SELECT timestamp, open, high, low, close, volume,
+                       open, high, low, close, volume, NULL, NULL, 1
+                FROM temporary_daily_bars
+                WHERE cache_namespace = ? AND symbol = ?
+                  AND timestamp BETWEEN ? AND ? AND open IS NOT NULL
+            """
+            parameters += (cache_namespace, symbol, start_ts_ms, end_ts_ms)
         return [
-            _row_to_effective_bar(row)
-            for row in cursor
+            _row_to_bar(row, TemporaryDailyBar) if row["temporary"] else _row_to_effective_bar(row)
+            for row in self._conn.execute(query + " ORDER BY timestamp ASC", parameters)
         ]
 
     def get_raw_bars(
@@ -381,6 +421,8 @@ class Cache:
         symbol: str,
         timeframe: Timeframe,
         bars: list[Bar],
+        *,
+        replace_futures_tail_from: datetime | None = None,
     ) -> None:
         """
         Insert or replace bars in the cache.
@@ -393,7 +435,27 @@ class Cache:
         performance. Inserting bars one-by-one with auto-commit would be
         significantly slower for large fetches.
         """
+        futures_daily = timeframe == Timeframe.DAILY and session_kind(symbol) == SessionKind.FUTURES
+        futures_dates: dict[int, Bar] = {}
+        if futures_daily:
+            for bar in bars:
+                day = _datetime_to_ms(bar.timestamp) // _DAY_MS * _DAY_MS
+                if ms_to_datetime(day).weekday() < 5:
+                    futures_dates[day] = bar
+            bars = list(futures_dates.values())
         with self._conn:
+            if futures_daily:
+                # A stale key can hide the finished session's temporary bar.
+                ranges = (
+                    [(_datetime_to_ms(replace_futures_tail_from), _MAX_TIMESTAMP_MS)]
+                    if replace_futures_tail_from is not None
+                    else [(day, day + _DAY_MS - 1) for day in futures_dates]
+                )
+                self._conn.executemany(
+                    """DELETE FROM bars WHERE cache_namespace = ? AND symbol = ?
+                       AND timeframe = 'daily' AND timestamp BETWEEN ? AND ?""",
+                    ((cache_namespace, symbol, start, end) for start, end in ranges),
+                )
             self._conn.executemany(
                 """
                 INSERT OR REPLACE INTO bars
@@ -417,6 +479,96 @@ class Cache:
                     for bar in bars
                 ],
             )
+            if timeframe == Timeframe.DAILY and bars:
+                self._conn.execute(
+                    """
+                    DELETE FROM temporary_daily_bars AS temporary
+                    WHERE cache_namespace = ? AND symbol = ? AND EXISTS (
+                        SELECT 1 FROM bars
+                        WHERE bars.cache_namespace = temporary.cache_namespace
+                          AND bars.symbol = temporary.symbol AND bars.timeframe = 'daily'
+                          AND bars.timestamp >= unixepoch(date(temporary.timestamp / 1000.0, 'unixepoch')) * 1000
+                          AND bars.timestamp < unixepoch(date(temporary.timestamp / 1000.0, 'unixepoch', '+1 day')) * 1000
+                    )
+                    """,
+                    (cache_namespace, symbol),
+                )
+
+    def prune_futures_daily_bars(self, cache_namespace: str, symbol: str) -> None:
+        with self._conn:
+            self._conn.execute(
+                """
+                DELETE FROM bars
+                WHERE cache_namespace = ? AND symbol = ? AND timeframe = 'daily'
+                  AND (strftime('%w', timestamp / 1000.0, 'unixepoch') IN ('0', '6')
+                       OR EXISTS (
+                           SELECT 1 FROM bars AS newer
+                           WHERE newer.cache_namespace = bars.cache_namespace
+                             AND newer.symbol = bars.symbol AND newer.timeframe = 'daily'
+                             AND newer.timestamp > bars.timestamp
+                             AND newer.timestamp < unixepoch(date(bars.timestamp / 1000.0, 'unixepoch', '+1 day')) * 1000
+                       ))
+                """,
+                (cache_namespace, symbol),
+            )
+
+    def deferred_temporary_daily_dates(self, cache_namespace: str, symbol: str, now_ms: int) -> set[int]:
+        rows = self._conn.execute(
+            """SELECT timestamp FROM temporary_daily_bars
+               WHERE cache_namespace = ? AND symbol = ? AND retry_after > ?""",
+            (cache_namespace, symbol, now_ms),
+        )
+        return {row[0] // _DAY_MS * _DAY_MS for row in rows}
+
+    def store_temporary_daily_bars(
+        self,
+        cache_namespace: str,
+        symbol: str,
+        stamps: list[int],
+        retry_after_ms: int,
+        bars: list[Bar],
+        cancellation: Event | None,
+    ) -> None:
+        by_stamp = {
+            _datetime_to_ms(bar.timestamp): (bar.open, bar.high, bar.low, bar.close, bar.volume)
+            for bar in bars
+        }
+        rows = []
+        for stamp in stamps:
+            day = stamp // _DAY_MS * _DAY_MS
+            rows.append((cache_namespace, symbol, stamp, retry_after_ms, *by_stamp.get(stamp, (None,) * 5),
+                         cache_namespace, symbol, day, day + _DAY_MS))
+        with self._conn:
+            self._conn.executemany(
+                """
+                INSERT INTO temporary_daily_bars
+                    (cache_namespace, symbol, timestamp, retry_after, open, high, low, close, volume)
+                SELECT ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (
+                    SELECT 1 FROM bars
+                    WHERE cache_namespace = ? AND symbol = ? AND timeframe = 'daily'
+                      AND timestamp >= ? AND timestamp < ?
+                )
+                ON CONFLICT(cache_namespace, symbol, timestamp) DO UPDATE SET
+                    retry_after = max(temporary_daily_bars.retry_after, excluded.retry_after),
+                    open = excluded.open, high = excluded.high, low = excluded.low,
+                    close = excluded.close, volume = excluded.volume
+                WHERE temporary_daily_bars.open IS NULL
+                """,
+                rows,
+            )
+            if cancellation is not None and cancellation.is_set():
+                self._conn.rollback()
+
+    def _rewind_temporary_daily_bars(
+        self, cache_namespace: str, symbol: str, boundary_ms: int,
+    ) -> None:
+        self._conn.execute(
+            """
+            DELETE FROM temporary_daily_bars
+            WHERE cache_namespace = ? AND symbol = ? AND timestamp >= ?
+            """,
+            (cache_namespace, symbol, max(_MIN_TIMESTAMP_MS, boundary_ms // _DAY_MS * _DAY_MS)),
+        )
 
     def replace_materialized_bars(
         self,
@@ -510,6 +662,8 @@ class Cache:
         with self._conn:
             for timeframe, boundary_ms in boundaries.items():
                 key = (cache_namespace, symbol, timeframe.value)
+                if timeframe == Timeframe.DAILY:
+                    self._rewind_temporary_daily_bars(cache_namespace, symbol, boundary_ms)
                 self._conn.execute(
                     """
                     DELETE FROM bars
@@ -1283,6 +1437,8 @@ class Cache:
             coverage = self.get_bar_fetch_coverage(cache_namespace, symbol, timeframe)
             for scaled in timeframes:
                 key = (cache_namespace, symbol, scaled.value)
+                if scaled == Timeframe.DAILY:
+                    self._rewind_temporary_daily_bars(cache_namespace, symbol, boundary_ms)
                 self._scale_corrections(
                     key,
                     boundary_ms,
@@ -1938,8 +2094,8 @@ def _ms_to_datetime(ms: int) -> datetime:
     return ms_to_datetime(ms)
 
 
-def _row_to_bar(row: sqlite3.Row) -> Bar:
-    return Bar(
+def _row_to_bar(row: sqlite3.Row, bar_type: type[Bar] = Bar) -> Bar:
+    return bar_type(
         timestamp=_ms_to_datetime(row["timestamp"]),
         open=row["open"],
         high=row["high"],

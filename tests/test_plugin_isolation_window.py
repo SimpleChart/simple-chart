@@ -17,7 +17,7 @@ from typing import Any
 
 import finplot as fplt
 import pytest
-from PyQt6.QtWidgets import QLabel, QMenu
+from PyQt6.QtWidgets import QLabel, QMenu, QToolButton
 
 import app.controller as controller_module
 from app.controller import MainWindow
@@ -36,7 +36,8 @@ from plugin_faults import (
 )
 from realistic_errors import assert_secret_absent
 from simplechart.extensions._guard import is_disabled
-from simplechart.plugins import load_plugin_directory
+from simplechart.extensions._store_registry import all_store_handlers
+from simplechart.plugins import load_plugin_directory, load_plugins
 from ui_text import widget_text
 
 
@@ -674,3 +675,50 @@ def test_plugin_failing_at_import_is_skipped_and_the_app_starts(
     for text in (widget_text(window), caplog.text):
         assert_secret_absent(text)
         assert "exploded" not in text
+
+
+def test_startup_clashes_keep_built_in_menu_render_and_store(
+    provider_registry: ProviderRegistry, qtbot: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from indicators.avwap import avwap_anchor_key
+    from indicators.avwap.anchor_store import AvwapAnchorStore
+
+    plugins = tmp_path / "plugins"
+    for name in ("sma", "avwap"):
+        write_plugin(plugins, name, fault_plugin_source(name=name, label="Refused Label"))
+    stores = all_store_handlers()
+    load_plugins(user_plugin_dir=plugins)
+
+    window = _window(provider_registry, qtbot, tmp_path, monkeypatch)
+    qtbot.waitUntil(lambda: bool(_notice_dialogs(window)), timeout=3000)
+    assert [_dialog_text(dialog) for dialog in _notice_dialogs(window)] == [
+        "Plugin 'avwap.py' was skipped because its name is already used by 'Anchored VWAP'.\n"
+        "Plugin 'sma.py' was skipped because its name is already used by 'Daily Simple Moving Average'.",
+    ]
+    assert all_store_handlers() == stores
+    (store,) = [
+        handler for _, handler in window._extension_store._handlers if isinstance(handler, AvwapAnchorStore)
+    ]
+
+    window._state.symbol = "XBI"
+    window._state.timeframe = Timeframe.DAILY
+    daily = [
+        Bar(_FIRST + timedelta(days=i), 100.0, 101.0, 99.0, 100.5, 1_000)
+        for i in range(60)
+    ]
+    anchor_ms = int(daily[5].timestamp.timestamp() * 1_000)
+    saved = window._cache.put_extension_record("avwap.anchors", "XBI", anchor_ms, {
+        "label": "Saved Anchor", "color": "#0044aa", "line_width": 1.0, "line_style": "solid", "show_anchor": True,
+    })
+    window._on_fetch_done(OHLCVSeries("XBI", Timeframe.DAILY, daily))
+    assert window._cache.get_extension_records("avwap.anchors", "XBI") == [saved]
+    (anchor,) = store.anchors()
+    assert anchor.anchor_id == saved.record_id
+    assert window._chart.legend.extension_text(avwap_anchor_key(anchor)) == "AVWAP Saved Anchor"
+    offered = _menu_picks(monkeypatch, None)
+    add = window._chart.legend.findChild(QToolButton, "addIndicatorButton")
+    assert add is not None
+    add.click()
+    assert "Daily Simple Moving Average" in offered and "Refused Label" not in offered
+    assert window._chart.legend.extension_text("sma_20") == "Daily SMA 20"
+    assert "sma_20" in window._chart.plot_manager.active_series_keys()

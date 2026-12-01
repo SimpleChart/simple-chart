@@ -17,6 +17,7 @@ import sqlite3
 import threading
 from collections.abc import Callable, Iterator
 from datetime import UTC, date, datetime, time, timedelta, tzinfo
+from functools import partial
 from pathlib import Path
 from typing import Any, ClassVar, Self
 from zoneinfo import ZoneInfo
@@ -2884,6 +2885,7 @@ def test_close_dismisses_search_popup_and_waits_for_all_five_jobs(
     provider = _SourceProvider(Timeframe.MIN5, paged=False)
     gates = {name: _Gate() for name in ("upcoming", "history", "profile", "news", "search")}
     threads: dict[str, QThread] = {}
+    finished: list[str] = []
 
     def hold(name: str) -> None:
         gate = gates[name]
@@ -2945,8 +2947,11 @@ def test_close_dismisses_search_popup_and_waits_for_all_five_jobs(
         assert not dialog.isVisible()
         assert not window._close_finalized
         for name in ("upcoming", "profile", "news", "search"):
-            with qtbot.waitSignal(threads[name].finished):
-                gates[name].release.set()
+            # waitSignal would disconnect from a thread the app deletes as it
+            # finishes, which can crash the process.
+            threads[name].finished.connect(partial(finished.append, name))
+            gates[name].release.set()
+            qtbot.waitUntil(lambda: name in finished)
             qtbot.wait(0)
             assert not window._close_finalized
         gates["history"].release.set()

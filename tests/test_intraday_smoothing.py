@@ -75,12 +75,8 @@ def test_smoothing_uses_session_elapsed_fraction_and_previous_daily_value(
     series = OHLCVSeries(_SYMBOL, timeframe, bars)
     indicator = get_extension(name)
     key = f"{name}_2"
-    params = {"days": 2, "_daily_bars": daily}
+    params = {"days": 2, "_daily_bars": daily, "smooth_intraday": False}
     live = indicator.compute(series, params)[key]
-    assert indicator.default_params().get("smooth_intraday") is False
-    np.testing.assert_array_equal(
-        indicator.compute(series, params | {"smooth_intraday": False})[key], live,
-    )
     np.testing.assert_allclose(live, (
         [13, 24, 17, 32, 29, 26, 41.5, np.nan] if name == "sma"
         else [13, 80 / 3, 52 / 3, 316 / 9, 280 / 9, 244 / 9, 1162 / 27, np.nan]
@@ -115,7 +111,7 @@ def test_smoothing_keeps_key_but_does_not_change_daily_or_weekly_values(
     daily = [_daily(date(2025, 11, 17) + timedelta(days=i), 10 + i) for i in range(5)]
     series = OHLCVSeries(_SYMBOL, timeframe, daily if timeframe == Timeframe.DAILY else daily[:1])
     indicator = get_extension(name)
-    params = {"days": 2, "_daily_bars": daily}
+    params = {"days": 2, "_daily_bars": daily, "smooth_intraday": False}
     key = f"{name}_2"
     regular = indicator.render(series, params).series
     smoothed = indicator.render(series, params | {"smooth_intraday": True}).series
@@ -145,14 +141,16 @@ def test_main_window_smoothing_reaches_daily_value_at_current_early_close(
     first, last = plots["sma_2"]
     assert first == pytest.approx(12 + 6 * 15 / 210)
     daily_series = OHLCVSeries(_SYMBOL, Timeframe.DAILY, [*daily, _daily(early_close, 32)])
-    assert last == get_extension("sma").compute(daily_series, {"days": 2})["sma_2"][-1]
+    assert last == get_extension("sma").compute(
+        daily_series, {"days": 2, "smooth_intraday": False},
+    )["sma_2"][-1]
 
 
 def test_main_window_configures_smoothing_on_the_existing_sma_line(
     qtbot: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     window = _window(qtbot, tmp_path / "chart.db", monkeypatch, _AdjustedSource(None))
-    sma = ChartExtensionState("sma", {"days": 50, "color": "#123456"})
+    sma = ChartExtensionState("sma", {"days": 50, "color": "#123456", "smooth_intraday": False})
     window._state.extensions = [sma]
     window._state.symbol = _SYMBOL
     window._state.timeframe = Timeframe.MIN30

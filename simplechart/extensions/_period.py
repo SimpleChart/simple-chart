@@ -1,5 +1,5 @@
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from enum import Enum
 from typing import cast
@@ -8,7 +8,17 @@ import numpy as np
 
 from data.calendar import session_date_anchor
 from data.models import Bar, OHLCVSeries, Timeframe
-from data.session import MARKET_TIMEZONE, REGULAR_SESSION_MINUTES, REGULAR_SESSION_OPEN
+from data.session import (
+    MARKET_TIMEZONE,
+    REGULAR_SESSION_MINUTES,
+    REGULAR_SESSION_OPEN,
+    SessionKind,
+    assign_session_dates,
+    daily_session_dates,
+    regular_session_close,
+    session_blend_fractions,
+    session_kind,
+)
 from simplechart.extensions._series_arrays import series_arrays
 
 
@@ -31,10 +41,13 @@ class PeriodView:
     current: np.ndarray
     contiguous_from: np.ndarray
     unbroken: np.ndarray
+    _session_dates: np.ndarray | None = field(default=None, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         for array in (self.history, self.counts, self.current, self.contiguous_from, self.unbroken):
             array.setflags(write=False)
+        if self._session_dates is not None:
+            self._session_dates.setflags(write=False)
 
     def ready(self, prior: int) -> np.ndarray:
         return cast(np.ndarray, self.counts - self.contiguous_from >= prior)
@@ -61,7 +74,7 @@ class PeriodView:
         current = np.full(len(counts), np.nan)
         ready = self.counts > self.contiguous_from
         current[ready] = self.history[counts[ready]]
-        return PeriodView(self.history, counts, current, self.contiguous_from, self.unbroken)
+        return PeriodView(self.history, counts, current, self.contiguous_from, self.unbroken, self._session_dates)
 
 
 def build_period_view(
@@ -77,9 +90,7 @@ def build_period_view(
             np.zeros(len(closes), dtype=np.intp), np.ones(len(closes), dtype=bool),
         )
 
-    daily_dates = np.array(
-        [bar.timestamp.astimezone(UTC).date() for bar in daily_bars], dtype="datetime64[D]",
-    )
+    daily_dates = daily_session_dates(daily_bars)
     history = np.fromiter((bar.close for bar in daily_bars), dtype=float, count=len(daily_bars))
     if series.timeframe == Timeframe.WEEKLY:
         last_by_week = {
@@ -100,10 +111,16 @@ def build_period_view(
         return _project_days(daily_dates, history, sample_dates, current)
 
     samples = series_arrays(series)
-    sample_dates = _sample_session_times(samples.timestamps_ms).astype("datetime64[D]")
+    kind = session_kind(series.symbol)
+    local_times = kind.wall_times(samples.timestamps_ms)
+    sample_dates = kind.dates(local_times)
+    assigned_dates = (
+        None if kind == SessionKind.EASTERN else assign_session_dates(kind, sample_dates, daily_dates)
+    )
     return _project_days(
         daily_dates, history, sample_dates, samples.close,
-        known_session_dates=np.unique(sample_dates), reference_start=reference_start,
+        known_session_dates=kind.observed_dates(local_times, sample_dates),
+        reference_start=reference_start, assigned_dates=assigned_dates,
     )
 
 
@@ -115,7 +132,10 @@ def _project_days(
     *,
     known_session_dates: np.ndarray | None = None,
     reference_start: date | None = None,
+    assigned_dates: np.ndarray | None = None,
 ) -> PeriodView:
+    # Before the next available daily date, the raw and assigned dates
+    # have the same insertion point. Gaps are evaluated on the raw dates.
     counts = np.searchsorted(daily_dates, sample_dates, side="left")
     counts[np.isnat(sample_dates)] = 0
     contiguous_from = np.zeros(len(counts), dtype=np.intp)
@@ -130,7 +150,7 @@ def _project_days(
             contiguous_from[~unbroken] = np.searchsorted(
                 daily_dates, missing[previous_gap[~unbroken]], side="right",
             )
-    return PeriodView(history.view(), counts, current.view(), contiguous_from, unbroken)
+    return PeriodView(history.view(), counts, current.view(), contiguous_from, unbroken, assigned_dates)
 
 
 def smooth_intraday(
@@ -145,12 +165,33 @@ def smooth_intraday(
     if bar_minutes is None:
         return live
 
-    local_times = _sample_session_times(series_arrays(series).timestamps_ms)
-    sample_dates = local_times.astype("datetime64[D]")
+    timestamps_ms = series_arrays(series).timestamps_ms
+    kind = session_kind(series.symbol)
+    if kind == SessionKind.EASTERN:
+        fractions = _regular_blend_fractions(timestamps_ms, bar_minutes)
+    else:
+        dates = view._session_dates
+        if dates is None:
+            dates = kind.dates(kind.wall_times(timestamps_ms))
+        fractions = session_blend_fractions(kind, timestamps_ms, dates, bar_minutes, datetime.now(kind.zone))
+
+    previous = view.prior_close()
+    anchors = np.where(np.isnan(previous.current), np.nan, formula(previous))
+    # Use the live value at the close to avoid rounding in the blend.
+    return np.where(
+        (fractions == 1) & np.isfinite(anchors),
+        live,
+        anchors + fractions * (live - anchors),
+    )
+
+
+def _regular_blend_fractions(timestamps_ms: np.ndarray, bar_minutes: int) -> np.ndarray:
+    local_times = SessionKind.EASTERN.wall_times(timestamps_ms)
+    sample_dates = SessionKind.EASTERN.dates(local_times)
     sessions, first, session_index = np.unique(
         sample_dates, return_index=True, return_inverse=True,
     )
-    last = np.r_[first[1:] - 1, len(live) - 1]
+    last = np.r_[first[1:] - 1, len(timestamps_ms) - 1]
     open_minutes = REGULAR_SESSION_OPEN.hour * 60 + REGULAR_SESSION_OPEN.minute
     bar_ends = (local_times - sample_dates) / np.timedelta64(1, "m") - open_minutes + bar_minutes
     today_date = datetime.now(MARKET_TIMEZONE).date()
@@ -162,29 +203,9 @@ def smooth_intraday(
     )
     session_lengths[sessions == today] = _regular_session_minutes(today_date)
 
-    previous = view.prior_close()
-    anchors = np.where(np.isnan(previous.current), np.nan, formula(previous))
-    fractions = np.clip(bar_ends / session_lengths[session_index], 0, 1)
-    # Use the live value at the close to avoid rounding in the blend.
-    return np.where(
-        (fractions == 1) & np.isfinite(anchors),
-        live,
-        anchors + fractions * (live - anchors),
-    )
-
-
-def _sample_session_times(timestamps_ms: np.ndarray) -> np.ndarray:
-    import pandas as pd
-
-    times_et = pd.to_datetime(timestamps_ms, unit="ms", utc=True).tz_convert(MARKET_TIMEZONE)
-    return cast(np.ndarray, times_et.tz_localize(None).to_numpy(dtype="datetime64[ms]"))
+    return cast(np.ndarray, np.clip(bar_ends / session_lengths[session_index], 0, 1))
 
 
 def _regular_session_minutes(session_date: date) -> int:
-    weekday = session_date.weekday()
-    # The Friday after the fourth Thursday falls on November 23 through 29.
-    if session_date.month == 11 and 23 <= session_date.day <= 29 and weekday == 4:
-        return 210
-    if weekday < 4 and (session_date.month, session_date.day) in ((7, 3), (12, 24)):
-        return 210
-    return REGULAR_SESSION_MINUTES
+    close = regular_session_close(session_date)
+    return (close.hour - REGULAR_SESSION_OPEN.hour) * 60 + close.minute - REGULAR_SESSION_OPEN.minute

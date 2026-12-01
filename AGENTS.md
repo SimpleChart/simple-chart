@@ -28,15 +28,19 @@ Data → Indicator engine → Charting (finplot) → Glue/orchestration
 
 - **AVWAP** — Anchored VWAP: volume-weighted average price anchored to a
   specific bar (UTC ms timestamp, never a bar index).
-- **Day-based indicator** — settings are in trading days. It is calculated
-  from daily bars. On an intraday chart it shows the daily value as of each
-  bar, using that bar's price as today's close so far. At every day's close it
-  matches the daily chart exactly. SMA, EMA and RSI are day-based.
-- **Period-based indicator** — settings are in bars of the chart's timeframe
-  (the Webull/TradingView convention). None exists; one is built only when the
-  user deliberately creates it.
-- **Trading day** — one exchange session. A half day counts as one trading
-  day; closures and weekends are skipped.
+- **Day-based indicator (Days)** — settings count trading sessions and use
+  daily closes. On an intraday chart each bar's close stands in for the
+  session's close. The closing bar matches the Daily chart when their closes
+  agree. Futures and crypto dates without a daily row roll forward to the
+  next daily row when available. Each weekly bar uses its week's last daily
+  close. Daily SMA, Daily EMA and Daily RSI use Days.
+- **Period-based indicator (Bars)** — settings count bars of the chart's
+  timeframe. Simple Moving Average uses Bars, so its span changes with the
+  timeframe.
+- **Trading day** — an Eastern calendar date for most symbols, a session
+  starting at 18:00 ET for futures (`=F`), or a UTC calendar date for
+  crypto pairs quoted in USD, EUR, GBP, JPY, CAD or AUD. A half day counts
+  as one day. Crypto trades every day.
 - **`_kernel.py`** — pure numeric kernel file eligible for mypyc compilation.
   Lives inside its indicator's directory (e.g. `indicators/ema/_kernel.py`).
   Accepts and returns numpy arrays; no I/O. Only reach for a kernel when the
@@ -156,17 +160,20 @@ material when useful, but do not treat them as automatic dependencies.
 
 `simplechart.api` is the stable public import path for extension authors
 (indicators and tools). It re-exports everything a plugin needs:
-`ChartExtension`, `ChoiceParam`, `LINE_STYLE_OPTIONS`, `RENDER_CHART`,
+`ChartExtension`, `ChoiceParam`, `FloatParam`, `LINE_STYLE_OPTIONS`, `RENDER_CHART`,
 `SeriesRender`, `HorizontalSegmentRender`, `VerticalLineRender`,
+`HorizontalLineRender`, `PolylineRender`, `AxisPriceLabelRender`,
+`FillBetweenRender`, `ToolIconLine`, `ToolIconSpec`,
 `MarkerRender`, `ChartExtensionRender`, `ChartEvent`, `ChartExtensionAction`,
 `ChartExtensionMutation`, `ChartExtensionConfig`, `ChartExtensionAddMode`,
 `HitTestResult`, `DragSession`, `DrawingSession`, `DrawingToolResult`,
 `register_extension`, `register_store_handler`, `all_extensions`,
-`get_extension`, `OHLCVSeries`, `Bar`, `ChartExtensionStoreRecord`,
+`get_extension`, `OHLCVSeries`, `Bar`, `Timeframe`, `ChartExtensionStoreRecord`,
 `ChartExtensionStoreContext`, `ChartExtensionStoreHandler`, `DrawingStore`,
-`AxisPolicy`, `bars_for_n_days`, `timestamp_ms_to_bar_index`,
-`SeriesArrays`, and `series_arrays`. `ChartExtension` is the single base
-class for both indicators and tools.
+`AxisPolicy`, `bars_for_n_days`, `intraday_session_dates`, `timestamp_ms_to_bar_index`,
+`SeriesArrays`, `series_arrays`, `PeriodUnit`, `PeriodView`, and
+`smooth_intraday`. `ChartExtension` is the single base class for both
+indicators and tools.
 
 Internal package paths (`simplechart.extensions._base`,
 `simplechart.extensions._registry`, etc.) are not part of the public

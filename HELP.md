@@ -82,30 +82,62 @@ of time so each segment is weighted exactly the same.
 ## Indicators
 
 Simple Chart indicators are designed to preserve higher-timeframe context while
-you inspect lower-timeframe detail. Several indicators are intentionally
-day-based or timestamp-based instead of simple "number of bars on the current
-screen" calculations.  For example, the 5-day moving average should always be 5-days
-even when viewing intraday timeframes.
+you inspect lower-timeframe detail. An indicator's period counts one of two
+things:
+
+- **Days** counts trading days, so it means the same thing on every timeframe.
+  A 5-day moving average is always 5 days, even on an intraday chart. These
+  indicators have "Daily" in their names. A futures day starts at 6 p.m.
+  Eastern. Crypto pairs quoted in USD, EUR, GBP, JPY, CAD or AUD use UTC days,
+  including weekends. Other symbols use Eastern dates.
+- **Bars** counts the candles on the chart, so the span changes when you switch
+  timeframes. Twenty bars is 20 days on a daily chart and 100 minutes on a 5m
+  chart.
+
+You can use both kinds on the same chart.
+
+If the provider's daily candle is missing after a session ends, Simple Chart
+can build a temporary candle from complete 5m data. The Daily chart, day-based
+indicators, and pivots use it until the provider's daily candle arrives.
+
+### Daily Simple Moving Average
+
+The Daily Simple Moving Average is calculated from daily closes. On an intraday
+chart, the line moves gradually toward today's value during the session. At
+each day's close it matches the Daily chart when the closing prices agree. On
+futures they can differ, because the daily close is often not the last price
+traded.
+
+For example, `50` Days is a 50 trading-day average whether you are viewing daily
+candles or a 5m chart.
 
 ### Simple Moving Average
 
-The Simple Moving Average uses trading days, not raw chart periods.
+The Simple Moving Average uses the closes of the candles on the chart. On the
+Daily chart it is the same line as a Daily Simple Moving Average of the same
+length; on other timeframes the two differ.
 
-For example, a `50` SMA means a 50 trading-day average. On a daily chart that is
-50 daily bars. On an intraday chart, Simple Chart converts 50 trading days into
-the appropriate number of intraday bars.
+### Daily EMA and Daily RSI
 
-This keeps the SMA anchored to the same market price across timeframes. A
-50-day SMA remains a 50-day SMA whether you are viewing daily candles or a 5m
-chart.
+The Daily Exponential Moving Average and the Daily Relative Strength Index (RSI)
+count trading days in the same way as the Daily Simple Moving Average.
 
+### Smooth Intraday
 
-### Pivot Points
+Smooth Intraday blends the line gradually from the previous day's value to
+today's over the session. It is on by default for Daily SMA and off by default
+for Daily EMA. You can change it for each line in Configure. With it off, each
+candle's close stands in for that day's close, so the line can step when a new
+day begins.
 
-Pivot Points are calculated from prior **daily** price action and then displayed on
-the active chart.
+Futures blend from 6 p.m. to 5 p.m. Eastern and crypto blends over the UTC day.
+If several dates roll into one daily candle, the blend spans those dates.
 
-This means the levels remain fixed to their respective levels when switching into intraday timeframes.
+### Daily Pivot Points
+
+Daily Pivot Points are calculated from prior **daily** price action and then
+displayed on the active chart. The levels stay the same when you switch between
+daily and intraday timeframes. They are not drawn on weekly charts.
 
 Available methods include standard, Fibonacci, and Camarilla pivots.
 

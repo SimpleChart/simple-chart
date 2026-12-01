@@ -17,7 +17,8 @@ Intraday history limits (Yahoo Finance):
 import logging
 import math
 from concurrent.futures import ThreadPoolExecutor
-from datetime import UTC, date, datetime, timedelta
+from dataclasses import replace
+from datetime import UTC, date, datetime, time, timedelta
 from numbers import Real
 from typing import Any, Never, cast
 from urllib.parse import urlsplit
@@ -48,7 +49,7 @@ from data.provider.base import (
     ProviderUnreachableError,
     UnsupportedTimeframeError,
 )
-from data.session import MARKET_TIMEZONE
+from data.session import MARKET_TIMEZONE, SessionKind, futures_weekday, session_kind
 
 
 yf.config.debug.hide_exceptions = False
@@ -130,13 +131,34 @@ class YFinanceProvider(DataProvider):
         if df.empty:
             return []
 
-        return _rows_to_bars(
+        bars = _rows_to_bars(
             df,
             drop_flat_zero_volume_placeholders=timeframe in (
                 Timeframe.DAILY,
                 Timeframe.WEEKLY,
             ),
         )
+        if timeframe == Timeframe.DAILY and session_kind(symbol) == SessionKind.FUTURES and bars:
+            last_day = bars[-1].timestamp.date()
+            session_day = futures_weekday(last_day)
+            if session_day == last_day and bars[-1].timestamp == _normalize_timestamp(df.index[-1]):
+                metadata = ticker.get_history_metadata()
+                market_time = metadata.get("regularMarketTime")
+                trade = (
+                    _normalize_timestamp(market_time)
+                    if isinstance(market_time, pd.Timestamp) and not pd.isna(market_time)
+                    else _optional_timestamp(market_time)
+                )
+                if (
+                    metadata.get("lastTrade") is not None
+                    and trade is not None
+                    and last_day == trade.astimezone(MARKET_TIMEZONE).date()
+                ):
+                    session_day = futures_weekday(SessionKind.FUTURES.date(trade))
+            if session_day != last_day:
+                stamp = datetime.combine(session_day, time.min, tzinfo=MARKET_TIMEZONE).astimezone(UTC)
+                bars[-1] = replace(bars[-1], timestamp=stamp)
+        return bars
 
     def fetch_snapshots(self, symbols: list[str]) -> dict[str, MarketSnapshot]:
         requested = _unique_symbols(symbols)

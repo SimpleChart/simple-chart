@@ -115,20 +115,25 @@ from data.adjustment import (
 from data.aggregator import Aggregator
 from data.cache import Cache
 from data.calendar import bars_for_n_days
+from data.errors import describe
 from data.models import Bar, Level1Quote, MarketSnapshot, OHLCVSeries, Timeframe
+from data.temporary_daily import refresh_temporary_daily_bars
 from data.timestamps import ms_to_datetime
 from data.session import (
     DAILY_SETTLEMENT_DELAY,
     MARKET_TIMEZONE,
     REGULAR_SESSION_CLOSE,
     REGULAR_SESSION_OPEN,
+    SessionKind,
     completed_week_start,
+    daily_read_end,
     exchange_day_start as _exchange_day_start,
     daily_session_is_settled,
     expected_last_session_bar_start as _expected_last_session_bar_start,
     is_regular_session_timestamp,
     latest_expected_regular_session as _latest_expected_regular_session,
     regular_session_settled_at as _regular_session_settled_at,
+    session_kind,
     uses_regular_equity_session as _uses_regular_equity_session,
 )
 from data.provider import (
@@ -193,6 +198,19 @@ INITIAL_EXTENSIONS: list[tuple[str, dict[str, Any]]] = [
     ("sma", {"days": 20, "color": "#00CED1", "line_width": 1.0, "line_style": ChoiceParam("solid", LINE_STYLE_OPTIONS)}),  # teal
     ("sma", {"days": 50, "color": "#1E90FF", "line_width": 1.0, "line_style": ChoiceParam("solid", LINE_STYLE_OPTIONS)}),  # blue
 ]
+
+
+def _initial_extension_states() -> list[ChartExtensionState]:
+    states: list[ChartExtensionState] = []
+    for name, params in INITIAL_EXTENSIONS:
+        extension = guarded_extension(name)
+        defaults = (
+            call_extension(name, extension.default_params, check=checked_params)
+            if extension is not None else None
+        )
+        states.append(ChartExtensionState(name=name, params=copy.deepcopy((defaults or {}) | params)))
+    return states
+
 
 # Intraday data is intentionally bounded to keep the initial request and local
 # cache size practical. Daily and weekly history use the fixed start below.
@@ -577,6 +595,9 @@ def _completed_coverage_end(
     endpoint: datetime,
     completed_end: datetime,
 ) -> datetime:
+    revisable_start = _revisable_daily_start(symbol, timeframe, endpoint)
+    if revisable_start is not None:
+        return revisable_start
     if timeframe != Timeframe.DAILY or not _uses_regular_equity_session(symbol):
         return completed_end
     if not daily_session_is_settled(endpoint):
@@ -587,6 +608,14 @@ def _completed_coverage_end(
         session_date,
         endpoint.tzinfo,
     )
+
+
+def _revisable_daily_start(symbol: str, timeframe: Timeframe, endpoint: datetime) -> datetime | None:
+    kind = session_kind(symbol)
+    if timeframe != Timeframe.DAILY or kind == SessionKind.EASTERN:
+        return None
+    day = endpoint.astimezone(kind.zone).date() - timedelta(days=3)
+    return datetime.combine(day, datetime.min.time(), tzinfo=timezone.utc)
 
 
 def _cached_tail_refresh_start(
@@ -1088,6 +1117,8 @@ class _LiveRefreshWorker(QObject):
                         series = None
                     else:
                         history_end = _history_end(request.timeframe, aggregator, now)
+                        if request.timeframe == Timeframe.DAILY:
+                            history_end = daily_read_end(request.symbol, history_end)
                         series = OHLCVSeries(
                             request.symbol,
                             request.timeframe,
@@ -1160,7 +1191,10 @@ def _fetch_older_history(
         want_ms < coverage[0]
         and not _older_history_exhausted(cache, cache_namespace, symbol, native, coverage, floor_ms)
     ):
-        seam = _seam_validation_bars(cache, cache_namespace, symbol, native, coverage[0])
+        seam = _seam_validation_bars(
+            cache, cache_namespace, symbol, native, coverage[0],
+            _revisable_daily_start(symbol, native, now),
+        )
         if seam:
             # The seam range has cached bars, so the provider has them too:
             # a refusal here is an error, not missing history.
@@ -1300,6 +1334,7 @@ def _seam_validation_bars(
     symbol: str,
     timeframe: Timeframe,
     coverage_start_ms: int,
+    revisable_start: datetime | None = None,
 ) -> list[Bar]:
     """
     The oldest cached bars, compared against the provider before older bars
@@ -1311,12 +1346,15 @@ def _seam_validation_bars(
         if timeframe.is_intraday
         else _BASIS_VALIDATION_LOOKBACK[timeframe]
     )
+    end_ms = coverage_start_ms + int(lookback.total_seconds() * 1000)
+    if revisable_start is not None:
+        end_ms = min(end_ms, int(revisable_start.timestamp() * 1000) - 1)
     bars = cache.get_raw_bars(
         cache_namespace,
         symbol,
         timeframe,
         coverage_start_ms,
-        coverage_start_ms + int(lookback.total_seconds() * 1000),
+        end_ms,
     )
     if not timeframe.is_intraday:
         return bars[: _BASIS_VALIDATION_BARS[timeframe]]
@@ -1617,6 +1655,23 @@ def _refresh_daily_references(
         daily_end,
         cancellation_event=cancellation_event,
     )
+    _refresh_temporary_daily_bars(aggregator, cache, cache_namespace, symbol, now, cancellation_event)
+
+
+def _refresh_temporary_daily_bars(
+    aggregator: Aggregator,
+    cache: Cache,
+    cache_namespace: str,
+    symbol: str,
+    now: datetime,
+    cancellation_event: threading.Event | None,
+) -> None:
+    _check_chart_load_cancelled(cancellation_event)
+    try:
+        refresh_temporary_daily_bars(aggregator, cache, cache_namespace, symbol, now, cancellation_event)
+    except sqlite3.Error as exc:
+        _LOGGER.debug("Updating temporary daily bars for %s failed: %s", symbol, describe(exc))
+    _check_chart_load_cancelled(cancellation_event)
 
 
 def _fetch_series_with_concurrent_references(
@@ -1745,6 +1800,10 @@ def _fetch_series(
             on_history_progress=on_history_progress,
         )
         _check_chart_load_cancelled(cancellation_event)
+        if timeframe == Timeframe.DAILY:
+            _refresh_temporary_daily_bars(
+                aggregator, cache, cache_namespace, symbol, now, cancellation_event,
+            )
     display_start = history_start
     if history_start <= full_start:
         if aggregator.native_timeframe(timeframe) != timeframe:
@@ -1768,6 +1827,8 @@ def _fetch_series(
         )
     if series is not None and display_start == history_start:
         return series
+    if timeframe == Timeframe.DAILY:
+        history_end = daily_read_end(symbol, history_end)
     bars = cache.get_bars(
         cache_namespace,
         symbol,
@@ -2165,6 +2226,10 @@ def _fetch_and_cache_bars(
         )
     requested_start_ms = int(history_start.timestamp() * 1000)
     requested_end_ms = int(now.timestamp() * 1000)
+    revisable_start = _revisable_daily_start(symbol, timeframe, now)
+    futures_daily = timeframe == Timeframe.DAILY and session_kind(symbol) == SessionKind.FUTURES
+    if futures_daily:
+        cache.prune_futures_daily_bars(cache_namespace, symbol)
     completed_end = _completed_coverage_end(
         symbol,
         timeframe,
@@ -2218,9 +2283,10 @@ def _fetch_and_cache_bars(
 
     coverage_start_ms, coverage_end_ms = coverage
     coverage_end = ms_to_datetime(coverage_end_ms)
-    normalized_coverage_end = aggregator.completed_history_end(
-        timeframe,
-        coverage_end,
+    normalized_coverage_end = (
+        min(coverage_end.replace(hour=0, minute=0, second=0, microsecond=0), revisable_start)
+        if revisable_start is not None
+        else aggregator.completed_history_end(timeframe, coverage_end)
     )
     normalized_coverage_end_ms = int(
         normalized_coverage_end.timestamp() * 1000
@@ -2392,10 +2458,15 @@ def _refresh_cached_tail(
             now,
         )
         return True
+    _check_chart_load_cancelled(cancellation_event)
     tail = [bar for bar in fetched if bar.timestamp >= refresh_start]
-    if not tail:
+    replace_futures_tail = timeframe == Timeframe.DAILY and session_kind(symbol) == SessionKind.FUTURES
+    if not fetched or (not tail and not replace_futures_tail):
         return False
-    cache.put_bars(cache_namespace, symbol, timeframe, tail)
+    cache.put_bars(
+        cache_namespace, symbol, timeframe, tail,
+        replace_futures_tail_from=refresh_start if replace_futures_tail else None,
+    )
     cache.extend_bar_fetch_coverage(
         cache_namespace,
         symbol,
@@ -2789,10 +2860,7 @@ class MainWindow(QMainWindow):
         self._drawing_preview_timer.setSingleShot(True)
         self._drawing_preview_timer.setInterval(_DRAWING_PREVIEW_FRAME_MS)
         self._drawing_preview_timer.timeout.connect(self._flush_drawing_preview)
-        for name, params in INITIAL_EXTENSIONS:
-            self._state.extensions.append(
-                ChartExtensionState(name=name, params=dict(params))
-            )
+        self._state.extensions = _initial_extension_states()
 
         # ------------------------------------------------------------------
         # UI
@@ -3181,17 +3249,18 @@ class MainWindow(QMainWindow):
         show, mirroring the extension set _on_fetch_done restores for it.
         """
         if symbol == self._loaded_symbol:
-            entries = [(s.name, s.params) for s in self._state.extensions]
+            states = self._state.extensions
         elif symbol in self._per_symbol_state:
-            entries = [(s.name, s.params) for s in self._per_symbol_state[symbol]]
+            states = self._per_symbol_state[symbol]
         else:
-            entries = list(INITIAL_EXTENSIONS)
-        declared = _declared_extensions(name for name, _ in entries)
+            states = _initial_extension_states()
+        declared = _declared_extensions(state.name for state in states)
         lookbacks: list[tuple[str, int]] = []
-        for name, params in entries:
+        for state in states:
+            name = state.name
             if name in declared:
                 extension, unit = declared[name]
-                bars = _extension_lookback_bars(name, extension, params, timeframe, unit)
+                bars = _extension_lookback_bars(name, extension, state.params, timeframe, unit)
                 if bars is not None:
                     lookbacks.append((name, bars))
         return max(
@@ -3782,10 +3851,7 @@ class MainWindow(QMainWindow):
                     for s in self._per_symbol_state[series.symbol]
                 ]
             else:
-                self._state.extensions = [
-                    ChartExtensionState(name=name, params=dict(params))
-                    for name, params in INITIAL_EXTENSIONS
-                ]
+                self._state.extensions = _initial_extension_states()
 
         self._loaded_symbol = series.symbol
         self._current_series = series
@@ -4599,7 +4665,10 @@ class MainWindow(QMainWindow):
                 self._state.symbol,
                 self._state.timeframe,
                 int(history_start.timestamp() * 1000),
-                int(history_end.timestamp() * 1000),
+                int((
+                    daily_read_end(self._state.symbol, history_end)
+                    if self._state.timeframe == Timeframe.DAILY else history_end
+                ).timestamp() * 1000),
             )
             if (
                 not bars

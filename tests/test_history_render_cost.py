@@ -145,7 +145,7 @@ def test_moving_averages_use_the_daily_window_for_every_intraday_bar() -> None:
     daily = _daily(days[:-1])
     intraday = OHLCVSeries("X", Timeframe.MIN5, _intraday(days[-1:]))
     for indicator in (SMAIndicator(), EMAIndicator()):
-        params = {"days": 5, "_daily_bars": daily}
+        params = {"days": 5, "_daily_bars": daily, "smooth_intraday": False}
         key = f"{indicator.name()}_5"
         expected = [
             indicator.compute(OHLCVSeries("X", Timeframe.DAILY, [*daily, bar]), params)[key][-1]
@@ -161,9 +161,10 @@ def test_pivot_session_ranges_are_unchanged() -> None:
     intraday = OHLCVSeries("X", Timeframe.MIN5, _intraday(days))
     daily = OHLCVSeries("X", Timeframe.DAILY, _daily(days))
     sessions = set(days[-3:])
+    first_session = len(days) - len(sessions)
 
-    intraday_ranges = pivot_module._session_ranges(intraday.bars, sessions, True)
-    daily_ranges = pivot_module._session_ranges(daily.bars, sessions, False)
+    intraday_ranges = pivot_module._session_ranges(intraday, daily.bars, first_session)
+    daily_ranges = pivot_module._session_ranges(daily, daily.bars, first_session)
 
     assert {
         day: (segment.x_start, segment.x_end, segment.label_index)

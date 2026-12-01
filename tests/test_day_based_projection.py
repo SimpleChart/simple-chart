@@ -5,14 +5,14 @@ import pytest
 
 from data.aggregator import resample
 from data.models import Timeframe
-from data.session import MARKET_TIMEZONE
+from data.session import MARKET_TIMEZONE, SessionKind
 from indicators.ema import _ema
 from indicators.ema._kernel import ema
 from indicators.rsi import _rsi
 from indicators.rsi._kernel import rsi
 from indicators.sma import _sma
 from simplechart.api import Bar
-from simplechart.extensions._period import _project_days, _sample_session_times
+from simplechart.extensions._period import _project_days
 
 
 _WEDNESDAY = date(2026, 11, 25)
@@ -57,7 +57,7 @@ def _project(
     )
     view = _project_days(
         daily_timestamps_ms.astype("datetime64[ms]").astype("datetime64[D]"),
-        daily_closes, _sample_session_times(_timestamps(bars)).astype("datetime64[D]"), closes,
+        daily_closes, SessionKind.EASTERN.dates(SessionKind.EASTERN.wall_times(_timestamps(bars))), closes,
         known_session_dates=known_dates,
     )
     return np.stack([formula(view, period) for formula in (_sma, _ema, _rsi)])
@@ -213,7 +213,7 @@ def test_projected_rsi_uses_double_precision_with_float32_closes() -> None:
     view = _project_days(
         daily_timestamps.astype("datetime64[ms]").astype("datetime64[D]"),
         np.array([10, 12, 11, 14], dtype=np.float32),
-        _sample_session_times(sample_timestamps).astype("datetime64[D]"),
+        SessionKind.EASTERN.dates(SessionKind.EASTERN.wall_times(sample_timestamps)),
         np.array([12], dtype=np.float32),
     )
     value = _rsi(view, 3)

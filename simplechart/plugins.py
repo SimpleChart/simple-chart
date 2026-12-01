@@ -97,8 +97,13 @@ def _load_isolated(
     modules_before = set(sys.modules)
     extensions_before = _registry.snapshot()
     stores_before = _store_registry.snapshot()
+    outcome = "could not be loaded and was skipped"
     try:
-        return load()
+        try:
+            return load()
+        except _registry.ExtensionNameClash as clash:
+            outcome = f"was skipped because {clash}"
+            raise
     except Exception as exc:
         owners = set(_registry.snapshot().owners.values())
         owners.update(owner for _factory, owner in _store_registry.snapshot())
@@ -108,7 +113,7 @@ def _load_isolated(
             if name == namespace or name.startswith(f"{namespace}.") or name in owners:
                 _forget_module(name)
         _LOGGER.error("Plugin %r could not be loaded: %s", display_name, describe(exc))
-        queue_notice(f"Plugin '{display_name}' could not be loaded and was skipped.")
+        queue_notice(f"Plugin '{display_name}' {outcome}.")
         return None
 
 

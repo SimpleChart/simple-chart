@@ -11,10 +11,10 @@ import numpy as np
 from app.extension_store import ChartExtensionStore
 from app.state import ChartExtensionState, State
 from chart.window import INITIAL_VISIBLE_BARS
-from data.cache import Cache
+from data.cache import Cache, TemporaryDailyBar
 from data.calendar import session_date_anchor
 from data.models import Bar, OHLCVSeries, Timeframe
-from data.session import MARKET_TIMEZONE
+from data.session import SessionKind, daily_read_end, futures_weekday, session_kind
 from simplechart.extensions._base import _resolve_period_unit
 from simplechart.extensions._guard import call_extension, is_disabled
 from simplechart.extensions._returns import (
@@ -147,6 +147,7 @@ class ChartExtensionRuntime:
         self._lookback_days = lookback_days
         self._daily_reference_window = daily_reference_window
         self._rendered_daily_references: list[Bar] = []
+        self._rendered_legacy_references = False
         self._cache_namespace = (
             cache.registry.build_connection(cache.registry.fallback_connection_id).cache_namespace
             if cache_namespace is None else cache_namespace
@@ -207,7 +208,6 @@ class ChartExtensionRuntime:
         daily_bars, daily_reference_start = (
             self._daily_bars_for(series) if needs_references else ([], None)
         )
-        self._rendered_daily_references = _used_daily_references(series, daily_bars)
         other_daily_bars: list[Bar] | None = None
 
         passes: list[ChartExtensionRenderPass] = []
@@ -240,6 +240,11 @@ class ChartExtensionRuntime:
                 render_pass = self.render_one(extension, ext_state, series, other_daily_bars)
             if render_pass is not None:
                 passes.append(render_pass)
+        # Without a Days extension, others (pivots) may still use daily bars.
+        self._rendered_legacy_references = not needs_references and other_daily_bars is not None
+        if self._rendered_legacy_references:
+            daily_bars = other_daily_bars or []
+        self._rendered_daily_references = _used_daily_references(series, daily_bars)
         return passes
 
     def render_one(
@@ -826,11 +831,15 @@ class ChartExtensionRuntime:
 
     def daily_references_changed(self, series: OHLCVSeries) -> bool:
         if series.timeframe == Timeframe.DAILY:
+            # Daily candles already carry their source into the worker's comparison.
             return False
         declared = _declared_extensions(state.name for state in self._state.extensions)
-        if not any(unit == PeriodUnit.DAYS for _, unit in declared.values()):
+        if any(unit == PeriodUnit.DAYS for _, unit in declared.values()):
+            daily_bars, _ = self._daily_bars_for(series)
+        elif series.timeframe.is_intraday and self._rendered_legacy_references:
+            daily_bars = self._legacy_daily_bars_for(series)
+        else:
             return False
-        daily_bars, _ = self._daily_bars_for(series)
         return _used_daily_references(series, daily_bars) != self._rendered_daily_references
 
     def _daily_bars_for(self, series: OHLCVSeries) -> tuple[list[Bar], date | None]:
@@ -858,7 +867,7 @@ class ChartExtensionRuntime:
             symbol,
             Timeframe.DAILY,
             int(start.timestamp() * 1000),
-            int(end.timestamp() * 1000),
+            int(daily_read_end(symbol, end).timestamp() * 1000),
         )
 
     def _nearest_bar_index(self, series: OHLCVSeries, x: float) -> int | None:
@@ -932,9 +941,14 @@ def _used_daily_references(series: OHLCVSeries, daily_bars: list[Bar]) -> list[B
         week = session_date_anchor(last_bar.astimezone(timezone.utc).date(), Timeframe.WEEKLY)
         cutoff = week + timedelta(days=7)
     else:
-        cutoff = last_bar.astimezone(MARKET_TIMEZONE).date()
-    end = bisect.bisect_left(daily_bars, cutoff, key=lambda bar: bar.timestamp.date())
-    return daily_bars[:end]
+        kind = session_kind(series.symbol)
+        day = kind.date(last_bar)
+        cutoff = futures_weekday(day) if kind == SessionKind.FUTURES else day
+    index = bisect.bisect_left(daily_bars, cutoff, key=lambda bar: bar.timestamp.date())
+    if (index < len(daily_bars) and isinstance(daily_bars[index], TemporaryDailyBar)
+            and daily_bars[index].timestamp.date() == cutoff):
+        index += 1
+    return daily_bars[:index]
 
 
 def _lookback_loaded(series: OHLCVSeries, lookback_bars: int | None) -> bool:

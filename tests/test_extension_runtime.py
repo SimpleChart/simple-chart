@@ -247,7 +247,7 @@ def test_runtime_updates_series_keys_and_preserves_current_visibility(
     state.extensions = [
         ChartExtensionState(
             name="sma",
-            params={"days": 2, "color": "#ffffff"},
+            params={"days": 2, "color": "#ffffff", "smooth_intraday": False},
             series_visibility={"sma_2": False, "stale": True},
         )
     ]
@@ -684,7 +684,7 @@ def test_interim_render_skips_full_history_extensions_without_pruning_state(
     state.extensions = [
         ChartExtensionState(
             name="sma",
-            params={"days": 2, "color": "#ffffff"},
+            params={"days": 2, "color": "#ffffff", "smooth_intraday": False},
             series_keys=["sma_2"],
             series_visibility={"sma_2": False},
         ),
@@ -787,8 +787,8 @@ def test_interim_render_shows_day_based_indicators_without_intraday_lookback(
     series = _intraday_series(300)
     state = State(symbol="SPY")
     state.extensions = [
-        ChartExtensionState(name="sma", params={"days": 1, "color": "#ffffff"}),
-        ChartExtensionState(name="sma", params={"days": 2, "color": "#ffffff"}),
+        ChartExtensionState(name="sma", params={"days": 1, "color": "#ffffff", "smooth_intraday": False}),
+        ChartExtensionState(name="sma", params={"days": 2, "color": "#ffffff", "smooth_intraday": False}),
     ]
 
     with Cache(str(tmp_path / "test.db"), registry=startup_registry()) as cache:

@@ -3,8 +3,8 @@ from typing import Any
 import numpy as np
 
 from simplechart.api import (
-    ChartExtension, ChartExtensionRender, FillBetweenRender, OHLCVSeries,
-    SeriesRender, register_extension, series_arrays,
+    ChartExtension, ChartExtensionRender, FillBetweenRender, OHLCVSeries, PeriodUnit,
+    SeriesRender, register_extension,
 )
 
 
@@ -16,20 +16,17 @@ class ShadedBollinger(ChartExtension):
         return "Fixture Bollinger Bands"
 
     def default_params(self) -> dict[str, Any]:
-        return {"bars": 5, "color": "#0044aa"}
+        return {self.period_unit().value: 5, "color": "#0044aa"}
+
+    def lookback_periods(self, params: dict[str, Any]) -> int | None:
+        return int(params[self.period_unit().value])
 
     def compute(self, series: OHLCVSeries, params: dict[str, Any]) -> dict[str, np.ndarray]:
-        closes = series_arrays(series).close
-        period = int(params["bars"])
-        middle, upper, lower = (np.full(len(closes), np.nan) for _ in range(3))
-        if len(closes) >= period:
-            windows = np.lib.stride_tricks.sliding_window_view(closes, period)
-            mean = windows.mean(axis=1)
-            width = 2 * windows.std(axis=1)
-            middle[period - 1:] = mean
-            upper[period - 1:] = mean + width
-            lower[period - 1:] = mean - width
-        return {"middle": middle, "upper": upper, "lower": lower}
+        period = int(params[self.period_unit().value])
+        view = self.period_view(series, params)
+        middle = view.rolling(period, lambda windows: windows.mean(axis=1))
+        width = 2 * view.rolling(period, lambda windows: windows.std(axis=1))
+        return {"middle": middle, "upper": middle + width, "lower": middle - width}
 
     def render(self, series: OHLCVSeries, params: dict[str, Any]) -> ChartExtensionRender:
         bands = self.compute(series, params)
@@ -45,4 +42,16 @@ class ShadedBollinger(ChartExtension):
         )
 
 
+class DailyShadedBollinger(ShadedBollinger):
+    def name(self) -> str:
+        return "fixture_daily_bollinger"
+
+    def label(self) -> str:
+        return "Fixture Daily Bollinger Bands"
+
+    def period_unit(self) -> PeriodUnit:
+        return PeriodUnit.DAYS
+
+
 register_extension(ShadedBollinger)
+register_extension(DailyShadedBollinger)

@@ -27,6 +27,7 @@ import sys
 from dataclasses import dataclass
 from types import FrameType
 
+from data.errors import UserFacingError
 from simplechart.extensions._base import ChartExtension
 from simplechart.extensions._returns import checked_identity, checked_name, checked_params
 
@@ -41,14 +42,22 @@ _labels: dict[str, str] = {}
 _owners: dict[str, str] = {}
 
 
+class ExtensionNameClash(UserFacingError, ValueError):
+    def __init__(self, owner_label: str) -> None:
+        super().__init__(f"its name is already used by '{owner_label}'")
+
+
 def register_extension(cls: type[ChartExtension]) -> None:
     """Register a ChartExtension class."""
     instance = cls()
     name = str.__str__(checked_name(instance.name()))
+    owner = registering_module()
+    previous_owner = _owners.get(name)
+    if previous_owner is not None and previous_owner != owner:
+        raise ExtensionNameClash(_labels[name])
     label = str.__str__(checked_name(instance.label()))
     defaults = checked_params(instance.default_params())
     checked_identity(instance.identity_params(), defaults)
-    owner = registering_module()
     _registry[name] = cls
     _labels[name] = label
     _owners[name] = owner

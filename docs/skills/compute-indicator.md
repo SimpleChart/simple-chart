@@ -231,7 +231,7 @@ from simplechart.api import (
 Required methods:
 - `name(self) -> str` — unique machine-readable key used as registry key and
   series key prefix (e.g. `"sma"`, `"avwap"`)
-- `label(self) -> str` — human-readable name for the legend and config dialog
+- `label(self) -> str` — human-readable name for the Add menu and config dialog
 - `default_params(self) -> dict[str, Any]` — parameter defaults; the config
   dialog infers input widget types automatically:
   - `int` → spin box
@@ -253,27 +253,36 @@ Required methods:
 By default, only one dialog-added instance per registered name is allowed.
 Override `identity_params(self) -> tuple[str, ...]` to name the settings that
 distinguish instances, such as `("days",)`. `ChoiceParam` and `FloatParam`
-compare by value. Add and Configure check identity before rendering.
+compare by value. Add and Configure check identity before rendering. Extensions
+with different registry names have separate identities.
 
 Key rules for `compute()`:
 - Render keys must start with the extension's name. Series keys must be stable
   and unique across calls — if a key changes between calls, the chart creates
   a new plot line instead of updating the existing one
 - Use the pattern `f"{name}_{param}"` for keys (e.g. `"sma_50"`)
-- Day-based settings count trading sessions. Half days count as one session,
-  and closures and weekends are skipped. The Daily chart calculates from
-  daily bars. Each intraday bar shows the daily value as of that bar, using
+- Override `legend_label(series_key, params)` to label lines from the default
+  render method. It uses the series key by default. Custom render output sets
+  its own labels.
+- Day-based settings count trading sessions. Half days count as one session.
+  Most symbols use Eastern calendar dates. Futures (`=F`) roll at 18:00 ET.
+  Crypto pairs quoted in USD, EUR, GBP, JPY, CAD or AUD use UTC dates and
+  trade seven days a week. The Daily chart calculates from daily bars.
+  Each intraday bar shows the daily value as of that bar, using
   its close as the session's close so far. When that close equals the daily
   close, the two values match. Each weekly bar shows the daily value as of
   that week's latest daily row, including today's forming row when available.
-- Built-in day-based indicators such as SMA, EMA, and RSI receive the Daily
-  chart's reference window in `params["_daily_bars"]` on intraday and weekly
-  charts. This is a transient list of `Bar` objects. The built-ins use the
-  samples' session dates and closes with the prior daily closes. A weekly bar
-  with no daily row in its week yields `np.nan`. The projection helper in
-  `indicators/_day_based.py` is private to the built-ins.
-- Plugins that need a bar-count estimate can use
-  `bars_for_n_days(days, series.timeframe)` from `simplechart.api`.
+  Futures and crypto dates without a daily row roll into the next available
+  row and keep their own date after the newest row. A missing futures row
+  breaks history for an observed weekday with a bar between 09:30 and 16:00 ET.
+  A missing crypto row breaks history for any observed UTC day before the
+  newest observed day. Custom overlays that need the assigned dates can use
+  `intraday_session_dates` from `simplechart.api`.
+- Override `period_unit()` with `PeriodUnit.DAYS` for trading-day periods.
+  The default `PeriodUnit.BARS` counts bars on the current chart. Call
+  `self.period_view(series, params)` for either unit. It supplies the history
+  and current close for each bar, and `PeriodView.rolling` runs window formulas.
+  A weekly bar with no daily row that week yields `np.nan` for Days.
 - Delegate heavy numeric work to the kernel; `compute()` is called on every
   symbol load and timeframe switch
 
@@ -287,18 +296,19 @@ Chart indicators do not override this method.
 
 **History while a chart loads** — a first load renders recent bars first and
 adds older history in the background. Override
-`history_lookback_days(params) -> int | None`: the trading days of bars needed
-before the first visible bar for exact values. The first fetch is sized to the
+`lookback_periods(params) -> int | None` for a lookback in the extension's own
+unit. `history_lookback_days(params)` is the trading-day fallback when
+`lookback_periods` returns `None`. The first fetch is sized to the
 longest lookback on the chart (up to a cap), and the indicator renders as soon
 as the loaded bars cover its lookback. A window average returns its window
-(`days`). Recursive smoothing never fully forgets its seed, so return enough
+(Days or Bars). Recursive smoothing never fully forgets its seed, so return enough
 periods for the seed's weight to fall below display precision and verify it
 against full history: EMA uses `days * 4` (weight about e**-8); Wilder
 smoothing (RSI) decays half as fast and uses `days * 8`. Return `0` when values
-on a truncated chart series are exact. For the day-based built-ins, the host
-uses `0` on intraday and weekly charts because the calculation history comes
-from `_daily_bars`. The default `None` hides the indicator until the full
-window arrives.
+on a truncated chart series are exact. For Days extensions on intraday and
+weekly charts, the host supplies daily reference history through the period
+view and uses a chart-bar lookback of `0`. With no declared lookback, other
+extensions wait for the full history window.
 
 End the file with: `register_extension(YourIndicator)`
 
@@ -306,6 +316,9 @@ End the file with: `register_extension(YourIndicator)`
 plugin package whose name does not start with `_`, plus user plugin `.py` files
 from `~/.simplechart/plugins/`. No app/controller import wiring is needed — the
 `register_extension()` call at the bottom of the file fires on import.
+Project plugins load first. A module can register its own name again. If
+another module already owns the name, the loader rolls back and skips the file
+and shows a notice with the file name and the registered label.
 
 ### 7c. Add to INITIAL_EXTENSIONS (optional)
 
@@ -353,7 +366,7 @@ After all steps are complete:
   extension off until restart, along
   with every extension registered by the same module when its store handler
   raises. Other extensions keep working. A plugin that raises while loading is
-  rolled back and skipped. The exception's text is never displayed; the user
-  sees only a fixed notice naming the extension's label.
+  rolled back and skipped. The host shows a notice naming the affected
+  extension or skipped plugin file. The exception's text stays out of the notice.
 - Plugins never receive credentials, and must not try to read them. Plugins
   are trusted code: they run in the app's process with its permissions.

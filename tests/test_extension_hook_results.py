@@ -4,6 +4,7 @@ from enum import StrEnum
 from decimal import Decimal
 from fractions import Fraction
 from pathlib import Path
+from textwrap import dedent
 from unittest.mock import Mock
 import sys
 
@@ -494,12 +495,21 @@ def test_registration_checks_before_recording_and_loader_continues(tmp_path: Pat
 
 
 def verify_failed_registration(path: Path, valid: str, failures: dict[str, tuple[str, str]]) -> None:
-    from simplechart.api import register_extension
-
     path = path / "plugins"
-    write_plugin(path, "a_earlier", valid)
+    write_plugin(path, "a_earlier", valid + dedent("""
+        class FailedReplacement(FaultExtension):
+            def identity_params(self) -> tuple[str, ...]:
+                return ("unknown",)
+
+        try:
+            register_extension(FailedReplacement)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("A replacement with invalid declarations was accepted")
+    """))
     for file, (hook, result) in failures.items():
-        source = valid.replace(
+        source = fault_plugin_source(name=f"p5_invalid_{file}", label="Invalid", with_store=False).replace(
             "register_extension(FaultExtension)",
             f"FaultExtension.{hook} = lambda self: {result}\nregister_extension(FaultExtension)",
         )
@@ -514,16 +524,4 @@ def verify_failed_registration(path: Path, valid: str, failures: dict[str, tuple
     assert sorted(take_notices()) == sorted(
         f"Plugin 'b_{file}.py' could not be loaded and was skipped." for file in failures
     )
-
-    class FailedReplacement(earlier):  # type: ignore[misc, valid-type]
-        def identity_params(self) -> tuple[str, ...]:
-            return ("unknown",)
-
-    try:
-        register_extension(FailedReplacement)
-    except ValueError:
-        pass
-    else:
-        raise AssertionError("A replacement with invalid declarations was accepted")
-    assert all_extensions()["p5_earlier"] is earlier
     print("registration isolated")

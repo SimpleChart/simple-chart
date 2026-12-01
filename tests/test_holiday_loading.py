@@ -1,8 +1,9 @@
 """
 Characterization: with no holiday calendar, chart loads on a weekday market
 holiday and on an early-close afternoon complete cleanly. Each load makes one
-tail request per fetched timeframe that comes back empty (or typed
-unavailable), and leaves the cache as it was. Simulated behavior only; these
+tail request per fetched timeframe and the first load checks missing daily
+dates in one 5m request. The provider returns empty (or typed unavailable)
+and leaves cached bars as they were. Simulated behavior only; these
 tests make no claim about real network latency.
 """
 
@@ -369,6 +370,7 @@ def _assert_loads_complete_cleanly(
     window, warnings = _window(provider_registry, qtbot, db_path, monkeypatch, provider, scenario.now)
     expected_bars = _bar_tuples(_expected_series(scenario, timeframe))
     expected_calls = _expected_calls(scenario, timeframe)
+    missing_daily_call = (Timeframe.MIN5, _et(2026, 11, 26, 9, 30), scenario.now)
     assert expected_bars
 
     for load in range(1, loads + 1):
@@ -391,9 +393,9 @@ def _assert_loads_complete_cleanly(
         assert status_bar is not None
         assert status_bar.currentMessage() == ""
 
-        # Exactly one tail request per fetched timeframe per load.
+        # One combined 5m check on the first load, then just normal tails.
         assert sorted(provider.calls, key=_call_key) == sorted(
-            expected_calls * load, key=_call_key,
+            [*expected_calls * load, missing_daily_call], key=_call_key,
         )
 
         # Bars unchanged; coverage unchanged apart from an end that may only

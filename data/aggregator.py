@@ -241,7 +241,7 @@ def resample(bars: list[Bar], target: Timeframe) -> list[Bar]:
             groups[key] = []
         groups[key].append(bar)
 
-    return [_reduce_group(group_bars) for group_bars in groups.values()]
+    return [combine_bars(group_bars) for group_bars in groups.values()]
 
 
 def _group_key(ts: datetime, period_minutes: int) -> tuple[date, int]:
@@ -259,7 +259,7 @@ def _group_key(ts: datetime, period_minutes: int) -> tuple[date, int]:
     return (session_open.date(), period_index)
 
 
-def _reduce_group(bars: list[Bar]) -> Bar:
+def combine_bars(bars: list[Bar], *, timestamp: datetime | None = None) -> Bar:
     """
     Combine a group of bars into a single bar using standard OHLCV rules:
       open   = first bar's open
@@ -270,7 +270,7 @@ def _reduce_group(bars: list[Bar]) -> Bar:
       timestamp = first bar's timestamp (the open of the period)
     """
     return Bar(
-        timestamp=bars[0].timestamp,
+        timestamp=bars[0].timestamp if timestamp is None else timestamp,
         open=bars[0].open,
         high=max(b.high for b in bars),
         low=min(b.low for b in bars),

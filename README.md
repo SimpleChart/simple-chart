@@ -11,18 +11,19 @@ Supports equities, futures, and crypto so you can use the same tools in a single
 
 Included indicators:
 
+- Daily Simple Moving Average
 - Simple Moving Average
-- Exponential Moving Average
+- Daily Exponential Moving Average
 - Anchored VWAP
-- Pivot Points
-- RSI
+- Daily Pivot Points
+- Daily Relative Strength Index (RSI)
 
 Included drawing tools:
 
 - Vertical Line
 - Fibonacci Retracement
 
-For usage guidance, see the [Simple Chart Help Guide](docs/help.md).
+For usage guidance, see the [Simple Chart Help Guide](HELP.md).
 
 The app runs locally from this source repository on Linux, MacOS, and Windows.
 It uses Python 3.14, and was built natively on Linux and seems to work well on

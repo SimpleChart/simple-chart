@@ -4,6 +4,8 @@
 --
 -- Tables:
 --   bars              — cached OHLCV data from the data provider
+--   temporary_daily_bars — temporary daily OHLCV and retry times (created
+--                          last, in cache.py)
 --   bar_corrections    — user-authored overrides for cached provider bars
 --   bar_fetch_coverage — successfully requested bar-data intervals
 --   basis_changes     — cached history on an outdated adjustment basis
