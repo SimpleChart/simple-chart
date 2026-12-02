@@ -361,19 +361,6 @@ def test_runtime_applies_toolbar_drawing_cancel_mutation(tmp_path: Path) -> None
     assert [stored.operation for stored in store.mutations] == ["cancel"]
 
 
-def test_runtime_chart_event_resolves_timestamp_x(tmp_path: Path) -> None:
-    state = State(symbol="SPY")
-    series = _series()
-    x_value = series.bars[2].timestamp.timestamp()
-
-    with Cache(str(tmp_path / "test.db"), registry=startup_registry()) as cache:
-        runtime = _runtime(state, cache)
-        event = runtime.chart_event(series, x_value)
-
-    assert event.bar_index == 2
-    assert event.timestamp_ms == int(series.bars[2].timestamp.timestamp() * 1000)
-
-
 def test_runtime_applies_plugin_context_action_to_add_avwap_anchor(
     tmp_path: Path,
 ) -> None:

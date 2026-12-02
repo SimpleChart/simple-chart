@@ -11,7 +11,7 @@ from pytestqt.qtbot import QtBot
 
 import app.controller as controller
 from app.state import ChartExtensionState
-from chart.window import INITIAL_VISIBLE_BARS
+from data.history_policy import INITIAL_VISIBLE_BARS
 from data.models import OHLCVSeries, Timeframe
 from data.provider.config import ProviderConnection
 from data.provider.credentials import CredentialStore

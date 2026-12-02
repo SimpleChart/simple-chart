@@ -11,7 +11,7 @@ A cleanly typed `pg.ViewBox` subclass that natively handles:
   - Unclamped mouse-wheel horizontal zoom and Ctrl+wheel vertical zoom
   - Trackpad pinch-zoom and two-finger pan via `chart/gestures.py`
   - Interactive tool drag interception via `set_drag_delegate`
-  - Linear and logarithmic Y auto-zoom with linked panel synchronization
+  - Y auto-zoom with linked panel synchronization
 """
 
 from __future__ import annotations
@@ -19,18 +19,14 @@ from __future__ import annotations
 import math
 from collections.abc import Callable
 from dataclasses import dataclass, replace
-from typing import Any, Literal, Protocol, cast
+from typing import Any, Protocol, cast
 from weakref import WeakKeyDictionary
 
 import pyqtgraph as pg
 from PyQt6.QtCore import QPointF, QRectF, Qt
 
 from chart._items import YScale
-from chart.axis_format import (
-    axis_min_decimals,
-    fmt_volume,
-    refresh_price_axis_precision,
-)
+from chart.axis_format import fmt_volume
 from chart.gestures import install_native_gesture_handler
 
 __all__ = [
@@ -45,7 +41,6 @@ __all__ = [
     "reset_viewports",
     "restore_viewports",
     "set_drag_delegate",
-    "set_y_scale",
     "shift_viewports",
     "snapshot_viewports",
     "sync_x_axis_labels",
@@ -55,7 +50,7 @@ __all__ = [
 _SIDE_MARGIN = 0.5
 _RIGHT_MARGIN_BARS = 5.0
 _Y_PAD = 0.2
-_MIN_ZOOM_POINTS = 10
+_MIN_ZOOM_POINTS = 20
 _AXIS_ZOOM_SENSITIVITY = 1.003
 _MAX_Y_OVERSHOOT_RATIO = 0.25
 _PAN_AXIS_LOCK_PIXELS = 4.0
@@ -82,13 +77,11 @@ class _DragEventLike(Protocol):
 
 type DragDelegate = Callable[[object, int | None], bool]
 type YBoundsFn = Callable[[float, float], tuple[float, float, int]]
-type GlobalYBoundsFn = Callable[[], tuple[float, float] | None]
 
 
 @dataclass(frozen=True, slots=True)
 class _AxisZoomState:
     baseline: float
-    min_decimals: int
     start_screen_y: float
     start_low: float
     start_high: float
@@ -146,6 +139,7 @@ class ChartViewBox(pg.ViewBox):  # type: ignore[misc]
         init_steps: int = 200,
         allow_vertical_pan: bool = True,
         y_pad: float = _Y_PAD,
+        v_zoom_baseline: float = 0.5,
     ) -> None:
         super().__init__(enableMenu=False)
         self.win = win
@@ -154,18 +148,14 @@ class ChartViewBox(pg.ViewBox):  # type: ignore[misc]
         self._default_y_pad = y_pad
         self.master_viewbox: ChartViewBox | None = None
         self.v_autozoom = True
-        self.v_zoom_baseline = 0.5
+        self.v_zoom_baseline = v_zoom_baseline
         self.v_zoom_scale = 1.0 - y_pad
         self.yscale: YScale = YScale()
-        self.x_indexed = True
         self.bar_count = 0
         self.init_x0: float = -_SIDE_MARGIN
-        self.init_x1: float = float(init_steps) + _RIGHT_MARGIN_BARS - _SIDE_MARGIN
-        self.y_min = math.nan
-        self.y_max = math.nan
+        self.init_x1: float = _right_edge_x(init_steps)
         self._updating_linked = False
         self._y_sources: dict[object, YBoundsFn] = {}
-        self._global_y_sources: dict[object, GlobalYBoundsFn] = {}
         self._yscale_listeners: list[Callable[[], None]] = []
         self.state["wheelScaleFactor"] = _DEFAULT_WHEEL_SCALE_FACTOR
         self.setMouseEnabled(x=True, y=allow_vertical_pan)
@@ -177,39 +167,19 @@ class ChartViewBox(pg.ViewBox):  # type: ignore[misc]
     def add_yscale_listener(self, callback: Callable[[], None]) -> None:
         self._yscale_listeners.append(callback)
 
+    @property
+    def has_y_sources(self) -> bool:
+        return bool(self._y_sources)
+
     def register_y_source(
         self,
         owner: object,
         window_bounds: YBoundsFn,
-        global_bounds: GlobalYBoundsFn,
     ) -> None:
         self._y_sources[owner] = window_bounds
-        self._global_y_sources[owner] = global_bounds
-        self._recompute_global_y()
 
     def unregister_y_source(self, owner: object) -> None:
         self._y_sources.pop(owner, None)
-        self._global_y_sources.pop(owner, None)
-        self._recompute_global_y()
-
-    def _recompute_global_y(self) -> None:
-        low = math.inf
-        high = -math.inf
-        for fn in self._global_y_sources.values():
-            bounds = fn()
-            if bounds is None:
-                continue
-            lo, hi = bounds
-            if math.isfinite(lo) and lo < low:
-                low = lo
-            if math.isfinite(hi) and hi > high:
-                high = hi
-        if math.isfinite(low) and math.isfinite(high):
-            self.y_min = low
-            self.y_max = high
-        else:
-            self.y_min = math.nan
-            self.y_max = math.nan
 
     def set_bar_count(self, count: int) -> None:
         self.bar_count = max(0, int(count))
@@ -218,7 +188,7 @@ class ChartViewBox(pg.ViewBox):  # type: ignore[misc]
 
     def update_init_x(self, init_steps: int | None = None) -> None:
         steps = self.init_steps if init_steps is None else init_steps
-        x1 = float(self.bar_count) + _RIGHT_MARGIN_BARS - _SIDE_MARGIN
+        x1 = _right_edge_x(self.bar_count)
         x0 = max(-_SIDE_MARGIN, float(self.bar_count - steps) - _SIDE_MARGIN)
         self.init_x0 = x0
         self.init_x1 = x1
@@ -258,16 +228,59 @@ class ChartViewBox(pg.ViewBox):  # type: ignore[misc]
         _AXIS_ZOOM_STATES.pop(self, None)
         _PAN_AXIS_STATES.pop(self, None)
         self._y_sources.clear()
-        self._global_y_sources.clear()
         self.bar_count = 0
-        self.y_min = math.nan
-        self.y_max = math.nan
         self.v_autozoom = True
-        self.v_zoom_baseline = 0.5
         self.v_zoom_scale = 1.0 - self._default_y_pad
-        self.x_indexed = True
         self.set_yscale(YScale())
         self.update_init_x()
+
+    def reset_viewport(self) -> None:
+        if self.bar_count <= 0 and not self.has_y_sources:
+            return
+        _AXIS_ZOOM_STATES.pop(self, None)
+        self.update_init_x()
+        self.v_autozoom = True
+        self.v_zoom_scale = 1.0 - self._default_y_pad
+        self.update_y_zoom(self.init_x0, self.init_x1)
+
+    def pan_x_fraction(self, fraction: float) -> None:
+        if self.bar_count <= 0:
+            return
+        tr = self.targetRect()
+        left, right = float(tr.left()), float(tr.right())
+        dx = (right - left) * fraction
+        self.update_y_zoom(left + dx, right + dx)
+        _persist_current_x_range(self)
+
+    def jump_to_first_bar(self) -> None:
+        if self.bar_count <= 0:
+            return
+        tr = self.targetRect()
+        width = float(tr.right()) - float(tr.left())
+        x0 = -_SIDE_MARGIN
+        self.update_y_zoom(x0, x0 + width)
+        _persist_current_x_range(self)
+
+    def jump_to_last_bar(self) -> None:
+        if self.bar_count <= 0:
+            return
+        tr = self.targetRect()
+        width = float(tr.right()) - float(tr.left())
+        x1 = _right_edge_x(self.bar_count)
+        self.update_y_zoom(x1 - width, x1)
+        _persist_current_x_range(self)
+
+    def map_scene_to_data(self, scene_pos: Any) -> tuple[float, float]:
+        pos = self.mapSceneToView(scene_pos)
+        return float(pos.x()), self.yscale.xform(float(pos.y()))
+
+    def map_local_to_data(self, local_pos: Any) -> tuple[float, float]:
+        pos = self.mapToView(local_pos)
+        return float(pos.x()), self.yscale.xform(float(pos.y()))
+
+    def data_pixel_size(self) -> tuple[float, float]:
+        size = cast(tuple[float, float], self.viewPixelSize())
+        return float(size[0]), float(size[1]) * self.yscale.scalef
 
     def set_range(
         self,
@@ -282,12 +295,17 @@ class ChartViewBox(pg.ViewBox):  # type: ignore[misc]
             x1 = float(tr.right())
         if not (math.isfinite(y0) and math.isfinite(y1)):
             return None
-        _y0 = self.yscale.invxform(y0, verify=True)
-        _y1 = self.yscale.invxform(y1, verify=True)
+        _y0 = self.yscale.invxform(y0)
+        _y1 = self.yscale.invxform(y1)
         if not (math.isfinite(_y0) and math.isfinite(_y1)):
             return None
         _force_x_limits(self)
-        self.setRange(QRectF(QPointF(x0, _y0), QPointF(x1, _y1)), padding=0)
+        was_updating = self._updating_linked
+        self._updating_linked = True
+        try:
+            self.setRange(QRectF(QPointF(x0, _y0), QPointF(x1, _y1)), padding=0)
+        finally:
+            self._updating_linked = was_updating
         return True
 
     def update_y_zoom(
@@ -318,20 +336,12 @@ class ChartViewBox(pg.ViewBox):  # type: ignore[misc]
                 hi = float(view_rect.bottom())
                 count = 0
 
-        if count > 0 and (right - left) < float(view_rect.width()) and count < _MIN_ZOOM_POINTS:
+        if count > 0 and (right - left) < float(view_rect.width()) - 1e-9 and (right - left) < _MIN_ZOOM_POINTS:
             return None
 
         if not self.v_autozoom or count == 0:
-            hi = self.yscale.xform(float(view_rect.bottom()))
-            lo = self.yscale.xform(float(view_rect.top()))
-
-        if self.yscale.scaletype == "log":
-            lo = 0.05 * self.yscale.scalef if lo <= 0 else max(1e-100, lo)
-            hi = max(hi, lo * 1.0001)
-            ratio = min((hi / lo) ** (1.0 / self.v_zoom_scale), 1e200)
-            base = (hi * lo) ** self.v_zoom_baseline
-            y0 = base / (ratio ** self.v_zoom_baseline)
-            y1 = base * (ratio ** (1.0 - self.v_zoom_baseline))
+            y0 = self.yscale.xform(float(view_rect.top()))
+            y1 = self.yscale.xform(float(view_rect.bottom()))
         else:
             span = max((hi - lo) / self.v_zoom_scale, 2e-7)
             base = (hi + lo) * self.v_zoom_baseline
@@ -412,29 +422,22 @@ class ChartViewBox(pg.ViewBox):  # type: ignore[misc]
                     if event.isFinish():
                         locked_axis = _PAN_AXIS_STATES.pop(self, None)
                         _persist_current_x_range(self)
-                        self.win._isMouseLeftDrag = False
                         finished_axis = locked_axis if locked_axis is not None else drag_axis
                         if finished_axis != 1:
                             self.refresh_all_y_zoom()
                         else:
                             self.v_autozoom = False
-                    else:
-                        self.win._isMouseLeftDrag = True
                     event.accept()
                     return
 
                 _translate_drag(self, event, axis=0)
                 if event.isFinish():
                     _persist_current_x_range(self)
-                    self.win._isMouseLeftDrag = False
-                else:
-                    self.win._isMouseLeftDrag = True
                 event.accept()
                 return
 
             if event.isFinish():
                 _PAN_AXIS_STATES.pop(self, None)
-                self.win._isMouseLeftDrag = False
             event.accept()
             return
 
@@ -454,13 +457,6 @@ class ChartViewBox(pg.ViewBox):  # type: ignore[misc]
             self._updating_linked = False
 
 
-def set_y_scale(scaletype: Literal["linear", "log"], ax: object) -> None:
-    """Switch an axis between linear and logarithmic y-scaling."""
-    vb = cast(ChartViewBox, getattr(ax, "vb"))
-    vb.set_yscale(YScale(scaletype, vb.yscale.scalef))
-    vb.update_y_zoom()
-
-
 def snapshot_viewports(axes: list[object]) -> ViewportSnapshot:
     states: list[ViewportState] = []
     for axis in axes:
@@ -471,8 +467,8 @@ def snapshot_viewports(axes: list[object]) -> ViewportSnapshot:
                 viewbox=viewbox,
                 left=float(target_rect.left()),
                 right=float(target_rect.right()),
-                top=float(target_rect.top()),
-                bottom=float(target_rect.bottom()),
+                top=viewbox.yscale.xform(float(target_rect.top())),
+                bottom=viewbox.yscale.xform(float(target_rect.bottom())),
                 v_autozoom=bool(viewbox.v_autozoom),
                 init_x0=float(viewbox.init_x0) if viewbox.bar_count > 0 else None,
                 init_x1=float(viewbox.init_x1) if viewbox.bar_count > 0 else None,
@@ -504,10 +500,7 @@ def restore_viewports(snapshot: ViewportSnapshot) -> None:
             viewbox.init_x0 = state.init_x0
             viewbox.init_x1 = state.init_x1
         _force_x_limits(viewbox)
-        viewbox.setRange(
-            QRectF(QPointF(state.left, state.top), QPointF(state.right, state.bottom)),
-            padding=0,
-        )
+        viewbox.set_range(state.left, state.top, state.right, state.bottom)
         viewbox.v_autozoom = state.v_autozoom
 
 
@@ -564,11 +557,11 @@ def reset_viewports(price_ax: object, volume_ax: object) -> None:
     """Restore the chart to its default x/y viewport."""
     price_vb = cast(ChartViewBox, getattr(price_ax, "vb"))
     volume_vb = cast(ChartViewBox, getattr(volume_ax, "vb"))
-    _reset_viewbox(price_vb)
-    _reset_viewbox(volume_vb)
+    price_vb.reset_viewport()
+    volume_vb.reset_viewport()
     for sibling in _linked_x_viewboxes(price_vb):
         if sibling not in (price_vb, volume_vb):
-            _reset_viewbox(sibling)
+            sibling.reset_viewport()
 
 
 def unlock_x_pan(ax: object) -> None:
@@ -664,7 +657,6 @@ def _scale_from_price_axis_drag(viewbox: ChartViewBox, event: _DragEventLike) ->
         baseline = (float(anchor_view.y()) - float(current_rect.top())) / current_span
         state = _AxisZoomState(
             baseline=min(max(baseline, 0.0), 1.0),
-            min_decimals=axis_min_decimals(viewbox),
             start_screen_y=event.screenPos().y(),
             start_low=float(current_rect.top()),
             start_high=float(current_rect.bottom()),
@@ -706,26 +698,11 @@ def _scale_from_price_axis_drag(viewbox: ChartViewBox, event: _DragEventLike) ->
 
     yscale = viewbox.yscale
     viewbox.set_range(left, yscale.xform(new_low), right, yscale.xform(new_high))
-    refresh_price_axis_precision(viewbox, zooming_in=(dy_total > 0), min_decimals=state.min_decimals)
 
     if event.isFinish():
         _AXIS_ZOOM_STATES.pop(viewbox, None)
-        viewbox.win._isMouseLeftDrag = False
-    else:
-        viewbox.win._isMouseLeftDrag = True
 
     event.accept()
-
-
-def _reset_viewbox(viewbox: ChartViewBox) -> None:
-    if viewbox.bar_count <= 0 and not viewbox._y_sources:
-        return
-    _AXIS_ZOOM_STATES.pop(viewbox, None)
-    viewbox.update_init_x()
-    viewbox.v_autozoom = True
-    viewbox.v_zoom_baseline = 0.5
-    viewbox.v_zoom_scale = 1.0 - viewbox._default_y_pad
-    viewbox.update_y_zoom(viewbox.init_x0, viewbox.init_x1)
 
 
 def _persist_current_x_range(viewbox: ChartViewBox) -> None:
@@ -774,12 +751,16 @@ def _data_y_bounds_for_window(
     if count <= 0 or not _is_finite_range(high, low):
         return None, None
     yscale = viewbox.yscale
-    return yscale.invxform(low, verify=True), yscale.invxform(high, verify=True)
+    return yscale.invxform(low), yscale.invxform(high)
+
+
+def _right_edge_x(bar_count: int) -> float:
+    return float(bar_count) + _RIGHT_MARGIN_BARS - _SIDE_MARGIN
 
 
 def _visible_data_window(left: float, right: float, xlen: int) -> tuple[float, float]:
     min_x = -_SIDE_MARGIN
-    max_x = float(xlen) + _RIGHT_MARGIN_BARS - _SIDE_MARGIN
+    max_x = _right_edge_x(xlen)
     return max(left, min_x), min(right, max_x)
 
 

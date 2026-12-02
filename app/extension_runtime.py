@@ -10,10 +10,9 @@ import numpy as np
 
 from app.extension_store import ChartExtensionStore
 from app.state import ChartExtensionState, State
-from chart.window import INITIAL_VISIBLE_BARS
 from data.cache import Cache, TemporaryDailyBar
 from data.calendar import session_date_anchor
-from data.history_policy import session_days_to_calendar_days
+from data.history_policy import INITIAL_VISIBLE_BARS, session_days_to_calendar_days
 from data.models import Bar, OHLCVSeries, Timeframe
 from data.session import daily_bar_date, daily_read_end
 from data.timestamps import datetime_to_ms
@@ -54,7 +53,6 @@ from simplechart.api import (
     PeriodUnit,
     all_extensions,
     bars_for_n_days,
-    series_arrays,
 )
 
 _DAY_MS = 86_400_000
@@ -880,24 +878,7 @@ class ChartExtensionRuntime:
         idx = int(x + 0.5)
         if 0 <= idx < len(series.bars) and abs(x - idx) <= 0.75:
             return idx
-
-        return self._nearest_timestamp_bar_index(series, x)
-
-    def _nearest_timestamp_bar_index(self, series: OHLCVSeries, x: float) -> int | None:
-        if x < 100_000_000:
-            return None
-        x_ms = int(x * 1000) if x < 10_000_000_000 else int(x)
-        timestamps = series_arrays(series).timestamps_ms
-        if len(timestamps) == 0:
-            return None
-        idx = int(np.searchsorted(timestamps, x_ms))
-        if idx == 0:
-            return 0
-        if idx >= len(timestamps):
-            return len(timestamps) - 1
-        if abs(int(timestamps[idx]) - x_ms) < abs(int(timestamps[idx - 1]) - x_ms):
-            return idx
-        return idx - 1
+        return None
 
 
 def guarded_extension(name: str) -> ChartExtension | None:

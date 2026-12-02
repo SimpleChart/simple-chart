@@ -8,7 +8,7 @@ from typing import Any
 
 from data.adjustment import BasisChangeChoice
 from data.cache._common import SETTING_UPSERT_SQL, row_to_extension_record
-from data.models import AssetReference, ChartExtensionStoreRecord
+from data.models import AssetReference, ChartExtensionStoreRecord, ChartTimeMode
 from data.provider.config import ProviderConnection
 from data.provider.registry import ProviderRegistry
 from data.timestamps import datetime_to_ms, ms_to_datetime
@@ -19,6 +19,7 @@ _SHOW_LAST_PRICE_LINE_SETTING = "show_last_price_line"
 _SHOW_PAST_EARNINGS_SETTING = "show_past_earnings"
 _SHOW_DIVIDENDS_SETTING = "show_dividends"
 _THEME_SETTING = "theme"
+_CHART_TIME_SETTING = "chart_time"
 
 
 class _AppStoreMixin:
@@ -94,6 +95,15 @@ class _AppStoreMixin:
 
     def set_theme(self, name: str) -> None:
         self._set_setting(_THEME_SETTING, name)
+
+    def get_chart_time(self) -> ChartTimeMode:
+        """The saved chart time mode ('Local' or 'Market'); Local until chosen."""
+        return "Market" if self._get_setting(_CHART_TIME_SETTING) == "Market" else "Local"
+
+    def set_chart_time(self, mode: ChartTimeMode) -> None:
+        if mode not in ("Local", "Market"):
+            raise ValueError(f"Unsupported chart time mode: {mode!r}")
+        self._set_setting(_CHART_TIME_SETTING, mode)
 
     # ------------------------------------------------------------------
     # Watchlist
@@ -283,6 +293,7 @@ class _AppStoreMixin:
         store_key: str,
         symbol: str,
     ) -> list[ChartExtensionStoreRecord]:
+        """Return extension records for (store_key, symbol), ordered by sort_key then record_id."""
         cursor = self._conn.execute(
             """
             SELECT record_id, store_key, symbol, sort_key, payload
@@ -302,6 +313,7 @@ class _AppStoreMixin:
         sort_key: int,
         payload: dict[str, Any],
     ) -> ChartExtensionStoreRecord:
+        """Insert one extension record in a single transaction and return it with its record_id."""
         with self._conn:
             cursor = self._conn.execute(
                 """
@@ -327,6 +339,7 @@ class _AppStoreMixin:
         sort_key: int,
         payload: dict[str, Any],
     ) -> None:
+        """Update an extension record's sort_key and payload in a single transaction."""
         with self._conn:
             self._conn.execute(
                 """
@@ -339,6 +352,7 @@ class _AppStoreMixin:
             )
 
     def delete_extension_record(self, record_id: int) -> None:
+        """Delete an extension record by record_id in a single transaction."""
         with self._conn:
             self._conn.execute(
                 "DELETE FROM extension_records WHERE record_id = ?",

@@ -16,6 +16,7 @@ from app.state import ChartExtensionState
 from data import history_policy
 from data.aggregator import Aggregator
 from data.models import Bar, OHLCVSeries, Timeframe
+from data.provider.base import HistoryUnavailableError
 from data.trading_hours import US_EQUITY
 from simplechart.api import ChartExtensionMutation, get_extension
 from test_basis_change import (  # noqa: F401  (fixture)
@@ -283,6 +284,58 @@ def test_daily_reference_arrival_on_live_poll_redraws_unchanged_candles(
     _configure(window, 3)
     window._reload_extensions(draw_bars=False)
     assert any(bar.timestamp.date() == source.missing_day for bar in candles)
+    cached = window._cache.get_bars(_YAHOO, _SYMBOL, Timeframe.DAILY, 0, _ms(now))
+    assert not any(bar.timestamp.date() == source.missing_day for bar in cached)
+    before = _indicator_values(plots, 3)[:, -1]
+
+    # The reference feed's coverage is still behind its missing session.
+    window._cache.replace_bar_fetch_coverage(
+        _YAHOO, _SYMBOL, Timeframe.DAILY, _ms(history_policy.DAILY_HISTORY_START),
+        _ms(_at(source.missing_day - timedelta(days=1), 16, 5)),
+    )
+    source.include_missing_day = True
+    window._refresh_live_bars()
+    assert _settled(qtbot, window) == candles
+    cached = window._cache.get_bars(_YAHOO, _SYMBOL, Timeframe.DAILY, 0, _ms(now))
+    assert any(bar.timestamp.date() == source.missing_day for bar in cached)
+    last = _indicator_values(plots, 3)[:, -1]
+
+    assert np.isnan(before).all()
+    assert np.isfinite(last).all()
+
+
+class _UnavailableFiveMinuteDailySource(_AdjustedSource):
+    missing_day = date(2026, 10, 23)
+    include_missing_day = False
+
+    def fetch_bars(
+        self, symbol: str, timeframe: Timeframe, start: datetime, end: datetime,
+    ) -> list[Bar]:
+        if timeframe == Timeframe.MIN5:
+            with self._lock:
+                self.calls.append((timeframe, start, end))
+            raise HistoryUnavailableError(symbol, timeframe)
+        bars = super().fetch_bars(symbol, timeframe, start, end)
+        if timeframe == Timeframe.DAILY and not self.include_missing_day:
+            return [bar for bar in bars if bar.timestamp.date() != self.missing_day]
+        return bars
+
+
+@pytest.mark.live_polling
+def test_daily_reference_arrival_on_live_poll_redraws_when_five_minute_unavailable(
+    qtbot: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = _UnavailableFiveMinuteDailySource(timedelta(days=55))
+    window = _window(qtbot, tmp_path / "chart.db", monkeypatch, source)
+    now = _at(date(2026, 10, 26), 10, 30)
+    monkeypatch.setattr(_FixedDateTime, "frozen", now)
+    plots = _capture_plots(window, monkeypatch)
+    candles = _show(qtbot, window, Timeframe.MIN15)
+    _configure(window, 3)
+    window._reload_extensions(draw_bars=False)
+    assert any(bar.timestamp.date() == source.missing_day for bar in candles)
+    assert window._cache.get_bar_fetch_coverage(_YAHOO, _SYMBOL, Timeframe.MIN5) is None
+    assert any(tf == Timeframe.MIN5 for tf, _, _ in source.calls)
     cached = window._cache.get_bars(_YAHOO, _SYMBOL, Timeframe.DAILY, 0, _ms(now))
     assert not any(bar.timestamp.date() == source.missing_day for bar in cached)
     before = _indicator_values(plots, 3)[:, -1]

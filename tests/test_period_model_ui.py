@@ -16,7 +16,7 @@ from app import controller
 from app.controller import MainWindow
 from data import history_policy
 from app.extension_config import ExtensionConfigDialog
-from chart.window import INITIAL_VISIBLE_BARS
+from data.history_policy import INITIAL_VISIBLE_BARS
 from data.models import Bar, OHLCVSeries, Timeframe
 from indicators.sma import BarsSMAIndicator
 from simplechart.api import HorizontalSegmentRender, SeriesRender

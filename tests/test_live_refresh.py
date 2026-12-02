@@ -144,12 +144,12 @@ def _poll(qtbot: Any, window: MainWindow, at: datetime, monkeypatch: pytest.Monk
 
 
 def _view(window: MainWindow) -> tuple[float, float]:
-    rect = window._chart.plot_manager.price_viewbox().viewRect()  # type: ignore[attr-defined]
+    rect = window._chart.plot_manager.price_viewbox().viewRect()
     return float(rect.left()), float(rect.right())
 
 
 def _price_range(window: MainWindow) -> tuple[float, float]:
-    rect = window._chart.plot_manager.price_viewbox().viewRect()  # type: ignore[attr-defined]
+    rect = window._chart.plot_manager.price_viewbox().viewRect()
     top, bottom = float(rect.top()), float(rect.bottom())
     return min(top, bottom), max(top, bottom)
 
@@ -267,7 +267,7 @@ def test_a_new_high_is_in_view_after_a_poll(
     source: _LiveSource,
 ) -> None:
     window, _shown = _live_window(qtbot, tmp_path, monkeypatch, source)
-    assert window._chart.plot_manager.price_viewbox().v_autozoom  # type: ignore[attr-defined]
+    assert window._chart.plot_manager.price_viewbox().v_autozoom
     low, high = _price_range(window)
     source.forming_high = high + (high - low)
 

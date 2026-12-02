@@ -25,8 +25,10 @@ Read these files before classifying the work:
 - `simplechart/api.py` — the public API surface; every import in a new indicator
   comes from here
 - `simplechart/extensions/_base.py` — the ChartExtension ABC, compute() and
-  render() contracts, render primitives, interaction hooks, and default legacy
-  render behavior
+  render() contracts, interaction hooks, and default legacy render behavior
+- `simplechart/extensions/_primitives.py` — render primitives
+- `simplechart/extensions/_events.py` — interaction events, sessions, mutations,
+  and store protocols
 
 After the indicator is classified in Step 2, read the reference files that match
 the capability you are about to build:

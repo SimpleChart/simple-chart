@@ -29,8 +29,11 @@ timeframes.
 ## Read First
 
 - `simplechart/api.py` — the public API; every import in a tool comes from here.
-- `simplechart/extensions/_base.py` — the ChartExtension ABC, render primitives,
-  drawing/drag/hit-test hooks, and the store-handler + store-context protocols.
+- `simplechart/extensions/_base.py` — the ChartExtension ABC and
+  drawing/drag/hit-test hooks.
+- `simplechart/extensions/_primitives.py` — render primitives.
+- `simplechart/extensions/_events.py` — interaction events, sessions, mutations,
+  and the store-handler + store-context protocols.
 - `simplechart/extensions/_drawing_store.py` — the `DrawingStore` base and
   `AxisPolicy`; the persistence framework every tool uses.
 - `app/extension_runtime.py` — generic event/drawing/drag/config/remove routing.

@@ -374,8 +374,8 @@ def _assert_loads_complete_cleanly(
         assert window._displayed_history_complete
         plot_manager = window._chart.plot_manager
         assert plot_manager._candle_plot is not None
-        assert plot_manager._bar_index is not None
-        assert len(plot_manager._bar_index) == len(expected_bars)
+        assert plot_manager._bar_timestamps_ns is not None
+        assert len(plot_manager._bar_timestamps_ns) == len(expected_bars)
         assert window._data_source_status._source_dot.toolTip() == (
             "Yahoo Finance: Last data request succeeded"
         )

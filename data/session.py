@@ -258,12 +258,8 @@ def regular_session_settled_at(
     ).astimezone(tz)
 
 
-def completed_week_start(
-    endpoint: datetime,
-    hours: TradingHours | None = None,
-) -> datetime:
-    zone = MARKET_TIMEZONE if hours is None else hours.timezone
-    local = endpoint.astimezone(zone)
+def completed_week_start(endpoint: datetime) -> datetime:
+    local = endpoint.astimezone(MARKET_TIMEZONE)
     week_start = local - timedelta(days=local.weekday())
     return week_start.replace(
         hour=0,

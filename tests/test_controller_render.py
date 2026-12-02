@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import datetime, time, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 from pytestqt.qtbot import QtBot
 
+import app.controller as controller_module
 from app.controller import MainWindow
 from app.extension_presenter import ExtensionPresenter
 from app.extension_runtime import ChartExtensionRenderPass
@@ -15,6 +16,7 @@ from chart._items import CandlestickItem
 from chart.panel import Panel, PanelType
 from chart.plot_manager import PlotManager
 from data.models import Bar, OHLCVSeries, Timeframe
+from data.provider.base import DataProvider
 from data.provider.registry import ProviderRegistry
 from simplechart.api import (
     AxisPriceLabelRender,
@@ -28,6 +30,7 @@ from simplechart.api import (
     SeriesRender,
     VerticalLineRender,
 )
+from test_basis_change import _NOW, _settled, _window
 
 
 def test_main_window_renders_hollow_red_candle(
@@ -354,3 +357,82 @@ def test_symbol_change_clears_all_drawn_items(render_window: MainWindow) -> None
     assert pm._candle_plot is None and pm._volume_plot is None
     assert pm._last_price_line is None and pm._last_price_label is None
     assert render_window._chart.legend._labels == {}
+
+
+class _SizedSymbolProvider(DataProvider):
+    def __init__(self, intraday_counts: dict[str, int]) -> None:
+        self._intraday_counts = intraday_counts
+
+    def native_timeframes(self) -> list[Timeframe]:
+        return [Timeframe.MIN5, Timeframe.DAILY]
+
+    def fetch_bars(
+        self,
+        symbol: str,
+        timeframe: Timeframe,
+        start: datetime,
+        end: datetime,
+    ) -> list[Bar]:
+        if timeframe == Timeframe.DAILY:
+            last_day = _NOW.date()
+            bars = [
+                Bar(
+                    datetime.combine(last_day - timedelta(days=offset), time.min, tzinfo=timezone.utc),
+                    100.0 + offset % 5,
+                    102.0 + offset % 5,
+                    99.0 + offset % 5,
+                    101.0 + offset % 5,
+                    10_000,
+                )
+                for offset in range(60, -1, -1)
+            ]
+            return [bar for bar in bars if start <= bar.timestamp <= end]
+
+        count = self._intraday_counts[symbol]
+        first = _NOW - timedelta(minutes=5 * count)
+        bars = [
+            Bar(
+                first + timedelta(minutes=5 * index),
+                100.0 + index % 7,
+                102.0 + index % 7,
+                99.0 + index % 7,
+                101.0 + index % 7,
+                1_000 + index,
+            )
+            for index in range(count)
+        ]
+        return [bar for bar in bars if start <= bar.timestamp <= end]
+
+
+def test_symbol_switch_from_long_to_short_with_rsi_panel_resets_view_and_bar_count(
+    qtbot: QtBot,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    provider = _SizedSymbolProvider({"LONG": 3000, "SHORT": 500})
+    window = _window(qtbot, tmp_path / "switch.db", monkeypatch, provider)
+    monkeypatch.setattr(controller_module, "INITIAL_EXTENSIONS", [("rsi", {})])
+
+    window._state.timeframe = Timeframe.MIN5
+    window._on_symbol_changed("LONG")
+    long_bars = _settled(qtbot, window)
+    assert len(long_bars) == 3000
+
+    rsi_slots = [slot for slot in window._chart._extension_slots if slot.name == "rsi"]
+    assert len(rsi_slots) == 1
+    assert rsi_slots[0].panel.ax.vb.bar_count == 3000
+
+    window._on_symbol_changed("SHORT")
+    short_bars = _settled(qtbot, window)
+    assert len(short_bars) == 500
+
+    rsi_slots = [slot for slot in window._chart._extension_slots if slot.name == "rsi"]
+    assert len(rsi_slots) == 1
+    rsi_ax = rsi_slots[0].panel.ax
+    assert rsi_ax.isVisible()
+    assert rsi_ax.vb.bar_count == len(short_bars)
+
+    price_rect = window._chart.plot_manager.price_viewbox().viewRect()
+    assert price_rect.left() < len(short_bars)
+    assert price_rect.right() > 0.0
+    assert price_rect.right() <= len(short_bars) + 10.0

@@ -29,7 +29,10 @@ class _BasisMixin:
         *,
         hours: TradingHours | None = None,
     ) -> None:
-        """Prepare a native timeframe for re-download on a new adjustment basis."""
+        """
+        Prepare a native timeframe and its dependents for re-download on a new
+        adjustment basis in a single transaction.
+        """
         timeframes = (timeframe, *dependent_timeframes)
         corrections_end_ms = (
             change.new_basis_from_ms
@@ -113,7 +116,10 @@ class _BasisMixin:
         timeframe: Timeframe,
         dependent_timeframes: Collection[Timeframe],
     ) -> None:
-        """Move a timeframe's recorded old-basis history to the new basis."""
+        """
+        Move a timeframe's contiguous recorded old-basis bars and corrections
+        to the new basis and clear the basis-change ledger in a single transaction.
+        """
         key = (cache_namespace, symbol, timeframe.value)
         with self._conn:
             self._conn.execute("BEGIN IMMEDIATE")
@@ -167,7 +173,10 @@ class _BasisMixin:
         timeframe: Timeframe,
         dependent_timeframes: Collection[Timeframe],
     ) -> None:
-        """Delete a timeframe's recorded old-basis history and its corrections."""
+        """
+        Delete a timeframe's recorded old-basis bars, corrections, and
+        basis-change ledger in a single transaction.
+        """
         key = (cache_namespace, symbol, timeframe.value)
         with self._conn:
             self._conn.execute("BEGIN IMMEDIATE")

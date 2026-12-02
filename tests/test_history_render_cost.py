@@ -9,14 +9,16 @@ from zoneinfo import ZoneInfo
 
 import numpy as np
 import pytest
+from pytestqt.qtbot import QtBot
 
 import indicators.pivot_points as pivot_module
-from chart.plot_manager import _bar_timestamps_ms
+from chart._items import CandlestickItem, VolumeItem
+from chart.axis_format import TimeAxisItem
+from chart.window import ChartWidget
 from indicators.ema import EMAIndicator
 from indicators.sma import SMAIndicator
 from app.state import ChartExtensionState
 from data.models import Bar, OHLCVSeries, Timeframe
-from simplechart.api import series_arrays
 from test_basis_change import (  # noqa: F401  (fixture)
     _SYMBOL,
     _AdjustedSource,
@@ -82,37 +84,79 @@ def _expected_timestamps_ms(series: OHLCVSeries) -> np.ndarray:
     return np.array(stamps, dtype=np.int64)
 
 
-def _assert_plot_arrays(series: OHLCVSeries) -> None:
-    arrays = series_arrays(series)
-    timestamps_ms = _bar_timestamps_ms(series)
-    np.testing.assert_array_equal(timestamps_ms, _expected_timestamps_ms(series))
-    np.testing.assert_array_equal(arrays.open, [bar.open for bar in series.bars])
-    np.testing.assert_array_equal(arrays.close, [bar.close for bar in series.bars])
-    np.testing.assert_array_equal(arrays.high, [bar.high for bar in series.bars])
-    np.testing.assert_array_equal(arrays.low, [bar.low for bar in series.bars])
-    np.testing.assert_array_equal(arrays.volume, [bar.volume for bar in series.bars])
+def _chart(qtbot: QtBot) -> ChartWidget:
+    widget = ChartWidget(
+        on_toggle=lambda _key: None,
+        on_configure=lambda _key: None,
+        on_remove=lambda _key: None,
+        on_add=lambda: None,
+        on_drawing_tool=lambda _name: None,
+        drawing_tools=[],
+    )
+    qtbot.addWidget(widget)
+    return widget
 
 
-def test_intraday_plot_frames_are_unchanged() -> None:
-    _assert_plot_arrays(OHLCVSeries("X", Timeframe.MIN5, _intraday(_weekdays(date(2026, 3, 5), 4))))
+def _assert_plot_arrays(qtbot: QtBot, series: OHLCVSeries) -> None:
+    widget = _chart(qtbot)
+    pm = widget.plot_manager
+    pm.draw_candles(series)
+    pm.draw_volume(series)
+
+    candles = pm._candle_plot
+    volume = pm._volume_plot
+    bottom = pm._volume_panel.ax.getAxis("bottom")
+    assert isinstance(candles, CandlestickItem)
+    assert isinstance(volume, VolumeItem)
+    assert isinstance(bottom, TimeAxisItem)
+
+    expected_ts = _expected_timestamps_ms(series)
+    np.testing.assert_array_equal(bottom._timestamps_ms, expected_ts)
+    assert pm._bar_timestamps_ns is not None
+    np.testing.assert_array_equal(pm._bar_timestamps_ns, expected_ts * 1_000_000)
+    np.testing.assert_array_equal(candles._opens, [bar.open for bar in series.bars])
+    np.testing.assert_array_equal(candles._highs, [bar.high for bar in series.bars])
+    np.testing.assert_array_equal(candles._lows, [bar.low for bar in series.bars])
+    np.testing.assert_array_equal(candles._closes, [bar.close for bar in series.bars])
+    np.testing.assert_array_equal(volume._opens, [bar.open for bar in series.bars])
+    np.testing.assert_array_equal(volume._closes, [bar.close for bar in series.bars])
+    np.testing.assert_array_equal(volume._volumes, [bar.volume for bar in series.bars])
 
 
-def test_daily_and_weekly_plot_frames_are_unchanged() -> None:
+def test_intraday_plot_frames_are_unchanged(qtbot: QtBot) -> None:
+    _assert_plot_arrays(
+        qtbot,
+        OHLCVSeries("X", Timeframe.MIN5, _intraday(_weekdays(date(2026, 3, 5), 4))),
+    )
+
+
+def test_daily_and_weekly_plot_frames_are_unchanged(qtbot: QtBot) -> None:
     # Includes days either side of a daylight-saving change and before 1970.
     days = [date(1962, 1, 2), date(1969, 12, 31)] + _weekdays(date(2026, 3, 5), 6)
-    _assert_plot_arrays(OHLCVSeries("X", Timeframe.DAILY, _daily(days)))
+    _assert_plot_arrays(qtbot, OHLCVSeries("X", Timeframe.DAILY, _daily(days)))
     mondays = [day for day in _weekdays(date(2025, 12, 29), 40) if day.weekday() == 0]
-    _assert_plot_arrays(OHLCVSeries("X", Timeframe.WEEKLY, _daily(mondays)))
+    _assert_plot_arrays(qtbot, OHLCVSeries("X", Timeframe.WEEKLY, _daily(mondays)))
 
 
-def test_empty_plot_frames() -> None:
+def test_empty_plot_frames(qtbot: QtBot) -> None:
+    widget = _chart(qtbot)
+    pm = widget.plot_manager
     series = OHLCVSeries("X", Timeframe.MIN5, [])
-    arrays = series_arrays(series)
-    timestamps_ms = _bar_timestamps_ms(series)
-    assert timestamps_ms.size == 0 and timestamps_ms.dtype == np.int64
-    assert arrays.open.size == 0 and arrays.close.size == 0
-    assert arrays.high.size == 0 and arrays.low.size == 0
-    assert arrays.volume.size == 0 and arrays.volume.dtype == np.float64
+    pm.draw_candles(series)
+    pm.draw_volume(series)
+
+    candles = pm._candle_plot
+    volume = pm._volume_plot
+    bottom = pm._volume_panel.ax.getAxis("bottom")
+    assert isinstance(candles, CandlestickItem)
+    assert isinstance(volume, VolumeItem)
+    assert isinstance(bottom, TimeAxisItem)
+    assert bottom._timestamps_ms.size == 0 and bottom._timestamps_ms.dtype == np.int64
+    assert pm._bar_timestamps_ns is not None and pm._bar_timestamps_ns.size == 0
+    assert candles._opens.size == 0 and candles._closes.size == 0
+    assert candles._highs.size == 0 and candles._lows.size == 0
+    assert volume._opens.size == 0 and volume._closes.size == 0
+    assert volume._volumes.size == 0 and volume._volumes.dtype == np.float64
 
 
 def test_moving_averages_use_the_daily_window_for_every_intraday_bar() -> None:
@@ -160,23 +204,71 @@ def test_pivot_session_ranges_are_unchanged() -> None:
 
 
 def test_tool_series_timestamps_are_unchanged() -> None:
-    from simplechart.api import series_arrays
-    from tools._common import (
-        exact_timestamp_index,
-        index_to_timestamp,
-        nearest_timestamp_index,
-        timestamp_to_index,
-    )
+    from tools._polyline.record import PolylineRecord
+    from tools.fib_retracement import FibonacciRetracementIndicator
+    from tools.fib_retracement.models import FibRetracementRecord
+    from tools.poly_line import PolyLineTool
+    from tools.vertical_line import VerticalLineIndicator
+    from tools.vertical_line.models import VerticalLineRecord
 
     series = OHLCVSeries("X", Timeframe.MIN5, _intraday(_weekdays(date(2026, 3, 5), 2)))
-    timestamps = series_arrays(series).timestamps_ms
     expected = [int(bar.timestamp.timestamp() * 1000) for bar in series.bars]
-    assert timestamps.tolist() == expected
+    start = 5
     mid = len(expected) // 2
-    assert exact_timestamp_index(expected[mid], timestamps) == mid
-    assert nearest_timestamp_index(expected[mid], timestamps) == mid
-    assert timestamp_to_index(expected[mid], timestamps) == float(mid)
-    assert index_to_timestamp(float(mid), timestamps) == expected[mid]
+    end = len(expected) - 5
+
+    vline_render = VerticalLineIndicator().render(
+        series,
+        {
+            "lines": [
+                VerticalLineRecord(
+                    symbol="X",
+                    timestamp_ms=expected[mid],
+                    timeframe=Timeframe.MIN5.value,
+                ),
+            ],
+        },
+    )
+    assert [line.x_index for line in vline_render.vertical_lines] == [float(mid)]
+
+    poly_render = PolyLineTool().render(
+        series,
+        {
+            "drawings": [
+                PolylineRecord(
+                    symbol="X",
+                    timeframe=Timeframe.MIN5.value,
+                    vertices=(
+                        (expected[start], 100.0),
+                        (expected[mid], 101.0),
+                        (expected[end], 102.0),
+                    ),
+                ),
+            ],
+        },
+    )
+    assert [line.points for line in poly_render.polylines] == [
+        ((float(start), 100.0), (float(mid), 101.0), (float(end), 102.0)),
+    ]
+
+    fib_render = FibonacciRetracementIndicator().render(
+        series,
+        {
+            "drawings": [
+                FibRetracementRecord(
+                    symbol="X",
+                    timeframe=Timeframe.MIN5.value,
+                    start_timestamp_ms=expected[start],
+                    end_timestamp_ms=expected[end],
+                    direction="up",
+                ),
+            ],
+        },
+    )
+    assert fib_render.segments
+    assert {seg.x_start for seg in fib_render.segments} == {float(start)}
+    handle_xs = {m.text: m.x_index for m in fib_render.markers if m.text in ("S", "E")}
+    assert handle_xs == {"S": start, "E": end}
 
 
 def test_a_redraw_before_any_series_is_shown_waits_for_the_load(

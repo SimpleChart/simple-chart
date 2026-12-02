@@ -21,6 +21,7 @@ from simplechart.api import (
     register_extension,
     series_arrays,
 )
+from simplechart.extensions._params import choice_value
 
 _METHOD_OPTIONS: list[str] = ["standard", "fibonacci", "camarilla"]
 _LEVEL_ORDER_BY_METHOD: dict[str, tuple[str, ...]] = {
@@ -54,6 +55,13 @@ class PivotPointsIndicator(ChartExtension):
             "line_style": ChoiceParam("solid", LINE_STYLE_OPTIONS),
         }
 
+    def compute(
+        self,
+        series: OHLCVSeries,
+        params: dict[str, Any],
+    ) -> dict[str, np.ndarray]:
+        return {}
+
     def render(
         self,
         series: OHLCVSeries,
@@ -69,7 +77,7 @@ class PivotPointsIndicator(ChartExtension):
         first_session = max(1, len(daily_bars) - periods)
         session_ranges = _session_ranges(series, daily_bars, first_session)
         line_width = float(params["line_width"])
-        line_style = _choice_value(params["line_style"])
+        line_style = choice_value(params["line_style"])
         show_labels = bool(params["show_labels"])
         render = ChartExtensionRender()
         primary_key_used = False
@@ -205,14 +213,8 @@ def _pivot_levels(previous: Bar, method: str) -> dict[str, float]:
     }
 
 
-def _choice_value(value: Any) -> str:
-    if isinstance(value, ChoiceParam):
-        return value.value
-    return str(value)
-
-
 def _method_value(value: Any) -> str:
-    method = _choice_value(value)
+    method = choice_value(value)
     if method == "classic":
         return "standard"
     return method

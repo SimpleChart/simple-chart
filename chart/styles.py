@@ -57,7 +57,6 @@ LAST_PRICE_TAG_TEXT   = "#ffffff"
 class ChartColors:
     background:          str   = BACKGROUND
     foreground:          str   = AXIS_TEXT_COLOR
-    odd_plot_background: str   = BACKGROUND
     hollow_body:         str   = BACKGROUND   # bull candle body
     grid_alpha:          float = 0.06         # grid lines use the axis color
     crosshair:           str   = "#00000077"

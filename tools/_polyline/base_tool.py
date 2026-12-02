@@ -6,7 +6,6 @@ import numpy as np
 
 from simplechart.api import (
     ChartEvent,
-    ChartExtension,
     ChartExtensionAddMode,
     ChartExtensionConfig,
     ChartExtensionMutation,
@@ -22,11 +21,11 @@ from simplechart.api import (
     PolylineRender,
     series_arrays,
 )
+from simplechart.extensions._params import choice_value, float_value
 from tools._common import (
     DEFAULT_COLOR,
+    DrawingTool,
     age_off_param,
-    choice_value,
-    float_value,
     index_to_timestamp,
     timestamp_to_index,
 )
@@ -40,7 +39,7 @@ _VERTEX_SUFFIX = "__vtx"
 _BODY_SUFFIX = "__body"
 
 
-class PolylineTool(ChartExtension):
+class PolylineTool(DrawingTool):
     """
     Shared behavior for free-form line tools (trend line, poly-line).
 

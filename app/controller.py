@@ -26,7 +26,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Protocol
 
-from PyQt6.QtCore import QTimer, Qt, pyqtBoundSignal, pyqtSignal, pyqtSlot
+from PyQt6.QtCore import QThread, QTimer, Qt, pyqtBoundSignal, pyqtSignal, pyqtSlot
 from PyQt6.QtGui import QCloseEvent, QGuiApplication
 from PyQt6.QtWidgets import (
     QApplication,
@@ -132,7 +132,6 @@ def _chart_colors(theme: Theme) -> ChartColors:
     return ChartColors(
         background=c["background"],
         foreground=c["foreground"],
-        odd_plot_background=c["background"],
         hollow_body=c["background"],
         grid_alpha=(grid_alpha + 0.5) / 255,
         crosshair=c["crosshair"],
@@ -341,6 +340,9 @@ class MainWindow(QMainWindow):
         self._extensions.attach_chart(self._chart)
         self._chart.plot_manager.set_last_price_visible(
             self._cache.get_show_last_price_line()
+        )
+        self._chart.plot_manager.set_chart_time(
+            self._cache.get_chart_time()
         )
         chart_layout.addWidget(self._symbol_bar)
         chart_layout.addWidget(self._chart)
@@ -663,8 +665,6 @@ class MainWindow(QMainWindow):
         *,
         older: bool = False,
     ) -> None:
-        from PyQt6.QtCore import QThread
-
         thread = QThread()
         worker.moveToThread(thread)
         thread.started.connect(worker.run)
@@ -885,15 +885,14 @@ class MainWindow(QMainWindow):
         True when the user has panned or zoomed near/past the oldest loaded bar
         (x = 0), so arriving backfill chunks should merge right away.
         """
-        price_vb: Any = self._chart.plot_manager.price_viewbox()
+        price_vb = self._chart.plot_manager.price_viewbox()
         rect = price_vb.viewRect()
         if float(rect.width()) <= 0:
             return False
         left = float(rect.left())
         if left < -1.0:
             return True
-        init_x0 = float(getattr(price_vb, "init_x0", 0.0))
-        return init_x0 > 20.0 and left < 20.0
+        return price_vb.init_x0 > 20.0 and left < 20.0
 
     def _on_chart_history_progress(
         self, request: ChartLoadRequest, earliest_ms: int,
@@ -1512,7 +1511,7 @@ class MainWindow(QMainWindow):
     def _on_application_settings(self) -> None:
         if self._closing or self._stopping_data_workers:
             return
-        if self._provider_session.validating:
+        if self._provider_session.busy:
             show_information(
                 self,
                 "Connection Test In Progress",
@@ -1545,6 +1544,9 @@ class MainWindow(QMainWindow):
         if result == QDialog.DialogCode.Accepted:
             self._chart.plot_manager.set_last_price_visible(
                 self._cache.get_show_last_price_line()
+            )
+            self._chart.plot_manager.set_chart_time(
+                self._cache.get_chart_time()
             )
             if self._state.symbol is not None:
                 self._select_earnings_symbol(self._state.symbol)

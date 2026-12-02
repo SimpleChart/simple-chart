@@ -1,5 +1,7 @@
 from typing import Any
 
+import numpy as np
+
 from indicators.five_day_marker.store import (
     DEFAULT_COLOR,
     DEFAULT_LINE_STYLE,
@@ -23,6 +25,7 @@ from simplechart.api import (
     register_extension,
     register_store_handler,
 )
+from simplechart.extensions._params import choice_value
 
 _DAYS = 5
 _LABEL = "5-Day Marker"
@@ -55,6 +58,13 @@ class FiveDayMarkerIndicator(ChartExtension):
     def preserve_ui_state_per_symbol(self) -> bool:
         return False
 
+    def compute(
+        self,
+        series: OHLCVSeries,
+        params: dict[str, Any],
+    ) -> dict[str, np.ndarray]:
+        return {}
+
     def render(
         self,
         series: OHLCVSeries,
@@ -73,7 +83,7 @@ class FiveDayMarkerIndicator(ChartExtension):
                     label=_LABEL,
                     color=str(params["color"]),
                     line_width=float(params["line_width"]),
-                    line_style=_line_style_value(params["line_style"]),
+                    line_style=choice_value(params["line_style"]),
                     visible=bool(params.get("visible", True)),
                 )
             ]
@@ -92,7 +102,7 @@ class FiveDayMarkerIndicator(ChartExtension):
                 "color": str(params["color"]),
                 "line_width": float(params["line_width"]),
                 "line_style": ChoiceParam(
-                    _line_style_value(params["line_style"]),
+                    choice_value(params["line_style"]),
                     LINE_STYLE_OPTIONS,
                 ),
                 "visible": bool(params.get("visible", True)),
@@ -114,7 +124,7 @@ class FiveDayMarkerIndicator(ChartExtension):
             payload={
                 "color": edited_params["color"],
                 "line_width": edited_params["line_width"],
-                "line_style": _line_style_value(edited_params["line_style"]),
+                "line_style": choice_value(edited_params["line_style"]),
                 "visible": edited_params["visible"],
             },
         )
@@ -145,9 +155,3 @@ def _marker_index(series: OHLCVSeries) -> int | None:
     if marker_index < 0:
         return None
     return marker_index
-
-
-def _line_style_value(value: Any) -> str:
-    if isinstance(value, ChoiceParam):
-        return value.value
-    return str(value)

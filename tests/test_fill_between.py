@@ -317,21 +317,14 @@ def test_panel_fill_uses_target_transform_and_missing_target_raises(render_windo
         ChartExtensionRender(fills=[fill]), fill.key, target=target,
     ))
     ax = render_window._chart.ensure_extension_panel(target).ax
-    ax.vb.set_yscale(YScale("log", 10.0))
-    ax.vb.setRange(QRectF(0, -1, 1, 4), padding=0)
+    ax.vb.set_yscale(YScale(10.0))
+    ax.vb.setRange(QRectF(0, -1, 1, 110), padding=0)
     item = _fill_item(render_window, fill.key)
     _paint(item)
     path = item._paths[0][1]
-    assert path.boundingRect() == QRectF(0, 0, 1, 2)
+    assert path.boundingRect() == QRectF(0, 1, 1, 99)
     assert item in ax.items and item not in pm._price_panel.ax.items
     assert np.all(fill.first == 1000.0) and np.all(fill.second == 10.0)
-
-    assert pm._bar_index is not None
-    start, end = (float(t) for t in pm._bar_index)
-    ax.vb.x_indexed = False
-    ax.vb.setRange(QRectF(start, -1, end - start, 4), padding=0)
-    _paint(item)
-    assert item._paths[0][1].boundingRect() == QRectF(start, 0, end - start, 2)
 
     pm.remove_extension(fill.key)
     assert item not in ax.items and item.scene() is None

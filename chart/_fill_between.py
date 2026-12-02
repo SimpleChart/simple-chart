@@ -18,7 +18,6 @@ _RUNS_PER_PATH = 96
 
 class _FillViewBoxLike(Protocol):
     sigRangeChanged: object
-    x_indexed: bool
     yscale: YScale
 
     def viewRect(self) -> QRectF: ...
@@ -26,28 +25,24 @@ class _FillViewBoxLike(Protocol):
 
 class FillBetweenItem(QGraphicsItem):
     def __init__(
-        self, viewbox: _FillViewBoxLike, fill: FillBetweenRender, times: np.ndarray | None,
+        self, viewbox: _FillViewBoxLike, fill: FillBetweenRender, bar_count: int | None,
     ) -> None:
         super().__init__()
         self._viewbox = viewbox
         self._bounds = QRectF()
         self._fill: FillBetweenRender | None = None
-        self._times: np.ndarray | None = None
-        self._cache_key: tuple[int, int, bool, str, float] | None = None
+        self._cache_key: tuple[int, int, float] | None = None
         self._paths: list[tuple[QColor, QPainterPath]] = []
         self.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
-        self.set_fill(fill, times)
+        self.set_fill(fill, bar_count)
         viewbox.sigRangeChanged.connect(self._view_changed)  # type: ignore[attr-defined]
         self._view_changed()
 
     def disconnect_view(self) -> None:
-        try:
-            self._viewbox.sigRangeChanged.disconnect(self._view_changed)  # type: ignore[attr-defined]
-        except (TypeError, RuntimeError):
-            pass
+        self._viewbox.sigRangeChanged.disconnect(self._view_changed)  # type: ignore[attr-defined]
 
-    def set_fill(self, fill: FillBetweenRender, times: np.ndarray | None) -> None:
-        count = len(times) if times is not None else len(fill.first)
+    def set_fill(self, fill: FillBetweenRender, bar_count: int | None) -> None:
+        count = bar_count if bar_count is not None else len(fill.first)
         for values in (fill.first, fill.second):
             array = np.asarray(values)
             if array.shape != (count,):
@@ -73,7 +68,6 @@ class FillBetweenItem(QGraphicsItem):
                 brush.setAlphaF(brush.alphaF() * fill.opacity)
 
         self._fill = fill
-        self._times = times
         self._cache_key = None
         self._paths = []
         self.update()
@@ -104,22 +98,17 @@ class FillBetweenItem(QGraphicsItem):
         fill = self._fill
         if painter is None or fill is None or fill.opacity == 0 or len(fill.first) < 2:
             return
-        times = None if self._viewbox.x_indexed else self._times
         left, right = self._bounds.left(), self._bounds.right()
         # Take one endpoint beyond the visible bar ordinals on either side.
-        if times is None:
-            start, stop = ceil(left) - 1, floor(right) + 2
-        else:
-            start = int(times.searchsorted(left)) - 1
-            stop = int(times.searchsorted(right, side="right")) + 1
-        start, stop = max(0, start), min(len(fill.first), stop)
+        start = max(0, ceil(left) - 1)
+        stop = min(len(fill.first), floor(right) + 2)
         if stop - start < 2:
             return
 
         scale = self._viewbox.yscale
-        cache_key = (start, stop, times is None, scale.scaletype, scale.scalef)
+        cache_key = (start, stop, scale.scalef)
         if cache_key != self._cache_key:
-            xs = np.arange(start, stop, dtype=float) if times is None else times[start:stop]
+            xs = np.arange(start, stop, dtype=float)
             # Copy slices into float arrays before applying the y-scale transform.
             with np.errstate(divide="ignore", invalid="ignore"):
                 first = scale.invxform(np.array(fill.first[start:stop], dtype=float))

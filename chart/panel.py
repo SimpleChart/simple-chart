@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import Enum, auto
-from typing import Any, Literal
+from typing import Any
 
 import pyqtgraph as pg
 
@@ -28,7 +28,7 @@ from chart.axis_format import (
     fmt_volume,
 )
 from chart.styles import ChartColors
-from chart.viewport import ChartViewBox, set_y_scale
+from chart.viewport import ChartViewBox
 
 _RIGHT_AXIS_WIDTH = 76
 
@@ -52,11 +52,13 @@ class ChartPlotItem(pg.PlotItem):  # type: ignore[misc]
     ) -> None:
         allow_vertical_pan = panel_type == PanelType.PRICE
         y_pad = 0.03
+        v_zoom_baseline = 0.0 if panel_type == PanelType.VOLUME else 0.5
         viewbox = ChartViewBox(
             win,
             init_steps=init_steps,
             allow_vertical_pan=allow_vertical_pan,
             y_pad=y_pad,
+            v_zoom_baseline=v_zoom_baseline,
         )
         bottom_axis = TimeAxisItem(orientation="bottom")
         right_axis: pg.AxisItem
@@ -96,9 +98,6 @@ class ChartPlotItem(pg.PlotItem):  # type: ignore[misc]
 
     def set_visible(self, *, xaxis: bool) -> None:
         self.showAxis("bottom", xaxis)
-
-    def set_y_scale(self, scaletype: Literal["linear", "log"]) -> None:
-        set_y_scale(scaletype, self)
 
     def reset(self) -> None:
         """Clear all plotted items and reset viewbox/axis state, keeping crosshair ready."""

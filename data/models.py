@@ -9,9 +9,11 @@ dependencies beyond the standard library.
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
-from typing import Any
+from typing import Any, Literal
 
 from data.trading_hours import US_EQUITY, TradingHours
+
+ChartTimeMode = Literal["Local", "Market"]
 
 
 class Timeframe(str, Enum):

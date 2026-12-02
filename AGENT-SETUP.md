@@ -33,7 +33,8 @@ Use `pip install -e ".[dev]"` whenever you will:
 
 The dev extras add:
 
-- `pytest` and `pytest-qt` — verification
+- `pytest`, `pytest-qt` and `pytest-xdist` — verification; tests run headless
+  and in parallel by default (`-n 0` runs them in one process)
 - `mypy` — type checking and mypyc compilation
 - `ruff` — fast linting
 - `vulture` — dead-code audit tool; review findings manually

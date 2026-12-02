@@ -18,14 +18,19 @@ from data.models import Bar, OHLCVSeries, Timeframe
 from data.provider.base import (
     HistoryUnavailableError,
     RequestCancelledError,
-    background_request_cancellation,
     background_requests,
+    is_background_request,
+    request_cancellation,
 )
 from data.provider.registry import ProviderRegistry
 from indicators.pivot_points import PivotPointsIndicator
 from providers.yahoo import PROVIDER as YAHOO
 from test_basis_change import (
     ET,
+    _EX_DATE,
+    _LAST_SESSION,
+    _SYMBOL,
+    _WEDNESDAY,
     _YAHOO,
     _AdjustedSource,
     _FixedDateTime,
@@ -617,8 +622,8 @@ def test_temporary_daily_inherits_caller_priority_instead_of_demoting_foreground
     day = _THURSDAY - 2 * _DAY
     rows = _five_minutes(_et(day, 9, 30), _et(day, 16))
     source = _SessionSource(_daily_before(day), rows)
-    seen_background: list[Event | None] = []
-    source.before_five_minute = lambda: seen_background.append(background_request_cancellation())
+    seen: list[tuple[bool, Event | None]] = []
+    source.before_five_minute = lambda: seen.append((is_background_request(), request_cancellation()))
     now = _et(day, 16, 10)
     fg_cancel = Event()
     bg_cancel = Event()
@@ -631,7 +636,7 @@ def test_temporary_daily_inherits_caller_priority_instead_of_demoting_foreground
             daily = _fetch_daily(cache, source, symbol, now, bg_cancel)
             assert isinstance(_by_day(daily, day), TemporaryDailyBar)
 
-    assert seen_background == [None, bg_cancel]
+    assert seen == [(False, fg_cancel), (True, bg_cancel)]
 
 
 @pytest.mark.parametrize("holiday", [False, True], ids=["session_cached", "holiday_cached"])
@@ -660,3 +665,160 @@ def test_temporary_daily_uses_cached_five_minute_coverage_without_network_call(
             temporary = _by_day(daily, day)
             assert isinstance(temporary, TemporaryDailyBar)
             assert _ohlcv(temporary) == _ohlcv(_independent_daily(_et(day), rows))
+
+
+class _SplitMissingDailySource(_AdjustedSource):
+    def __init__(
+        self,
+        missing_day: date,
+        ratio: float = 1.0,
+        volume_factor: float = 1.0,
+    ) -> None:
+        super().__init__(timedelta(days=55), ratio=ratio, volume_factor=volume_factor)
+        self.missing_day = missing_day
+
+    def fetch_bars(
+        self, symbol: str, timeframe: Timeframe, start: datetime, end: datetime,
+    ) -> list[Bar]:
+        bars = super().fetch_bars(symbol, timeframe, start, end)
+        if timeframe == Timeframe.DAILY:
+            return [bar for bar in bars if bar.timestamp.date() != self.missing_day]
+        return bars
+
+
+def test_temporary_daily_after_split_matches_split_adjusted_daily_basis(
+    qtbot: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    db_path = tmp_path / "chart.db"
+    pre_split = _SplitMissingDailySource(_WEDNESDAY, ratio=1.0, volume_factor=1.0)
+    first = _window(qtbot, db_path, monkeypatch, pre_split)
+    monkeypatch.setattr(_FixedDateTime, "frozen", _et(_WEDNESDAY, 16, 10))
+    _load(qtbot, first, _SYMBOL, Timeframe.MIN5)
+    first.close()
+
+    post_split = _SplitMissingDailySource(_WEDNESDAY, ratio=0.5, volume_factor=2.0)
+    reopened = _window(qtbot, db_path, monkeypatch, post_split)
+    monkeypatch.setattr(_FixedDateTime, "frozen", _et(_LAST_SESSION, 16, 10))
+    daily = _load(qtbot, reopened, _SYMBOL, Timeframe.DAILY)
+
+    tuesday = _by_day(daily, _WEDNESDAY - _DAY)
+    wednesday = _by_day(daily, _WEDNESDAY)
+    thursday = _by_day(daily, _EX_DATE)
+    expected_wednesday_5m = post_split.fetch_bars(
+        _SYMBOL, Timeframe.MIN5, _et(_WEDNESDAY, 9, 30), _et(_WEDNESDAY, 16),
+    )
+    expected_wednesday = _independent_daily(_et(_WEDNESDAY), expected_wednesday_5m)
+    assert isinstance(wednesday, TemporaryDailyBar)
+    assert tuesday.close < 100.0
+    assert thursday.close >= 100.0
+    assert _ohlcv(wednesday) == _ohlcv(expected_wednesday)
+
+
+@pytest.mark.parametrize(("ratio", "volume_factor"), [(0.5, 2.0), (0.97, 1.0)], ids=["split", "dividend"])
+def test_temporary_daily_with_cold_daily_cache_does_not_reuse_prior_day_five_minute_basis(
+    tmp_path: Path, provider_registry: ProviderRegistry, ratio: float, volume_factor: float,
+) -> None:
+    pre_action = _SplitMissingDailySource(_WEDNESDAY, ratio=1.0, volume_factor=1.0)
+    post_action = _SplitMissingDailySource(_WEDNESDAY, ratio=ratio, volume_factor=volume_factor)
+    wed_start = _et(_WEDNESDAY, 9, 30)
+    wed_end = _et(_WEDNESDAY, 16, 10)
+    pre_rows = pre_action.fetch_bars(_SYMBOL, Timeframe.MIN5, wed_start, wed_end)
+    with Cache(str(tmp_path / "chart.db"), registry=provider_registry) as cache:
+        cache.put_bars(_YAHOO, _SYMBOL, Timeframe.MIN5, pre_rows)
+        cache.extend_bar_fetch_coverage(_YAHOO, _SYMBOL, Timeframe.MIN5, _ms(wed_start), _ms(wed_end))
+
+        daily = bar_sync.fetch_series(
+            Aggregator(post_action, YAHOO.trading_hours),
+            cache,
+            _YAHOO,
+            _SYMBOL,
+            Timeframe.DAILY,
+            _et(_LAST_SESSION, 16, 10),
+        ).bars
+
+    wednesday = _by_day(daily, _WEDNESDAY)
+    expected_rows = post_action.fetch_bars(_SYMBOL, Timeframe.MIN5, wed_start, _et(_WEDNESDAY, 16))
+    assert isinstance(wednesday, TemporaryDailyBar)
+    assert _ohlcv(wednesday) == _ohlcv(_independent_daily(_et(_WEDNESDAY), expected_rows))
+
+
+def test_cancelled_chart_load_stops_temporary_daily_five_minute_fetch(
+    qtbot: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from requests import PreparedRequest, Response  # type: ignore[import-untyped]
+    from requests.adapters import HTTPAdapter  # type: ignore[import-untyped]
+    from providers.alpaca import ALPACA_PAPER_CONNECTION_ID, MarketDataFeed
+    from providers.alpaca import implementation as alpaca_provider
+    from providers.alpaca.implementation import AlpacaProvider
+    from test_alpaca_provider import _FakeTime, _json_response, _limiter, _raw_bar
+
+    fake_clock = _FakeTime()
+    limiter = _limiter(fake_clock)
+    for _ in range(3):
+        limiter.wait(background=False)  # only the 3-token background reserve remains
+    monkeypatch.setattr(alpaca_provider, "_REQUEST_LIMITER", limiter)
+
+    day = _THURSDAY - 2 * _DAY
+    now = _et(day, 16, 10)
+    first_page_sent = Event()
+    release_first_page = Event()
+    five_minute_pages: list[str] = []
+    seen_priority: list[tuple[bool, Event | None]] = []
+
+    def send(
+        _adapter: HTTPAdapter,
+        request: PreparedRequest,
+        **_kwargs: object,
+    ) -> Response:
+        url = str(request.url)
+        if "timeframe=5Min" in url:
+            five_minute_pages.append(url)
+            seen_priority.append((is_background_request(), request_cancellation()))
+            first_page_sent.set()
+            assert release_first_page.wait(timeout=10.0)
+            payload: dict[str, Any] = {
+                "bars": {"XBI": [_raw_bar(f"{day.isoformat()}T14:30:00Z", 50.0)]},
+                "next_page_token": "page-2" if len(five_minute_pages) < 2 else None,
+            }
+        else:
+            symbol = "QQQ" if "symbols=QQQ" in url else "XBI"
+            daily_rows = [
+                _raw_bar(f"{(day - i * _DAY).isoformat()}T00:00:00Z", 40.0 + i)
+                for i in range(5, 0, -1)
+                if (day - i * _DAY).weekday() < 5
+            ]
+            if symbol == "QQQ":
+                daily_rows.append(_raw_bar(f"{day.isoformat()}T00:00:00Z", 46.0))
+            payload = {"bars": {symbol: daily_rows}, "next_page_token": None}
+        response = _json_response(200, payload)
+        response.request = request
+        return response
+
+    monkeypatch.setattr(HTTPAdapter, "send", send)
+    provider = AlpacaProvider("synthetic-key-id", "synthetic-secret-value", MarketDataFeed.IEX)
+    window = _window(
+        qtbot, tmp_path / "chart.db", monkeypatch, provider, ALPACA_PAPER_CONNECTION_ID,
+    )
+    monkeypatch.setattr(_FixedDateTime, "frozen", now)
+
+    window._state.symbol = "XBI"
+    window._state.timeframe = Timeframe.DAILY
+    window._load()
+    qtbot.waitUntil(first_page_sent.is_set, timeout=10_000)
+    first_task = next(iter(window._chart_load_tasks.values()))
+    namespace = first_task.request.cache_namespace
+
+    # Switching symbols cancels the in-flight XBI chart load while page 1 is in flight.
+    window._state.symbol = "QQQ"
+    window._load()
+    release_first_page.set()
+
+    shown = _settled(qtbot, window)
+    assert window._current_series is not None and window._current_series.symbol == "QQQ"
+    assert shown[-1].timestamp.date() == day
+    assert len(five_minute_pages) == 1
+    assert seen_priority == [(False, first_task.cancellation_event)]
+    assert fake_clock.sleeps == []
+    assert window._cache.deferred_temporary_daily_dates(namespace, "XBI", _ms(now)) == set()
+    xbi_daily = window._cache.get_bars(namespace, "XBI", Timeframe.DAILY, 0, _ms(now))
+    assert not any(isinstance(bar, TemporaryDailyBar) for bar in xbi_daily)

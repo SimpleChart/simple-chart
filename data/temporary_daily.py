@@ -1,4 +1,5 @@
 import logging
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from threading import Event
@@ -9,7 +10,12 @@ from data.aggregator import Aggregator, combine_bars
 from data.cache import Cache
 from data.errors import describe
 from data.models import Bar, Timeframe
-from data.provider.base import HistoryUnavailableError, RequestCancelledError, UnsupportedTimeframeError
+from data.provider.base import (
+    HistoryUnavailableError,
+    RequestCancelledError,
+    UnsupportedTimeframeError,
+    cancellable_requests,
+)
 from data.session import DAILY_SETTLEMENT_DELAY, daily_bar_date, daily_date_start, daily_read_end, intraday_session_dates
 from data.timestamps import datetime_to_ms, ms_to_datetime
 from data.trading_hours import TradingHours
@@ -86,6 +92,28 @@ def _build_bars(
     return [combine_bars(groups[day], timestamp=bar.timestamp) for day, bar in complete.items()]
 
 
+def _cached_five_minute_bars(
+    cache: Cache,
+    cache_namespace: str,
+    symbol: str,
+    hours: TradingHours,
+    attempt_day: date,
+    now: datetime,
+    start_ms: int,
+    end_ms: int,
+    settled_ms: int,
+) -> list[Bar] | None:
+    """The current session's own 5m rows cannot predate a later ex-date, so they share the daily basis.
+    An empty settled range is safe to reuse because basis adjustments only rescale existing bars."""
+    coverage = cache.get_bar_fetch_coverage(cache_namespace, symbol, Timeframe.MIN5)
+    if coverage is None or coverage[0] > start_ms or coverage[1] < settled_ms:
+        return None
+    cached = cache.get_raw_bars(cache_namespace, symbol, Timeframe.MIN5, start_ms, end_ms - 1)
+    if not cached or attempt_day == hours.session_date(now):
+        return cached
+    return None
+
+
 def refresh_temporary_daily_bars(
     aggregator: Aggregator,
     cache: Cache,
@@ -133,15 +161,13 @@ def refresh_temporary_daily_bars(
     start_ms = datetime_to_ms(start_utc)
     end_ms = datetime_to_ms(end_utc)
     settled_ms = datetime_to_ms(end_utc + DAILY_SETTLEMENT_DELAY)
-    coverage = cache.get_bar_fetch_coverage(cache_namespace, symbol, Timeframe.MIN5)
+    bars = _cached_five_minute_bars(
+        cache, cache_namespace, symbol, hours, attempts[0].day, now, start_ms, end_ms, settled_ms,
+    )
     try:
-        if coverage is not None and coverage[0] <= start_ms and coverage[1] >= settled_ms:
-            bars = cache.get_raw_bars(cache_namespace, symbol, Timeframe.MIN5, start_ms, end_ms - 1)
-        else:
-            # Inherit the caller's request priority (foreground during chart loads,
-            # background during live polling) so a blocking load never stalls behind
-            # the background rate-limit reserve.
-            bars = aggregator.fetch_bars(symbol, Timeframe.MIN5, start_utc, endpoint)
+        if bars is None:
+            with cancellable_requests(cancellation) if cancellation is not None else nullcontext():
+                bars = aggregator.fetch_bars(symbol, Timeframe.MIN5, start_utc, endpoint)
         if cancellation is not None and cancellation.is_set():
             return
         built = _build_bars(hours, attempts, bars, daily)

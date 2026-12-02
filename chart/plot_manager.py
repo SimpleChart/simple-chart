@@ -17,6 +17,7 @@ import math
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import tzinfo
 from functools import partial
 from itertools import count
 from sys import float_info
@@ -30,7 +31,7 @@ from PyQt6.QtGui import QFont, QFontInfo, QPainter
 from chart._fill_between import FillBetweenItem
 from chart._items import CandlestickItem, VolumeItem, YScale
 from chart.axis_format import TimeAxisItem
-from chart.panel import ExtensionPanelSlot, Panel
+from chart.panel import ChartPlotItem, ExtensionPanelSlot, Panel
 from chart.styles import (
     ChartColors,
     LAST_PRICE_LINE_ALPHA,
@@ -46,8 +47,9 @@ from chart.viewport import (
     snapshot_viewports,
     unlock_x_pan,
 )
-from data.models import OHLCVSeries, Timeframe
+from data.models import ChartTimeMode, OHLCVSeries, Timeframe
 from data.session import daily_bar_date
+from data.trading_hours import US_EQUITY, TradingHours
 from simplechart.api import (
     AxisPriceLabelRender,
     FillBetweenRender,
@@ -80,22 +82,16 @@ def _make_pen(color: str, width: float, style: str) -> Any:
 
 
 @dataclass
-class _SeriesRecord:
-    item: pg.PlotDataItem
-    ax: Any
-    raw_values: np.ndarray
-
-
-@dataclass
 class _DrawnItem:
     item: Any
     owner: Any
     order: int
     remove: Callable[[], None]
+    ax: Any = None
     extension_name: str | None = None
     owns_legend: bool = False
     axis_label: _AxisPriceLabelHandle | None = None
-    series_record: _SeriesRecord | None = None
+    reproject: Callable[[], None] | None = None
 
 
 @dataclass(frozen=True)
@@ -130,7 +126,7 @@ def _render_handler(
 @dataclass
 class _AxisPriceLabelHandle:
     text_item: Any
-    viewbox: Any
+    viewbox: ChartViewBox
     scene: Any
     reposition: Callable[..., None]
     y_value: float
@@ -175,15 +171,6 @@ def _series_y_bounds(values: np.ndarray, x0: float, x1: float) -> tuple[float, f
     return float(finite.min()), float(finite.max()), int(finite.size)
 
 
-def _series_global_bounds(values: np.ndarray) -> tuple[float, float] | None:
-    if values.size == 0:
-        return None
-    finite = values[np.isfinite(values)]
-    if finite.size == 0:
-        return None
-    return float(finite.min()), float(finite.max())
-
-
 class PlotManager:
     """
     Central registry of pyqtgraph plot handles.
@@ -222,6 +209,8 @@ class PlotManager:
         }
 
         self._last_price_visible = True
+        self._chart_time: ChartTimeMode = "Local"
+        self._series_hours: TradingHours | None = None
         self._last_price: tuple[int, float] | None = None
         self._last_price_x_start: float = 0.0
         self._last_price_line: pg.PlotDataItem | None = None
@@ -235,19 +224,15 @@ class PlotManager:
         self._bar_timestamps_ns: np.ndarray | None = None
         self._yscale_wired: set[int] = set()
 
-    @property
-    def _bar_index(self) -> np.ndarray | None:
-        """UTC nanosecond timestamps for each drawn bar (alias kept for internal callers)."""
-        return self._bar_timestamps_ns
-
     # ------------------------------------------------------------------
     # Price and volume
     # ------------------------------------------------------------------
 
+    def _viewbox(self, ax: Any) -> ChartViewBox:
+        return cast(ChartViewBox, ax.vb)
+
     def _ensure_yscale_listener(self, ax: Any) -> None:
-        vb = getattr(ax, "vb", None)
-        if not isinstance(vb, ChartViewBox):
-            return
+        vb = self._viewbox(ax)
         vb_id = id(vb)
         if vb_id in self._yscale_wired:
             return
@@ -255,29 +240,35 @@ class PlotManager:
         vb.add_yscale_listener(partial(self._on_panel_yscale_changed, ax))
 
     def _on_panel_yscale_changed(self, ax: Any) -> None:
-        if ax is self._price_panel.ax and self._candle_plot is not None:
-            self._candle_plot.invalidate_cache()
+        if ax is self._price_panel.ax:
+            if self._candle_plot is not None:
+                self._candle_plot.invalidate_cache()
+            if self._last_price_label is not None:
+                self._last_price_label.reposition()
         if ax is self._volume_panel.ax and self._volume_plot is not None:
             self._volume_plot.invalidate_cache()
-        vb = cast(ChartViewBox, ax.vb)
         for items in self._drawn.values():
-            drawn = items.get(SeriesRender)
-            if drawn is not None and drawn.series_record is not None and drawn.series_record.ax is ax:
-                rec = drawn.series_record
-                xs = self._series_x_values(len(rec.raw_values), vb)
-                rec.item.setData(xs, vb.yscale.invxform(rec.raw_values), connect="finite")
+            for drawn in items.values():
+                if drawn.ax is ax and drawn.reproject is not None:
+                    drawn.reproject()
 
     def draw_candles(self, series: OHLCVSeries) -> None:
         """Draw or update the candlestick plot directly from numpy arrays."""
         arrays = series_arrays(series)
         timestamps_ms = _bar_timestamps_ms(series)
         self._bar_timestamps_ns = timestamps_ms * 1_000_000
+        self._series_hours = series.hours
         is_daily = series.timeframe in (Timeframe.DAILY, Timeframe.WEEKLY)
+        display_tz = self._display_tz()
 
         for ax in self._all_axes():
             bottom = ax.axes.get("bottom", {}).get("item") if hasattr(ax, "axes") else None
             if isinstance(bottom, TimeAxisItem):
-                bottom.set_timestamps(timestamps_ms, is_daily_or_weekly=is_daily)
+                bottom.set_timestamps(
+                    timestamps_ms,
+                    is_daily_or_weekly=is_daily,
+                    display_tz=display_tz,
+                )
 
         price_ax = self._price_panel.ax
         price_vb = cast(ChartViewBox, price_ax.vb)
@@ -286,7 +277,7 @@ class PlotManager:
         if arrays.high.size > 0 and price_vb.yscale.scalef == 1.0:
             finite_high = arrays.high[np.isfinite(arrays.high)]
             if finite_high.size > 0 and float(finite_high.max()) > _LARGE_PRICE_SCALE_THRESHOLD:
-                price_vb.set_yscale(YScale(price_vb.yscale.scaletype, _LARGE_PRICE_SCALE_FACTOR))
+                price_vb.set_yscale(YScale(_LARGE_PRICE_SCALE_FACTOR))
 
         if self._candle_plot is not None:
             self._candle_plot.update_data(arrays.open, arrays.high, arrays.low, arrays.close)
@@ -304,7 +295,6 @@ class PlotManager:
         price_vb.register_y_source(
             self._candle_plot,
             self._candle_plot.y_bounds,
-            self._candle_plot.global_y_bounds,
         )
         price_vb.set_bar_count(len(series.bars))
         unlock_x_pan(price_ax)
@@ -314,6 +304,24 @@ class PlotManager:
         """Show or hide the last-price line and tag (an application setting)."""
         self._last_price_visible = visible
         self._draw_last_price()
+
+    def set_chart_time(self, mode: ChartTimeMode) -> None:
+        """Switch intraday axis and crosshair timestamps between Local and Market."""
+        self._chart_time = mode
+        self._apply_display_tz()
+
+    def _display_tz(self) -> tzinfo | None:
+        if self._chart_time != "Market":
+            return None
+        return US_EQUITY.timezone if self._series_hours is None else self._series_hours.timezone
+
+    def _apply_display_tz(self) -> None:
+        display_tz = self._display_tz()
+        for ax in self._all_axes():
+            bottom = ax.getAxis("bottom")
+            if isinstance(bottom, TimeAxisItem):
+                bottom.set_display_tz(display_tz)
+            ax.crosshair.refresh_labels()
 
     def _update_last_price(self, series: OHLCVSeries) -> None:
         self._last_price = (
@@ -330,20 +338,21 @@ class PlotManager:
             self._remove_last_price()
             return
         index, close = self._last_price
-        x_start = self._x_value_for_index(index)
+        x_start = float(index)
         self._last_price_x_start = x_start
 
         ax = self._price_panel.ax
         viewbox = cast(ChartViewBox, ax.vb)
-        view_y = viewbox.yscale.invxform(close, verify=True)
+        self._ensure_yscale_listener(ax)
 
         if self._last_price_line is not None and self._last_price_label is not None:
-            self._last_price_label.y_value = view_y
+            self._last_price_label.y_value = close
             self._last_price_label.text_item.setText(f"{close:.2f}")
             self._last_price_label.reposition()
             return
 
         self._remove_last_price()
+        view_y = viewbox.yscale.invxform(close)
         line = pg.PlotDataItem(
             [x_start, x_start],
             [view_y, view_y],
@@ -367,7 +376,7 @@ class PlotManager:
             line.setData([x0, max(x0, float(rect.right()))], [y_val, y_val])
             tag.setVisible(float(rect.top()) <= y_val <= float(rect.bottom()))
 
-        label = self._add_axis_price_label(viewbox, view_y, text_item, follow_view)
+        label = self._add_axis_price_label(viewbox, close, text_item, follow_view)
         text_item.setZValue(1)
         self._last_price_line = line
         self._last_price_label = label
@@ -402,7 +411,6 @@ class PlotManager:
         volume_vb.register_y_source(
             self._volume_plot,
             self._volume_plot.y_bounds,
-            self._volume_plot.global_y_bounds,
         )
         volume_vb.set_bar_count(len(series.bars))
         unlock_x_pan(volume_ax)
@@ -481,22 +489,26 @@ class PlotManager:
 
     def _draw_fill(self, fill: FillBetweenRender, state_visible: bool | None) -> bool:
         target_ax = cast(Any, self._resolve_ax(fill.render_target))
-        times = self._bar_timestamps_ns
+        self._ensure_yscale_listener(target_ax)
+        bar_count = len(self._bar_timestamps_ns) if self._bar_timestamps_ns is not None else None
         drawn = self._drawn.get(fill.key, {}).get(FillBetweenRender)
         if drawn is None or drawn.owner is not target_ax:
-            item = FillBetweenItem(target_ax.vb, fill, times)
+            item = FillBetweenItem(target_ax.vb, fill, bar_count)
             self._remove_item(fill.key, FillBetweenRender)
 
             def remove() -> None:
                 item.disconnect_view()
                 target_ax.removeItem(item)
 
-            self._remember_item(fill.key, FillBetweenRender, item, target_ax, remove)
+            self._remember_item(
+                fill.key, FillBetweenRender, item, target_ax, remove,
+                reproject=item.update,
+            )
             target_ax.addItem(item, ignoreBounds=True)
             item.setZValue(-1)
         else:
             item = drawn.item
-            item.set_fill(fill, times)
+            item.set_fill(fill, bar_count)
         item.setVisible(state_visible is not False)
         return item.isVisible()
 
@@ -508,16 +520,18 @@ class PlotManager:
         owner: Any,
         remove: Callable[[], None] | None = None,
         *,
+        ax: Any = None,
         axis_label: _AxisPriceLabelHandle | None = None,
-        series_record: _SeriesRecord | None = None,
+        reproject: Callable[[], None] | None = None,
     ) -> None:
         self._drawn.setdefault(key, {})[kind] = _DrawnItem(
             item,
             owner,
             next(self._draw_order),
             remove or partial(owner.removeItem, item),
+            ax=owner if ax is None else ax,
             axis_label=axis_label,
-            series_record=series_record,
+            reproject=reproject,
         )
 
     def _remove_item(self, key: str, kind: type[_RenderPrimitive]) -> None:
@@ -530,10 +544,20 @@ class PlotManager:
         if handle is not None:
             handle.remove()
 
-    def _series_x_values(self, count_values: int, vb: ChartViewBox) -> np.ndarray:
-        if not vb.x_indexed and self._bar_timestamps_ns is not None and len(self._bar_timestamps_ns) == count_values:
-            return self._bar_timestamps_ns.astype(float)
-        return np.arange(count_values, dtype=float)
+    def _set_plot_data(
+        self,
+        item: pg.PlotDataItem,
+        xs: np.ndarray | list[float],
+        raw_ys: np.ndarray,
+        ax: Any,
+        *,
+        connect: str | None = None,
+    ) -> None:
+        ys = self._viewbox(ax).yscale.invxform(raw_ys)
+        if connect is None:
+            item.setData(xs, ys)
+        else:
+            item.setData(xs, ys, connect=connect)
 
     def update_extension(
         self,
@@ -553,36 +577,34 @@ class PlotManager:
         target_ax = cast(Any, self._resolve_ax(render_target))
         target_vb = cast(ChartViewBox, target_ax.vb)
         self._ensure_yscale_listener(target_ax)
-        xs = self._series_x_values(len(raw), target_vb)
-        ys = target_vb.yscale.invxform(raw)
+        xs = np.arange(len(raw), dtype=float)
 
         drawn = self._drawn.get(series_key, {}).get(SeriesRender)
-        if drawn is not None and drawn.owner is target_ax and drawn.series_record is not None:
+        if drawn is not None and drawn.owner is target_ax:
             handle = drawn.item
             handle.setPen(pen)
             handle.opts["handed_color"] = color
-            handle.setData(xs, ys, connect="finite")
-            drawn.series_record.raw_values = raw
+            reproject = partial(self._set_plot_data, handle, xs, raw, target_ax, connect="finite")
+            reproject()
+            drawn.reproject = reproject
             target_vb.register_y_source(
                 handle,
                 partial(_series_y_bounds, raw),
-                partial(_series_global_bounds, raw),
             )
             if target_vb.bar_count < len(raw):
                 target_vb.set_bar_count(len(raw))
             unlock_x_pan(target_ax)
             return
 
-        handle = pg.PlotDataItem(xs, ys, pen=pen, connect="finite")
+        handle = pg.PlotDataItem(xs, target_vb.yscale.invxform(raw), pen=pen, connect="finite")
         handle.opts["handed_color"] = color
         handle.setZValue(10)
-        record = _SeriesRecord(handle, target_ax, raw)
+        reproject = partial(self._set_plot_data, handle, xs, raw, target_ax, connect="finite")
         self._remove_item(series_key, SeriesRender)
         target_ax.addItem(handle)
         target_vb.register_y_source(
             handle,
             partial(_series_y_bounds, raw),
-            partial(_series_global_bounds, raw),
         )
         if target_vb.bar_count < len(raw):
             target_vb.set_bar_count(len(raw))
@@ -592,7 +614,7 @@ class PlotManager:
             handle,
             target_ax,
             partial(self._remove_series, handle, target_ax),
-            series_record=record,
+            reproject=reproject,
         )
         unlock_x_pan(target_ax)
 
@@ -603,11 +625,11 @@ class PlotManager:
         ax.removeItem(item)
 
     def update_horizontal_segment(self, segment: HorizontalSegmentRender) -> None:
-        xs = [self._x_value_for_index(segment.x_start), self._x_value_for_index(segment.x_end)]
+        xs = [float(segment.x_start), float(segment.x_end)]
         self._update_path(HorizontalSegmentRender, segment, xs, [segment.y_value, segment.y_value])
 
     def update_polyline(self, polyline: PolylineRender) -> None:
-        xs = [self._x_value_for_index(x) for x, _ in polyline.points]
+        xs = [float(x) for x, _ in polyline.points]
         ys = [y for _, y in polyline.points]
         self._update_path(PolylineRender, polyline, xs, ys)
 
@@ -621,31 +643,39 @@ class PlotManager:
         values = np.asarray(ys)
         if values.ndim != 1 or values.dtype.kind not in "biuf":
             raise TypeError("Path values must be real numbers")
+        raw = np.asarray(values, dtype=float)
         target_ax = cast(Any, self._resolve_ax(path.render_target))
+        self._ensure_yscale_listener(target_ax)
         pen = _make_pen(path.color, path.line_width, path.line_style)
-        vb = getattr(target_ax, "vb", None)
-        plot_y = vb.yscale.invxform(values) if isinstance(vb, ChartViewBox) else values
         drawn = self._drawn.get(path.key, {}).get(kind)
         if drawn is not None and drawn.owner is target_ax:
             drawn.item.setPen(pen)
-            drawn.item.setData(xs, plot_y)
+            reproject = partial(self._set_plot_data, drawn.item, xs, raw, target_ax)
+            reproject()
+            drawn.reproject = reproject
             drawn.item.setVisible(path.visible)
             return
 
-        item = pg.PlotDataItem(xs, plot_y, pen=pen)
+        item = pg.PlotDataItem(xs, self._viewbox(target_ax).yscale.invxform(raw), pen=pen)
         item.setVisible(path.visible)
+        reproject = partial(self._set_plot_data, item, xs, raw, target_ax)
         self._remove_item(path.key, kind)
-        self._remember_item(path.key, kind, item, target_ax)
+        self._remember_item(path.key, kind, item, target_ax, reproject=reproject)
         target_ax.addItem(item, ignoreBounds=True)
 
     def update_vertical_line(self, line: VerticalLineRender) -> None:
-        self._update_infinite_line(VerticalLineRender, line, self._x_value_for_index(line.x_index), 90)
+        self._update_infinite_line(VerticalLineRender, line, float(line.x_index), 90)
 
     def update_horizontal_line(self, line: HorizontalLineRender) -> None:
         target_ax = cast(Any, self._resolve_ax(line.render_target))
-        vb = getattr(target_ax, "vb", None)
-        pos = vb.yscale.invxform(line.y_value, verify=True) if isinstance(vb, ChartViewBox) else line.y_value
-        self._update_infinite_line(HorizontalLineRender, line, pos, 0)
+        self._ensure_yscale_listener(target_ax)
+        pos = self._viewbox(target_ax).yscale.invxform(line.y_value)
+        item = self._update_infinite_line(HorizontalLineRender, line, pos, 0)
+        drawn = self._drawn[line.key][HorizontalLineRender]
+        drawn.reproject = partial(self._set_hline_value, item, line.y_value, target_ax)
+
+    def _set_hline_value(self, item: pg.InfiniteLine, raw_y: float, ax: Any) -> None:
+        item.setValue(self._viewbox(ax).yscale.invxform(raw_y))
 
     def _update_infinite_line(
         self,
@@ -653,7 +683,7 @@ class PlotManager:
         line: HorizontalLineRender | VerticalLineRender,
         position: float,
         angle: int,
-    ) -> None:
+    ) -> pg.InfiniteLine:
         target_ax = cast(Any, self._resolve_ax(line.render_target))
         pen = _make_pen(line.color, line.line_width, line.line_style)
         drawn = self._drawn.get(line.key, {}).get(kind)
@@ -661,23 +691,19 @@ class PlotManager:
             drawn.item.setPen(pen)
             drawn.item.setValue(position)
             drawn.item.setVisible(line.visible)
-            return
+            return cast(pg.InfiniteLine, drawn.item)
 
         item = pg.InfiniteLine(pos=position, angle=angle, movable=False, pen=pen)
         item.setVisible(line.visible)
         self._remove_item(line.key, kind)
         self._remember_item(line.key, kind, item, target_ax)
         target_ax.addItem(item, ignoreBounds=True)
+        return item
 
     def update_axis_price_label(self, label: AxisPriceLabelRender) -> None:
-        QPointF(0.0, label.y_value)
         target_ax = cast(Any, self._resolve_ax(label.render_target))
-        viewbox = getattr(target_ax, "vb")
-        view_y = (
-            viewbox.yscale.invxform(label.y_value, verify=True)
-            if isinstance(viewbox, ChartViewBox)
-            else label.y_value
-        )
+        self._ensure_yscale_listener(target_ax)
+        viewbox = self._viewbox(target_ax)
         drawn = self._drawn.get(label.key, {}).get(AxisPriceLabelRender)
         if drawn is not None and drawn.axis_label is not None and drawn.axis_label.viewbox is viewbox:
             text_item = drawn.item
@@ -685,7 +711,7 @@ class PlotManager:
             text_item.fill = pg.mkBrush(label.fill_color)
             text_item.border = pg.mkPen(label.fill_color)
             text_item.setVisible(label.visible)
-            drawn.axis_label.y_value = view_y
+            drawn.axis_label.y_value = label.y_value
             drawn.axis_label.reposition()
             text_item.update()
             return
@@ -698,7 +724,7 @@ class PlotManager:
             border=pg.mkPen(label.fill_color),
         )
         text_item.setVisible(label.visible)
-        handle = self._add_axis_price_label(viewbox, view_y, text_item)
+        handle = self._add_axis_price_label(viewbox, label.y_value, text_item)
         self._remove_item(label.key, AxisPriceLabelRender)
         self._remember_item(
             label.key,
@@ -706,17 +732,18 @@ class PlotManager:
             text_item,
             handle.scene,
             partial(self._discard_axis_price_label, handle),
+            ax=target_ax,
             axis_label=handle,
+            reproject=handle.reposition,
         )
 
     def _add_axis_price_label(
         self,
-        viewbox: Any,
+        viewbox: ChartViewBox,
         y_value: float,
         text_item: pg.TextItem,
         on_view_changed: Callable[[pg.TextItem, float], None] | None = None,
     ) -> _AxisPriceLabelHandle:
-        QPointF(0.0, y_value)
         scene = viewbox.scene()
         handle = _AxisPriceLabelHandle(
             text_item=text_item,
@@ -727,11 +754,12 @@ class PlotManager:
         )
 
         def reposition(*_args: object) -> None:
+            view_y = viewbox.yscale.invxform(handle.y_value)
             scene_x = viewbox.sceneBoundingRect().right()
-            scene_y = viewbox.mapViewToScene(QPointF(0.0, handle.y_value)).y()
+            scene_y = viewbox.mapViewToScene(QPointF(0.0, view_y)).y()
             text_item.setPos(scene_x, scene_y)
             if on_view_changed is not None:
-                on_view_changed(text_item, handle.y_value)
+                on_view_changed(text_item, view_y)
 
         handle.reposition = reposition
         reposition()
@@ -752,7 +780,7 @@ class PlotManager:
         if not preserve_view:
             for ax in self._active_axes():
                 vb = getattr(ax, "vb", None)
-                if isinstance(vb, ChartViewBox) and (vb.bar_count > 0 or vb._y_sources):
+                if isinstance(vb, ChartViewBox) and (vb.bar_count > 0 or vb.has_y_sources):
                     vb.update_init_x()
                     vb.update_y_zoom(vb.init_x0, vb.init_x1)
             return
@@ -800,6 +828,7 @@ class PlotManager:
         self._candle_plot = None
         self._volume_plot = None
         self._bar_timestamps_ns = None
+        self._series_hours = None
 
     def active_series_keys(self) -> list[str]:
         return [
@@ -815,10 +844,10 @@ class PlotManager:
             (items[kind].order, key) for key, items in self._drawn.items() if kind in items
         )]
 
-    def price_viewbox(self) -> object:
-        return self._price_panel.ax.vb
+    def price_viewbox(self) -> ChartViewBox:
+        return cast(ChartViewBox, self._price_panel.ax.vb)
 
-    def _all_axes(self) -> list[Any]:
+    def _all_axes(self) -> list[ChartPlotItem]:
         return [self._price_panel.ax, self._volume_panel.ax] + [
             slot.panel.ax for slot in self._extension_slots
         ]
@@ -837,20 +866,14 @@ class PlotManager:
         )
         return axes
 
+    def _set_marker_pos(self, item: pg.TextItem, x_value: float, raw_y: float) -> None:
+        item.setPos(x_value, self._viewbox(self._price_panel.ax).yscale.invxform(raw_y))
+
     def update_marker(self, marker: MarkerRender) -> None:
         """Draw or update a marker on the main price panel."""
-        price_vb = getattr(self._price_panel.ax, "vb", None)
-        x_indexed = bool(price_vb.x_indexed) if price_vb is not None else True
-        x_value = _x_value_for_index(
-            float(marker.x_index),
-            self._bar_timestamps_ns,
-            x_indexed,
-        )
-        y_value = (
-            price_vb.yscale.invxform(marker.y_value, verify=True)
-            if isinstance(price_vb, ChartViewBox)
-            else marker.y_value
-        )
+        price_ax = self._price_panel.ax
+        self._ensure_yscale_listener(price_ax)
+        x_value = float(marker.x_index)
         drawn = self._drawn.get(marker.key, {}).get(MarkerRender)
         if drawn is not None:
             drawn.extension_name = None
@@ -860,9 +883,12 @@ class PlotManager:
                 font = QFont()
                 font.setPointSize(marker.font_size)
                 item.setFont(font)
-            item.setPos(x_value, y_value)
+            reproject = partial(self._set_marker_pos, item, x_value, marker.y_value)
+            reproject()
+            drawn.reproject = reproject
             item.setZValue(marker.z)
             item.setVisible(marker.visible)
+            self._remove_marker_items(marker.key, keep=item)
             return
 
         self._remove_marker_items(marker.key)
@@ -874,12 +900,13 @@ class PlotManager:
         font = QFont()
         font.setPointSize(marker.font_size)
         item.setFont(font)
-        item.setPos(x_value, y_value)
+        reproject = partial(self._set_marker_pos, item, x_value, marker.y_value)
+        reproject()
         item.setZValue(marker.z)
         item.setVisible(marker.visible)
         item._simplechart_marker_key = marker.key
-        self._price_panel.ax.addItem(item, ignoreBounds=True)
-        self._remember_item(marker.key, MarkerRender, item, self._price_panel.ax)
+        price_ax.addItem(item, ignoreBounds=True)
+        self._remember_item(marker.key, MarkerRender, item, price_ax, reproject=reproject)
 
     def _discard_axis_price_label(self, handle: _AxisPriceLabelHandle) -> None:
         try:
@@ -912,11 +939,6 @@ class PlotManager:
             if getattr(item, "_simplechart_marker_key", None) == marker_key:
                 self._price_panel.ax.removeItem(item)
 
-    def _x_value_for_index(self, index: float) -> float:
-        price_vb = getattr(self._price_panel.ax, "vb", None)
-        x_indexed = bool(price_vb.x_indexed) if price_vb is not None else True
-        return _x_value_for_index(index, self._bar_timestamps_ns, x_indexed)
-
 
 # ------------------------------------------------------------------
 # Private helpers — validation and bar coordinate conversion
@@ -945,39 +967,3 @@ def _bar_timestamps_ms(series: OHLCVSeries) -> np.ndarray:
         dates = daily_bar_date(timestamps_ms, series.hours)
         return dates.astype("datetime64[ms]").view("int64") + _HALF_DAY_MS
     return timestamps_ms
-
-
-def _x_value_for_index(
-    index: float,
-    bar_timestamps_ns: np.ndarray | None,
-    x_indexed: bool,
-) -> float:
-    if x_indexed or bar_timestamps_ns is None:
-        return float(index)
-    n = len(bar_timestamps_ns)
-    if n == 0:
-        return float(index)
-
-    lower_index = int(index)
-    fraction = index - lower_index
-    if 0 <= lower_index < n:
-        base = float(bar_timestamps_ns[lower_index])
-        if lower_index + 1 < n:
-            step = float(bar_timestamps_ns[lower_index + 1]) - base
-            return base + (step * fraction)
-        if lower_index > 0:
-            step = base - float(bar_timestamps_ns[lower_index - 1])
-            return base + (step * fraction)
-        return base
-
-    if lower_index >= n and n > 1:
-        last = float(bar_timestamps_ns[-1])
-        step = last - float(bar_timestamps_ns[-2])
-        return last + (step * (index - (n - 1)))
-
-    if lower_index < 0 and n > 1:
-        first = float(bar_timestamps_ns[0])
-        step = float(bar_timestamps_ns[1]) - first
-        return first + (step * index)
-
-    return float(index)

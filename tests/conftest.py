@@ -1,5 +1,6 @@
 import functools
 import logging
+import os
 import sys
 import threading
 import warnings
@@ -12,6 +13,9 @@ from PyQt6.QtWidgets import QApplication
 from data.provider.registry import ProviderRegistry
 from provider_support import startup_registry
 from simplechart.extensions import _guard
+
+# Tests never open windows on the desktop; set QT_QPA_PLATFORM to watch them.
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 
 @pytest.fixture(scope="session", autouse=True)

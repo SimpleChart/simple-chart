@@ -313,8 +313,6 @@ class ExtensionPresenter(QObject):
 
     def draw_drag_render(self, render_pass: ChartExtensionRenderPass) -> None:
         pm = self._attached_chart.plot_manager
-        price_vb: Any = pm.price_viewbox()
-        price_vb.win._isMouseLeftDrag = True
         with pm.preserving_viewport():
             # A drag changes only position; skip per-frame legend repolish.
             self._draw_render_content(render_pass.render, render_pass.state, drag=True)

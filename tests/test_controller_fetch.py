@@ -30,6 +30,7 @@ from data.history_policy import (
 )
 from data.models import Bar, Level1Quote, MarketSnapshot, Timeframe
 from data.provider.base import DataProvider, HistoryUnavailableError
+from data.provider.registry import ProviderRegistry
 from data.provider.routing import CapabilityRouter, DataRoute
 from data.provider.spec import Capability
 from data.trading_hours import US_EQUITY
@@ -276,6 +277,32 @@ def test_intraday_fetch_also_caches_daily_reference_bars(tmp_path: Path) -> None
     assert series.timeframe == Timeframe.MIN15
     assert len(series.bars) == 1
     assert len(daily_bars) == 1
+
+
+def test_concurrent_references_uses_cache_factory(tmp_path: Path) -> None:
+    now = datetime(2026, 1, 10, 20, 0, tzinfo=timezone.utc)
+    provider = FakeProvider()
+    aggregator = Aggregator(provider)
+    factory_calls: list[str] = []
+
+    def tracking_factory(db_path: str, *, registry: ProviderRegistry) -> Cache:
+        factory_calls.append(db_path)
+        return Cache(db_path, registry=registry)
+
+    db_path = str(tmp_path / "test.db")
+    with Cache(db_path, registry=startup_registry()) as cache:
+        _fetch_series_with_concurrent_references(
+            aggregator,
+            db_path,
+            cache,
+            "test-provider",
+            "SPY",
+            Timeframe.MIN15,
+            now,
+            cache_factory=tracking_factory,
+        )
+
+    assert factory_calls == [db_path]
 
 
 def test_daily_fetch_does_not_request_extra_reference_bars(tmp_path: Path) -> None:

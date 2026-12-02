@@ -796,26 +796,80 @@ def test_saved_visibility_of_removed_series_is_pruned(
     assert sma.series_visibility == {}
 
 
-def test_time_labels_before_1970_use_a_platform_safe_conversion() -> None:
-    # HF-6: formatting local times with datetime.fromtimestamp rejects times
-    # before 1970 on Windows; format_timestamp_ms uses epoch-delta arithmetic.
-    from zoneinfo import ZoneInfo
+def test_time_labels_before_1970_use_a_platform_safe_conversion(qtbot: Any) -> None:
+    import os
+    import time as time_module
 
-    from chart.axis_format import format_timestamp_ms
+    from PyQt6.QtCore import QPointF
 
-    zone = ZoneInfo("America/New_York")
-    for stamp in (
-        datetime(2026, 3, 9, 14, 35, tzinfo=UTC),
-        datetime(2026, 11, 2, 21, 0, tzinfo=UTC),
-        datetime(1970, 1, 1, 0, 0, tzinfo=UTC),
-    ):
-        ts_ms = int(stamp.timestamp() * 1000)
-        expected = stamp.astimezone(zone).strftime("%Y-%m-%d %H:%M")
-        assert format_timestamp_ms(ts_ms, tz=zone) == expected
+    from chart.axis_format import TimeAxisItem
 
-    # Before 1970 (daily and weekly bars at 12:00 UTC) the UTC date is shown.
-    old_ms = int((datetime(1962, 1, 2, 12, 0, tzinfo=UTC) - datetime(1970, 1, 1, tzinfo=UTC)).total_seconds() * 1000)
-    assert format_timestamp_ms(old_ms, tz=zone).startswith("1962-01-02")
+    chart = ChartWidget(
+        on_toggle=lambda _key: None,
+        on_configure=lambda _key: None,
+        on_remove=lambda _key: None,
+        on_add=lambda: None,
+        on_drawing_tool=lambda _name: None,
+        drawing_tools=[],
+    )
+    qtbot.addWidget(chart)
+    volume_bottom = chart._volume_panel.ax.getAxis("bottom")
+    assert isinstance(volume_bottom, TimeAxisItem)
+    crosshair = chart._price_panel.ax.crosshair
+
+    previous_tz = os.environ.get("TZ")
+    os.environ["TZ"] = "America/New_York"
+    time_module.tzset()
+    try:
+        daily_series = OHLCVSeries(
+            _SYMBOL,
+            Timeframe.DAILY,
+            [
+                Bar(datetime(1962, 1, 2, 5, 0, tzinfo=UTC), 50.0, 52.0, 49.0, 51.0, 10_000),
+                Bar(datetime(1962, 1, 3, 5, 0, tzinfo=UTC), 51.0, 53.0, 50.0, 52.0, 10_000),
+            ],
+        )
+        chart.plot_manager.draw_candles(daily_series)
+        volume_bottom.tickValues(0.0, 1.0, 400.0)
+        assert volume_bottom.tickStrings([0.0], 1.0, 1.0) == ["Jan 2"]
+        crosshair.update(QPointF(0.0, 51.0), show_hline=True)
+        assert crosshair.xtext.toPlainText().strip() == "1962-01-02"
+
+        intraday_series = OHLCVSeries(
+            _SYMBOL,
+            Timeframe.MIN5,
+            [
+                Bar(datetime(1970, 1, 1, 0, 0, tzinfo=UTC), 100.0, 101.0, 99.0, 100.5, 1_000),
+                Bar(datetime(2026, 3, 9, 14, 35, tzinfo=UTC), 100.0, 101.0, 99.0, 100.5, 1_000),
+                Bar(datetime(2026, 11, 2, 21, 0, tzinfo=UTC), 100.0, 101.0, 99.0, 100.5, 1_000),
+            ],
+        )
+        chart.plot_manager.draw_candles(intraday_series)
+        for index, expected_label in (
+            (0.0, "1969-12-31 19:00"),
+            (1.0, "2026-03-09 10:35"),
+            (2.0, "2026-11-02 16:00"),
+        ):
+            crosshair.update(QPointF(index, 100.5), show_hline=True)
+            assert crosshair.xtext.toPlainText().strip() == expected_label
+
+        session_series = OHLCVSeries(
+            _SYMBOL,
+            Timeframe.MIN5,
+            [
+                Bar(datetime(2026, 3, 9, 14, 35, tzinfo=UTC), 100.0, 101.0, 99.0, 100.5, 1_000),
+                Bar(datetime(2026, 3, 9, 14, 40, tzinfo=UTC), 100.5, 101.5, 99.5, 101.0, 1_000),
+            ],
+        )
+        chart.plot_manager.draw_candles(session_series)
+        volume_bottom.tickValues(0.0, 1.0, 400.0)
+        assert volume_bottom.tickStrings([0.0], 1.0, 1.0) == ["10:35"]
+    finally:
+        if previous_tz is None:
+            os.environ.pop("TZ", None)
+        else:
+            os.environ["TZ"] = previous_tz
+        time_module.tzset()
 
 
 @pytest.mark.usefixtures("_anchor_probe")
@@ -851,14 +905,28 @@ def test_a_failed_seam_request_is_an_error_not_exhaustion(
 
 
 def test_time_labels_before_1970_avoid_the_local_zone_lookup(
+    qtbot: Any,
     monkeypatch: pytest.MonkeyPatch,
     capfd: pytest.CaptureFixture[str],
 ) -> None:
-    # HF2-1: time.localtime rejects negative times on Windows. Bars before 1970
-    # are daily or weekly (12:00 UTC), so their labels use the UTC date directly.
     import time as time_module
 
-    from chart.axis_format import format_timestamp_ms
+    from PyQt6.QtCore import QPointF
+
+    from chart.axis_format import TimeAxisItem, format_timestamp_ms
+
+    chart = ChartWidget(
+        on_toggle=lambda _key: None,
+        on_configure=lambda _key: None,
+        on_remove=lambda _key: None,
+        on_add=lambda: None,
+        on_drawing_tool=lambda _name: None,
+        drawing_tools=[],
+    )
+    qtbot.addWidget(chart)
+    volume_bottom = chart._volume_panel.ax.getAxis("bottom")
+    assert isinstance(volume_bottom, TimeAxisItem)
+    crosshair = chart._price_panel.ax.crosshair
 
     production_localtime = time_module.localtime
 
@@ -871,13 +939,31 @@ def test_time_labels_before_1970_avoid_the_local_zone_lookup(
     time_module.tzset()
     monkeypatch.setattr(time_module, "localtime", windows_localtime)
     try:
-        old_ms = int((datetime(1962, 1, 2, 12, 0, tzinfo=UTC) - datetime(1970, 1, 1, tzinfo=UTC)).total_seconds() * 1000)
-        label = format_timestamp_ms(old_ms)
+        daily_series = OHLCVSeries(
+            _SYMBOL,
+            Timeframe.DAILY,
+            [
+                Bar(datetime(1962, 1, 2, 5, 0, tzinfo=UTC), 50.0, 52.0, 49.0, 51.0, 10_000),
+                Bar(datetime(1962, 1, 3, 5, 0, tzinfo=UTC), 51.0, 53.0, 50.0, 52.0, 10_000),
+            ],
+        )
+        chart.plot_manager.draw_candles(daily_series)
+        volume_bottom.tickValues(0.0, 1.0, 400.0)
+        axis_labels = volume_bottom.tickStrings([0.0], 1.0, 1.0)
+        crosshair.update(QPointF(0.0, 51.0), show_hline=True)
+        crosshair_label = crosshair.xtext.toPlainText().strip()
+        old_ms = int(
+            (datetime(1962, 1, 2, 12, 0, tzinfo=UTC) - datetime(1970, 1, 1, tzinfo=UTC)).total_seconds()
+            * 1000
+        )
+        direct_label = format_timestamp_ms(old_ms)
     finally:
         monkeypatch.undo()
         time_module.tzset()
 
-    assert label.startswith("1962-01-02")
+    assert axis_labels == ["Jan 2"]
+    assert crosshair_label == "1962-01-02"
+    assert direct_label == "1962-01-02 12:00"
     assert capfd.readouterr().err == ""
 
 

@@ -18,7 +18,6 @@ from PyQt6.QtCore import QObject, QThread, pyqtSignal
 from app.bar_comparison import ProviderFactory
 from app.errors import ErrorContext, report_error
 from app.load_timing import LoadTimingLog
-from chart.window import INITIAL_VISIBLE_BARS
 from data import bar_sync, history_policy
 from data.aggregator import Aggregator
 from data.bar_sync import BasisReset, SyncCancelled, check_cancelled
@@ -196,7 +195,6 @@ class FetchWorker(QObject):
             history_end,
             self._request.lookback_bars,
             hours=hours,
-            visible_bars=INITIAL_VISIBLE_BARS,
         )
         if history_policy.needs_history_backfill(
             aggregator,
@@ -218,6 +216,7 @@ class FetchWorker(QObject):
                 history_start=recent_start,
                 cancellation_event=self._cancellation_event,
                 on_references_done=self._record_daily_done,
+                cache_factory=self._cache_factory,
             )
             check_cancelled(self._cancellation_event)
             self._record_step("recent fetched")
@@ -247,6 +246,7 @@ class FetchWorker(QObject):
             history_start=history_start,
             cancellation_event=self._cancellation_event,
             on_references_done=self._record_daily_done,
+            cache_factory=self._cache_factory,
         )
 
 
@@ -380,6 +380,7 @@ class LiveRefreshWorker(QObject):
                         request.timeframe,
                         now,
                         cancellation_event=self._cancellation_event,
+                        cache_factory=self._cache_factory,
                     )
                 except BasisReset:
                     series = None

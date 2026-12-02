@@ -4,7 +4,6 @@ from typing import Any, ClassVar, Generic
 
 from simplechart.api import (
     ChartEvent,
-    ChartExtension,
     ChartExtensionAddMode,
     ChartExtensionConfig,
     ChartExtensionMutation,
@@ -17,11 +16,12 @@ from simplechart.api import (
     OHLCVSeries,
     ToolIconSpec,
 )
-from tools._common import DEFAULT_COLOR, age_off_param, choice_value, float_value
+from simplechart.extensions._params import choice_value, float_value
+from tools._common import DEFAULT_COLOR, DrawingTool, age_off_param
 from tools._line.base_store import R, line_series_key
 
 
-class LineTool(ChartExtension, Generic[R]):
+class LineTool(DrawingTool, Generic[R]):
     """
     Shared behavior for single-anchor line tools (horizontal, vertical).
 
@@ -46,10 +46,18 @@ class LineTool(ChartExtension, Generic[R]):
     @abstractmethod
     def _build_record(
         self,
+        *,
         coord: float,
         symbol: str,
         timeframe: str,
-        **fields: Any,
+        color: str,
+        line_width: float,
+        line_style: str,
+        persist_across_timeframes: bool,
+        persist_across_sessions: bool,
+        updated_at_ms: int,
+        age_off_days: float,
+        line_id: int | None,
     ) -> R: ...
 
     @abstractmethod
@@ -135,9 +143,9 @@ class LineTool(ChartExtension, Generic[R]):
         if coord is None:
             return DrawingToolResult()
         record = self._build_record(
-            coord,
-            series.symbol,
-            series.timeframe.value,
+            coord=coord,
+            symbol=series.symbol,
+            timeframe=series.timeframe.value,
             color=str(params.get("color", DEFAULT_COLOR)),
             line_width=float(params.get("line_width", 1.0)),
             line_style=choice_value(params.get("line_style", "solid")),

@@ -2,7 +2,6 @@ from typing import Any
 
 from simplechart.api import (
     ChartEvent,
-    ChartExtension,
     ChartExtensionAddMode,
     ChartExtensionRender,
     DrawingToolResult,
@@ -11,9 +10,10 @@ from simplechart.api import (
     ToolIconSpec,
     register_extension,
 )
+from tools._common import DrawingTool
 
 
-class EraseTool(ChartExtension):
+class EraseTool(DrawingTool):
     """
     Toolbar action that wipes the chart's transient drawings.
 

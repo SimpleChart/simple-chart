@@ -34,9 +34,10 @@ from data.provider.base import (
     ProviderUnreachableError,
     RequestCancelledError,
     UnsupportedTimeframeError,
-    background_request_cancellation,
     background_request_order,
+    is_background_request,
     price_change_fields as _change_fields,
+    request_cancellation,
     unique_symbols as _unique_symbols,
 )
 from data.session import is_regular_session_timestamp as _is_regular_session
@@ -137,10 +138,10 @@ class _RequestRateLimiter:
     """
     Process-wide token bucket admitting each Alpaca HTTP attempt.
 
-    Foreground callers need one token. A background caller (one passing its
-    cancellation event) is admitted only while no foreground caller is waiting
-    and more than background_reserve tokens remain, so history backfill never
-    spends the burst a user action needs; it raises RequestCancelledError
+    Foreground callers need one token. A background caller is admitted only
+    while no foreground caller is waiting and more than background_reserve
+    tokens remain, so history backfill never spends the burst a user action
+    needs; any caller passing a cancellation event raises RequestCancelledError
     instead of being admitted once cancelled. Refill, eligibility, and
     deduction happen under one lock at the actual admission time.
     """
@@ -169,8 +170,9 @@ class _RequestRateLimiter:
         self,
         cancellation: threading.Event | None = None,
         order: int | None = None,
+        *,
+        background: bool,
     ) -> None:
-        background = cancellation is not None
         needed = 1.0 + (self._background_reserve if background else 0)
         waiter_id: int | None = None
         if not background:
@@ -183,7 +185,9 @@ class _RequestRateLimiter:
                 effective_order = (
                     order if order is not None else background_request_order()
                 )
-                priority = effective_order if effective_order is not None else 1_000_000
+                # Unordered background requests go ahead of chunked backfill
+                # (0, 1, ...) so single-shot work does not starve behind chunks.
+                priority = -1 if effective_order is None else effective_order
                 self._background_waiters[waiter_id] = (priority, waiter_id)
         try:
             while True:
@@ -214,7 +218,7 @@ class _RequestRateLimiter:
                         (needed - self._tokens) / self._rate_per_second,
                         0.0,
                     )
-                if background:
+                if background or cancellation is not None:
                     delay = min(delay, _BACKGROUND_POLL_SECONDS) or (
                         _BACKGROUND_POLL_SECONDS
                     )
@@ -257,7 +261,9 @@ class _DefaultTimeoutHTTPAdapter(HTTPAdapter):  # type: ignore[misc]
         cert: str | tuple[str, str] | None = None,
         proxies: Mapping[str, str] | None = None,
     ) -> Response:
-        _REQUEST_LIMITER.wait(background_request_cancellation())
+        _REQUEST_LIMITER.wait(
+            request_cancellation(), background=is_background_request(),
+        )
         response = cast(
             Response,
             super().send(

@@ -264,6 +264,7 @@ class _BarsMixin:
         coverage_start_ts_ms: int,
         coverage_end_ts_ms: int,
     ) -> None:
+        """Replace materialized bars in [start_ts_ms, end_ts_ms] and coverage in one transaction."""
         with self._conn:
             replace_bar_range(
                 self._conn,
@@ -304,7 +305,11 @@ class _BarsMixin:
         *,
         hours: TradingHours | None = None,
     ) -> None:
-        """Delete one symbol's bars at or after each timeframe's boundary."""
+        """
+        Delete one symbol's bars at or after each timeframe's boundary in a
+        single transaction, clearing native coverage and truncating synthesized
+        coverage to the boundary.
+        """
         with self._conn:
             for timeframe, boundary_ms in boundaries.items():
                 key = (cache_namespace, symbol, timeframe.value)

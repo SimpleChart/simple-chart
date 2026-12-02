@@ -493,6 +493,15 @@ def test_registration_outside_an_import_belongs_to_the_calling_module() -> None:
     assert _registry._owners["iso_in_process"] == __name__
 
 
+def test_code_run_by_exec_outside_an_import_never_owns_a_registration() -> None:
+    def register() -> None:
+        register_extension(_InProcessExtension)
+
+    exec("register()", {"__name__": "exec_runner", "register": register})
+
+    assert _registry._owners["iso_in_process"] == __name__
+
+
 # ------------------------------------------------------------------
 # Load rollback
 # ------------------------------------------------------------------
@@ -819,3 +828,69 @@ def test_registering_module_outside_the_plugin_namespace_is_rolled_back(
     assert f"{package}.registers" not in sys.modules
     importlib.import_module(f"{package}.registers")
     assert "iso_outside" in all_extensions()
+
+
+def test_indicator_without_compute_is_refused_and_other_plugins_keep_running(
+    tmp_path: Path,
+    cache: Cache,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    missing_compute = """
+        from typing import Any
+
+        from simplechart.api import ChartExtension, ChartExtensionRender, OHLCVSeries, register_extension
+
+
+        class MissingCompute(ChartExtension):
+            def name(self) -> str:
+                return {name!r}
+
+            def label(self) -> str:
+                return "Missing Compute"
+
+            def default_params(self) -> dict[str, Any]:
+                return {{}}
+
+            def render(self, series: OHLCVSeries, params: dict[str, Any]) -> ChartExtensionRender:
+                return ChartExtensionRender()
+
+
+        register_extension(MissingCompute)
+    """
+    package = _temp_package(
+        tmp_path,
+        monkeypatch,
+        {
+            "__init__.py": "",
+            "a_no_compute.py": missing_compute.format(name="iso_pkg_no_compute"),
+            "b_good.py": _registration("iso_pkg_good", "Package Good"),
+        },
+    )
+    plugins = tmp_path / "plugins"
+    write_plugin(plugins, "a_no_compute", missing_compute.format(name="iso_user_no_compute"))
+    write_plugin(plugins, "b_good", _registration("iso_user_good", "User Good"))
+    caplog.set_level(logging.WARNING)
+
+    load_plugins(package_names=(package,), user_plugin_dir=plugins)
+
+    assert "iso_pkg_no_compute" not in all_extensions()
+    assert "iso_user_no_compute" not in all_extensions()
+    assert "iso_pkg_good" in all_extensions()
+    assert "iso_user_good" in all_extensions()
+    assert f"{package}.a_no_compute" not in sys.modules
+    assert "simplechart_user_plugins.a_no_compute" not in sys.modules
+    assert take_notices() == [
+        _skipped(f"{package}.a_no_compute"),
+        _skipped("a_no_compute.py"),
+    ]
+    assert "TypeError" in caplog.text
+
+    state = State()
+    state.extensions = [
+        ChartExtensionState(name="iso_pkg_good", params={}),
+        ChartExtensionState(name="iso_user_good", params={}),
+    ]
+    runtime = ChartExtensionRuntime(state, cache, ChartExtensionStore(state, cache), 600)
+    passes = runtime.render_all(_series())
+    assert [render_pass.state.name for render_pass in passes] == ["iso_pkg_good", "iso_user_good"]

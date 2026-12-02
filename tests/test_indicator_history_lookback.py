@@ -6,7 +6,7 @@ import pytest
 import indicators.ema  # noqa: F401
 import indicators.rsi  # noqa: F401
 import indicators.sma  # noqa: F401
-from chart.window import INITIAL_VISIBLE_BARS
+from data.history_policy import INITIAL_VISIBLE_BARS
 from data.models import Bar, OHLCVSeries, Timeframe
 from simplechart.api import bars_for_n_days, get_extension
 

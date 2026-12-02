@@ -34,16 +34,12 @@ class _RectLike(Protocol):
     def bottom(self) -> float: ...
 
 
-class _WindowStateLike(Protocol):
-    _isMouseLeftDrag: bool
-
-
 class _GestureViewBoxLike(Protocol):
     v_autozoom: bool
-    win: _WindowStateLike
+    win: object
 
     def mapSceneToView(self, _point: object) -> _PointLike: ...
-    def set_range(self, x0: float | None, y0: float, x1: float | None, y1: float) -> bool | None: ...
+    def update_y_zoom(self, x0: float | None = None, x1: float | None = None) -> bool | None: ...
     def targetRect(self) -> _RectLike: ...
 
 
@@ -134,14 +130,12 @@ class _NativeGestureHandler(QObject):
         self._total_pan_x = 0.0
         self._total_pan_y = 0.0
         self._pan_axis = None
-        self._viewbox.win._isMouseLeftDrag = True
 
     def _finish(self) -> None:
         self._flush_pending()
         self._persist_x_range()
         if self._pan_axis == 1:
             self._viewbox.v_autozoom = False
-        self._viewbox.win._isMouseLeftDrag = False
         self._active = False
 
     def _schedule_flush(self) -> None:
@@ -177,10 +171,8 @@ class _NativeGestureHandler(QObject):
             )
         x0 = center.x() + (target.left() - center.x()) * scale
         x1 = center.x() + (target.right() - center.x()) * scale
-        if x1 - x0 <= 1:
-            return
         self._force_x_limits()
-        self._viewbox.set_range(x0, target.top(), x1, target.bottom())
+        self._viewbox.update_y_zoom(x0, x1)
 
     def _native_pan_axis(self) -> int | None:
         if self._pan_axis is not None:

@@ -158,7 +158,6 @@ def test_bad_drawing_clears_partial_output_and_keeps_other_extensions(
             failed_render = True
             vb.mouseDragEvent(_DragEvent(vb, finish=False))
             assert not interactions._drag_active
-            assert not vb.win._isMouseLeftDrag
         else:
             window._extensions.on_drawing_tool_selected(_FAULT)
             failed_render = entry == "preview-start"
@@ -187,7 +186,8 @@ def test_bad_drawing_clears_partial_output_and_keeps_other_extensions(
     assert healthy.KEY in plot.active_series_keys()
     assert _BAD_COLOR not in caplog.text
     _exercise_view(window)
-    assert plot._price_panel.ax.vb.y_max < 1_000
+    _, hi, _ = plot._price_panel.ax.vb.hilo(0.0, 20.0)
+    assert hi < 1_000
     qtbot.waitUntil(lambda: bool(_notice_dialogs(window)))
     assert [_dialog_text(dialog) for dialog in _notice_dialogs(window)] == [
         "'Faulty drawing' failed and was turned off. Details were logged.",

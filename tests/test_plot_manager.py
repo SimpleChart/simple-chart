@@ -1,6 +1,6 @@
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
-from math import inf, nextafter
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -9,10 +9,12 @@ from PyQt6.QtGui import QMouseEvent, QWheelEvent
 from PyQt6.QtWidgets import QApplication
 from pytestqt.qtbot import QtBot
 
-from chart._items import CandlestickItem, YScale, _downsample_ohlc, classify_candles
-from chart.plot_manager import _bar_timestamps_ms, _x_value_for_index
+from app.controller import MainWindow
+from chart._items import CandlestickItem, _downsample_ohlc, classify_candles
+from chart.plot_manager import _bar_timestamps_ms
 from chart.window import ChartWidget
 from data.models import Bar, OHLCVSeries, Timeframe
+from data.provider.registry import ProviderRegistry
 from data.timestamps import datetime_to_ms
 from simplechart.api import MarkerRender, SeriesRender
 
@@ -78,17 +80,6 @@ def test_hollow_candles_use_close_before_visible_slice(
     }
 
 
-def test_hollow_candles_classify_from_raw_prices_on_log_scale() -> None:
-    opens, _, _, closes = _ohlc_arrays([(98.0, 99.0), (nextafter(100.0, inf), 100.0)])
-    scale = YScale("log", 1.0)
-    # Log-transformed values collide within float64 precision, while raw classification
-    # preserves open > close (filled green, weak_bull).
-    assert scale.invxform(float(opens[1])) == scale.invxform(float(closes[1]))
-    assert _groups_map(opens[1:2], closes[1:2], offset=1, previous_close=float(closes[0])) == {
-        1: "weak_bull",
-    }
-
-
 def test_hollow_candles_classify_from_aggregates_at_lod() -> None:
     opens, highs, lows, closes = _ohlc_arrays(
         [(30.0, 30.0)] * 2
@@ -97,37 +88,6 @@ def test_hollow_candles_classify_from_aggregates_at_lod() -> None:
     )
     _, b_open, _, _, b_close = _downsample_ohlc(opens, highs, lows, closes, 2, 12, stride=5)
     assert _groups_map(b_open, b_close) == {0: "bull", 1: "weak_bear"}
-
-
-def test_x_value_for_index_keeps_index_coordinates_in_x_indexed_mode() -> None:
-    timestamps_ns = np.array(
-        [
-            datetime_to_ms(datetime(2026, 1, 2, 14, 30, tzinfo=timezone.utc)) * 1_000_000,
-            datetime_to_ms(datetime(2026, 1, 2, 14, 45, tzinfo=timezone.utc)) * 1_000_000,
-        ],
-        dtype=np.int64,
-    )
-
-    assert _x_value_for_index(1.25, timestamps_ns, True) == 1.25
-
-
-def test_x_value_for_index_uses_nanosecond_time_coordinates() -> None:
-    timestamps_ns = np.array(
-        [
-            datetime_to_ms(datetime(2026, 1, 2, 14, 30, tzinfo=timezone.utc)) * 1_000_000,
-            datetime_to_ms(datetime(2026, 1, 2, 14, 45, tzinfo=timezone.utc)) * 1_000_000,
-            datetime_to_ms(datetime(2026, 1, 2, 15, 0, tzinfo=timezone.utc)) * 1_000_000,
-        ],
-        dtype=np.int64,
-    )
-
-    assert _x_value_for_index(1.0, timestamps_ns, False) == float(timestamps_ns[1])
-    assert _x_value_for_index(1.5, timestamps_ns, False) == (
-        float(timestamps_ns[1]) + ((float(timestamps_ns[2]) - float(timestamps_ns[1])) * 0.5)
-    )
-    assert _x_value_for_index(3.0, timestamps_ns, False) == (
-        float(timestamps_ns[2]) + (float(timestamps_ns[2]) - float(timestamps_ns[1]))
-    )
 
 
 def test_bar_timestamps_shifts_daily_bars_to_noon_utc_for_display() -> None:
@@ -281,6 +241,62 @@ def test_update_marker_removes_same_key_orphan_items(qtbot: object) -> None:
     assert plot_manager._drawn["avwap_anchor_1"][MarkerRender].item is marker_items[0]
 
 
+def test_repeated_marker_updates_leave_one_scene_item_and_clean_duplicates(qtbot: QtBot) -> None:
+    import pyqtgraph as pg
+
+    widget = ChartWidget(
+        on_toggle=lambda _key: None,
+        on_configure=lambda _key: None,
+        on_remove=lambda _key: None,
+        on_add=lambda: None,
+        on_drawing_tool=lambda _name: None,
+        drawing_tools=[],
+    )
+    qtbot.addWidget(widget)
+    plot_manager = widget.plot_manager
+    price_ax = plot_manager._price_panel.ax
+
+    plot_manager.update_marker(
+        MarkerRender(
+            key="avwap_anchor_1",
+            x_index=1.0,
+            y_value=100.0,
+            text="A",
+            color="#000000",
+        )
+    )
+    stray = pg.TextItem(text="A", color="#000000")
+    setattr(stray, "_simplechart_marker_key", "avwap_anchor_1")
+    price_ax.addItem(stray, ignoreBounds=True)
+
+    for step in range(2, 6):
+        plot_manager.update_marker(
+            MarkerRender(
+                key="avwap_anchor_1",
+                x_index=float(step),
+                y_value=100.0 + step,
+                text=f"A{step}",
+                color="#000000",
+            )
+        )
+
+    axis_items = [
+        item
+        for item in price_ax.items
+        if getattr(item, "_simplechart_marker_key", None) == "avwap_anchor_1"
+    ]
+    scene_items = [
+        item
+        for item in price_ax.scene().items()
+        if getattr(item, "_simplechart_marker_key", None) == "avwap_anchor_1"
+    ]
+    assert len(axis_items) == 1
+    assert scene_items == axis_items
+    assert stray.scene() is None
+    assert axis_items[0].pos() == QPointF(5.0, 105.0)
+    assert axis_items[0].textItem.toPlainText() == "A5"
+
+
 def _minute_series(count: int, first: datetime) -> OHLCVSeries:
     bars = [
         Bar(
@@ -365,42 +381,50 @@ def test_preserving_viewport_shift_keeps_view_on_same_bars_after_prepend(
         assert new.right() == old.right() + 100.0
 
 
+def _main_window(
+    provider_registry: ProviderRegistry,
+    qtbot: QtBot,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> MainWindow:
+    production_load = MainWindow._load
+    monkeypatch.setattr(MainWindow, "_load", lambda window: None)
+    monkeypatch.setattr(MainWindow, "_refresh_watchlist_snapshots", lambda window: None)
+    monkeypatch.setattr(MainWindow, "_refresh_level1", lambda window: None)
+    window = MainWindow(str(tmp_path / "test.db"), provider_registry=provider_registry)
+    qtbot.addWidget(window)
+    monkeypatch.setattr(MainWindow, "_load", production_load)
+    return window
+
+
 @pytest.mark.parametrize(
-    ("scaletype", "price", "scalef"),
-    [("linear", 370.0, 1), ("linear", 2_000_000.0, 1_000_000), ("log", 370.0, 1)],
-    ids=["linear", "scaled", "log"],
+    ("price", "scalef"),
+    [(370.0, 1), (2_000_000.0, 1_000_000)],
+    ids=["linear", "scaled"],
 )
 def test_price_axis_drag_rescales_progressively(
+    provider_registry: ProviderRegistry,
     qtbot: QtBot,
-    scaletype: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
     price: float,
     scalef: int,
 ) -> None:
-    chart = ChartWidget(
-        on_toggle=lambda _key: None,
-        on_configure=lambda _key: None,
-        on_remove=lambda _key: None,
-        on_add=lambda: None,
-        on_drawing_tool=lambda _name: None,
-        drawing_tools=[],
-    )
-    qtbot.addWidget(chart)
+    window = _main_window(provider_registry, qtbot, tmp_path, monkeypatch)
+    chart = window._chart
     price_ax = chart._price_panel.ax
-    price_ax.set_y_scale(scaletype)
     first = datetime(2026, 6, 1, 13, 30, tzinfo=timezone.utc)
     series = OHLCVSeries("XBI", Timeframe.MIN5, [
         Bar(first + timedelta(minutes=5 * i), price, price * 1.02, price * 0.98, price, 1_000)
         for i in range(40)
     ])
-    chart.plot_manager.draw_candles(series)
-    chart.plot_manager.draw_volume(series)
-    chart.plot_manager.refresh()
-    chart.resize(1200, 800)
-    chart.show()
-    qtbot.waitExposed(chart)
+    window._render(series)
+    window.resize(1200, 800)
+    window.show()
+    qtbot.waitExposed(window)
 
     viewbox = price_ax.vb
-    assert (viewbox.yscale.scaletype, viewbox.yscale.scalef) == (scaletype, scalef)
+    assert viewbox.yscale.scalef == scalef
     axis = price_ax.getAxis("right")
     master = chart._master
     widget = master.viewport()
@@ -536,9 +560,6 @@ def test_price_axis_formats_currency_to_at_least_two_decimals(qtbot: QtBot) -> N
     assert axis.tickStrings([5.0, 6.0, 10.0], 1.0, 1.0) == ["5.00", "6.00", "10.00"]
     assert axis.tickStrings([9.0, 9.5, 10.0], 1.0, 0.5) == ["9.00", "9.50", "10.00"]
     assert axis.tickStrings([0.500, 0.505], 1.0, 0.005) == ["0.500", "0.505"]
-
-    axis.set_yscale(YScale("log", 1.0))
-    assert axis.tickStrings([1.0, 2.0], 1.0, 1.0) == ["10.00", "100.00"]
 
 
 def test_crosshair_places_date_and_price_labels_at_reticle(qtbot: QtBot) -> None:

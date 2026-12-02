@@ -137,7 +137,7 @@ or what decision was made, and wait for explicit user approval before continuing
 ## Implementation Order
 
 1. Define the indicator behavior.
-   - Implement `name`, `label`, `default_params`, and `render` or `compute`.
+   - Implement `name`, `label`, `default_params`, and `compute` (returning `{}` if `render` draws everything directly).
    - Use stable render keys. Persistent objects need stable IDs in keys.
    - Prefer `render` when labels, colors, markers, handles, or per-object
      visual settings cannot be represented cleanly by the default compute path.

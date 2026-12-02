@@ -44,11 +44,9 @@ from chart.viewport import (
     sync_x_axis_labels,
 )
 from data.errors import UserFacingError
+from data.history_policy import INITIAL_VISIBLE_BARS
 from simplechart.api import ToolIconSpec
 
-# Bars shown by the initial view of a freshly loaded chart. The controller sizes
-# the recent-first history window from this.
-INITIAL_VISIBLE_BARS = 200
 # Quiet time after the last x-range change before asking for older history.
 _OLDER_HISTORY_SETTLE_MS = 150
 
@@ -61,31 +59,39 @@ class _ChartMaster(pg.GraphicsLayoutWidget):  # type: ignore[misc]
     """
     pg.GraphicsLayoutWidget hosting all vertically stacked ChartPlotItems.
 
-    Exposes `.axs` (ordered list of PlotItems) and `_isMouseLeftDrag` for
-    viewport, gesture, and crosshair coordination, plus ASCII symbol-entry
-    forwarding when the user types a ticker directly on the chart.
+    Exposes `.axs` (ordered list of PlotItems) for viewport, gesture, and
+    crosshair coordination, plus ASCII symbol-entry forwarding when the user
+    types a ticker directly on the chart.
     """
 
     symbol_entry: Callable[[str], bool] | None = None
+    navigation: Callable[[Qt.Key], bool] | None = None
 
     def __init__(self) -> None:
         super().__init__()
-        self._isMouseLeftDrag = False
         self.ci.layout.setContentsMargins(0, 0, 0, 0)
         self.ci.layout.setSpacing(0)
 
     def keyPressEvent(self, event: QKeyEvent | None) -> None:
-        if event is not None and self.symbol_entry is not None:
-            char = event.text()
-            allowed = Qt.KeyboardModifier.ShiftModifier | Qt.KeyboardModifier.KeypadModifier
+        if event is not None:
             if (
-                not event.modifiers() & ~allowed
-                and len(char) == 1 and char.isascii()
-                and (char.isalnum() or char == "^")
-                and self.symbol_entry(char)
+                self.navigation is not None
+                and not (event.modifiers() & ~Qt.KeyboardModifier.KeypadModifier)
+                and self.navigation(Qt.Key(event.key()))
             ):
                 event.accept()
                 return
+            if self.symbol_entry is not None:
+                char = event.text()
+                allowed = Qt.KeyboardModifier.ShiftModifier | Qt.KeyboardModifier.KeypadModifier
+                if (
+                    not event.modifiers() & ~allowed
+                    and len(char) == 1 and char.isascii()
+                    and (char.isalnum() or char == "^")
+                    and self.symbol_entry(char)
+                ):
+                    event.accept()
+                    return
         super().keyPressEvent(event)
 
     @property
@@ -206,6 +212,7 @@ class ChartWidget(QWidget):
         layout.addWidget(self._legend)
         layout.addWidget(self._master)
         self.setLayout(layout)
+        self._master.navigation = self._handle_nav_key
 
         self._plot_manager = PlotManager(
             self._price_panel,
@@ -278,6 +285,22 @@ class ChartWidget(QWidget):
     def reset_viewport(self) -> None:
         reset_viewports(self._price_panel.ax, self._volume_panel.ax)
 
+    def _handle_nav_key(self, key: Qt.Key) -> bool:
+        vb = self._price_viewbox
+        if key == Qt.Key.Key_Left:
+            vb.pan_x_fraction(-0.15)
+            return True
+        if key == Qt.Key.Key_Right:
+            vb.pan_x_fraction(0.15)
+            return True
+        if key == Qt.Key.Key_Home:
+            vb.jump_to_first_bar()
+            return True
+        if key == Qt.Key.Key_End:
+            vb.jump_to_last_bar()
+            return True
+        return False
+
     def _cancel_drag(self) -> None:
         if self._interactions.cancel_drag():
             return
@@ -341,6 +364,9 @@ class ChartWidget(QWidget):
             self._commit_cb()
 
     def clear_all(self) -> None:
-        """Clear all plot data and legend entries when switching symbols."""
+        """Clear all plot data, legend entries, and extension panel slots."""
         self._plot_manager.clear_all()
         self._legend.clear_all()
+        for slot in self._extension_slots:
+            if slot.name is not None:
+                self.release_extension_panel(slot.name)

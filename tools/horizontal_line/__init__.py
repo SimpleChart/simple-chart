@@ -1,6 +1,6 @@
 from typing import Any
 
-from tools._common import float_value
+from simplechart.extensions._params import float_value
 from tools._line import LineTool
 from tools.horizontal_line.models import HorizontalLineRecord, HorizontalLineShape
 from tools.horizontal_line.session_store import HorizontalLineStore

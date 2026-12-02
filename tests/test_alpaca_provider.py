@@ -24,7 +24,9 @@ from data.provider.base import (
     MarketDataEntitlementError,
     RequestCancelledError,
     UnsupportedTimeframeError,
+    background_request_order_scope,
     background_requests,
+    cancellable_requests,
 )
 from providers.alpaca import MarketDataFeed
 
@@ -624,7 +626,12 @@ class _RecordingSpacer:
     def __init__(self, calls: list[int]) -> None:
         self._calls = calls
 
-    def wait(self, cancellation: threading.Event | None = None) -> None:
+    def wait(
+        self,
+        cancellation: threading.Event | None = None,
+        *,
+        background: bool,
+    ) -> None:
         self._calls.append(1)
 
 
@@ -665,6 +672,48 @@ def test_cancelled_background_request_sends_no_further_pages(
             )
 
     assert len(sent) == 1
+
+
+def test_cancellable_foreground_request_keeps_priority_and_stops_on_cancellation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake = _FakeTime()
+    limiter = _limiter(fake)
+    for _ in range(3):
+        limiter.wait(background=False)  # only the 3-token background reserve remains
+    cancellation = threading.Event()
+    sent: list[str] = []
+
+    def send(
+        _adapter: HTTPAdapter,
+        request: PreparedRequest,
+        **_kwargs: object,
+    ) -> Response:
+        sent.append(str(request.url))
+        cancellation.set()
+        response = _json_response(
+            200,
+            {"bars": {"SPY": [_raw_bar("2026-01-05T15:00:00Z", 1.0)]},
+             "next_page_token": "page-2" if len(sent) < 3 else None},
+        )
+        response.request = request
+        return response
+
+    monkeypatch.setattr(HTTPAdapter, "send", send)
+    monkeypatch.setattr(alpaca_provider, "_REQUEST_LIMITER", limiter)
+    provider = AlpacaProvider("synthetic-key-id", "synthetic-secret-value", MarketDataFeed.IEX)
+
+    with cancellable_requests(cancellation):
+        with pytest.raises(RequestCancelledError):
+            provider.fetch_bars(
+                "SPY",
+                Timeframe.MIN5,
+                datetime(2026, 1, 5, tzinfo=UTC),
+                datetime(2026, 1, 6, tzinfo=UTC),
+            )
+
+    assert len(sent) == 1
+    assert fake.sleeps == []
 
 
 def test_cancellation_during_sdk_retry_wait_sends_no_retry(
@@ -734,9 +783,9 @@ def test_limiter_admits_a_burst_of_six_then_paces_at_two_per_second() -> None:
     limiter = _limiter(fake)
 
     for _ in range(6):
-        limiter.wait()
+        limiter.wait(background=False)
     assert fake.sleeps == []
-    limiter.wait()
+    limiter.wait(background=False)
 
     assert fake.sleeps == [pytest.approx(0.5)]
 
@@ -745,13 +794,13 @@ def test_long_idle_restores_exactly_the_burst_capacity() -> None:
     fake = _FakeTime()
     limiter = _limiter(fake)
     for _ in range(6):
-        limiter.wait()
+        limiter.wait(background=False)
 
     fake.now += 3600.0
     for _ in range(6):
-        limiter.wait()
+        limiter.wait(background=False)
     assert fake.sleeps == []
-    limiter.wait()
+    limiter.wait(background=False)
 
     assert fake.sleeps == [pytest.approx(0.5)]
 
@@ -760,17 +809,17 @@ def test_background_keeps_a_reserve_for_foreground_and_polls_credit_once() -> No
     fake = _FakeTime()
     limiter = _limiter(fake)
     for _ in range(3):
-        limiter.wait()  # three tokens left: exactly the reserve
+        limiter.wait(background=False)  # three tokens left: exactly the reserve
     start = fake.now
 
-    limiter.wait(threading.Event())
+    limiter.wait(threading.Event(), background=True)
 
     # Needs a fourth token: 0.5 s at 2 tokens/s, credited once across 50 ms polls.
     assert fake.now - start == pytest.approx(0.5)
     assert all(delay <= 0.05 + 1e-9 for delay in fake.sleeps)
     fake.sleeps.clear()
     for _ in range(3):
-        limiter.wait()  # the reserve is intact for a click
+        limiter.wait(background=False)  # the reserve is intact for a click
     assert fake.sleeps == []
 
 
@@ -788,7 +837,7 @@ def test_background_is_not_admitted_while_foreground_waits() -> None:
 
     limiter._sleep = sleep
 
-    limiter.wait(threading.Event())  # full bucket, yet must wait for foreground
+    limiter.wait(threading.Event(), background=True)  # full bucket, yet must wait for foreground
 
     assert len(polls) == 2
 
@@ -798,7 +847,7 @@ def test_cancelled_background_waiter_consumes_no_token() -> None:
     cancellation = threading.Event()
     limiter = _limiter(fake)
     for _ in range(6):
-        limiter.wait()
+        limiter.wait(background=False)
 
     def sleep(seconds: float) -> None:
         cancellation.set()
@@ -806,11 +855,11 @@ def test_cancelled_background_waiter_consumes_no_token() -> None:
 
     limiter._sleep = sleep
     with pytest.raises(RequestCancelledError):
-        limiter.wait(cancellation)
+        limiter.wait(cancellation, background=True)
 
     limiter._sleep = fake.sleep
     tokens_before = limiter._tokens
-    limiter.wait()  # the cancelled caller left its credit for this one
+    limiter.wait(background=False)  # the cancelled caller left its credit for this one
     assert tokens_before >= 0.0
 
 
@@ -818,7 +867,7 @@ def test_late_wakeups_share_one_token_balance() -> None:
     fake = _FakeTime()
     limiter = _limiter(fake)
     for _ in range(6):
-        limiter.wait()
+        limiter.wait(background=False)
     admitted: list[float] = []
     nested = [False]
 
@@ -828,11 +877,11 @@ def test_late_wakeups_share_one_token_balance() -> None:
             # While the first caller sleeps, a newer caller takes the token
             # that its wakeup was counting on.
             nested[0] = True
-            limiter.wait()
+            limiter.wait(background=False)
             admitted.append(fake.now)
 
     limiter._sleep = sleep
-    limiter.wait()
+    limiter.wait(background=False)
     admitted.append(fake.now)
 
     assert len(admitted) == 2
@@ -845,7 +894,8 @@ def test_no_sixty_second_window_exceeds_126_admissions() -> None:
     admissions: list[float] = []
     # Saturating mixed traffic with idle gaps, for five minutes.
     while fake.now < 1300.0:
-        limiter.wait(threading.Event() if len(admissions) % 3 else None)
+        is_background = bool(len(admissions) % 3)
+        limiter.wait(threading.Event() if is_background else None, background=is_background)
         admissions.append(fake.now)
         if len(admissions) % 50 == 0:
             fake.now += 7.0
@@ -868,7 +918,7 @@ def test_cancelled_background_caller_leaves_the_reserve_intact() -> None:
     fake = _FakeTime()
     limiter = _limiter(fake)
     for _ in range(3):
-        limiter.wait()  # exactly the 3-token reserve remains
+        limiter.wait(background=False)  # exactly the 3-token reserve remains
     cancellation = threading.Event()
 
     def cancel_on_sleep(seconds: float) -> None:
@@ -876,11 +926,11 @@ def test_cancelled_background_caller_leaves_the_reserve_intact() -> None:
 
     limiter._sleep = cancel_on_sleep
     with pytest.raises(RequestCancelledError):
-        limiter.wait(cancellation)
+        limiter.wait(cancellation, background=True)
 
     limiter._sleep = fake.sleep
     for _ in range(3):
-        limiter.wait()
+        limiter.wait(background=False)
     assert fake.sleeps == []
 
 
@@ -891,10 +941,10 @@ def test_already_cancelled_background_caller_takes_nothing_from_a_full_bucket() 
     cancellation.set()
 
     with pytest.raises(RequestCancelledError):
-        limiter.wait(cancellation)
+        limiter.wait(cancellation, background=True)
 
     for _ in range(6):
-        limiter.wait()
+        limiter.wait(background=False)
     assert fake.sleeps == []
 
 
@@ -902,7 +952,7 @@ def test_real_waiting_foreground_caller_blocks_background_admission() -> None:
     fake = _FakeTime()
     limiter = _limiter(fake)
     for _ in range(6):
-        limiter.wait()  # empty bucket: the next foreground caller must wait
+        limiter.wait(background=False)  # empty bucket: the next foreground caller must wait
     background_blocked: list[float] = []
     background_cancel = threading.Event()
     sleep_calls = [0]
@@ -914,7 +964,7 @@ def test_real_waiting_foreground_caller_blocks_background_admission() -> None:
             # credit (4 tokens) and try to admit it now.
             fake.now += 2.0
             try:
-                limiter.wait(background_cancel)
+                limiter.wait(background_cancel, background=True)
             except RequestCancelledError:
                 pass
             else:
@@ -925,7 +975,7 @@ def test_real_waiting_foreground_caller_blocks_background_admission() -> None:
         background_cancel.set()
 
     limiter._sleep = sleep
-    limiter.wait()  # the real foreground caller
+    limiter.wait(background=False)  # the real foreground caller
 
     assert background_blocked and background_blocked[0] >= 0.0
     assert limiter._foreground_waiting == 0
@@ -948,13 +998,13 @@ def test_background_waiters_are_admitted_in_chunk_order() -> None:
 
     limiter = alpaca_provider._RequestRateLimiter(2.0, 6, 3, clock, sync_sleep)
     for _ in range(3):
-        limiter.wait()  # 3 tokens left == reserve; background needs 4
+        limiter.wait(background=False)  # 3 tokens left == reserve; background needs 4
 
     admitted: list[int] = []
     admitted_lock = threading.Lock()
 
     def worker(order: int) -> None:
-        limiter.wait(threading.Event(), order=order)
+        limiter.wait(threading.Event(), order=order, background=True)
         with admitted_lock:
             admitted.append(order)
 
@@ -981,12 +1031,92 @@ def test_background_waiters_are_admitted_in_chunk_order() -> None:
     assert admitted == [0, 1, 2]
 
 
+def test_unordered_background_request_not_starved_by_chunked_backfill() -> None:
+    clock_lock = threading.Lock()
+    now = [1000.0]
+    entered_by_thread: dict[int, threading.Event] = {}
+    entered_lock = threading.Lock()
+
+    def clock() -> float:
+        with clock_lock:
+            return now[0]
+
+    def sync_sleep(_seconds: float) -> None:
+        tid = threading.get_ident()
+        with entered_lock:
+            event = entered_by_thread.get(tid)
+        if event is not None:
+            event.set()
+        threading.Event().wait(0.005)
+
+    limiter = alpaca_provider._RequestRateLimiter(2.0, 6, 3, clock, sync_sleep)
+    for _ in range(3):
+        limiter.wait(background=False)  # 3 tokens left == reserve; background needs 4
+
+    total_chunks = 8
+    window = 4
+    admitted: list[int | str] = []
+    admitted_lock = threading.Lock()
+    threads: list[threading.Thread] = []
+
+    def spawn(label: int | str, order: int | None) -> threading.Event:
+        entered = threading.Event()
+
+        def worker() -> None:
+            with entered_lock:
+                entered_by_thread[threading.get_ident()] = entered
+            cancellation = threading.Event()
+            if order is not None:
+                with background_request_order_scope(order):
+                    limiter.wait(cancellation, background=True)
+            else:
+                limiter.wait(cancellation, background=True)
+            with admitted_lock:
+                admitted.append(label)
+
+        thread = threading.Thread(target=worker)
+        threads.append(thread)
+        thread.start()
+        return entered
+
+    initial_entered = [spawn(chunk, chunk) for chunk in range(window)]
+    initial_entered.append(spawn("unordered", None))
+    for event in initial_entered:
+        assert event.wait(timeout=2.0)
+
+    next_chunk = window
+    for expected_count in range(1, total_chunks + 2):
+        with clock_lock:
+            now[0] += 0.5
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            with admitted_lock:
+                if len(admitted) >= expected_count:
+                    last_admitted = admitted[-1]
+                    break
+            threading.Event().wait(0.005)
+        else:
+            raise AssertionError("Timed out waiting for background admission")
+        if isinstance(last_admitted, int) and next_chunk < total_chunks:
+            entered = spawn(next_chunk, next_chunk)
+            assert entered.wait(timeout=2.0)
+            next_chunk += 1
+
+    for thread in threads:
+        thread.join(timeout=2.0)
+        assert not thread.is_alive()
+
+    chunk_order = [item for item in admitted if isinstance(item, int)]
+    assert chunk_order == list(range(total_chunks))
+    assert admitted.index("unordered") < window
+
+
 def test_saturating_foreground_traffic_never_exceeds_the_minute_bound() -> None:
     fake = _FakeTime()
     limiter = _limiter(fake)  # rate 2/s, capacity 6
     admissions: list[float] = []
     while fake.now < 1000.0 + 300.0:
-        limiter.wait()
+        limiter.wait(background=False)
         admissions.append(fake.now)
         if len(admissions) == 200:
             fake.now += 100.0  # idle: the bucket refills to capacity

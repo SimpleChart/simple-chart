@@ -5,7 +5,6 @@ import numpy as np
 
 from simplechart.api import (
     ChartEvent,
-    ChartExtension,
     ChartExtensionAddMode,
     ChartExtensionConfig,
     ChartExtensionMutation,
@@ -25,12 +24,12 @@ from simplechart.api import (
     register_store_handler,
     series_arrays,
 )
+from simplechart.extensions._params import choice_value, float_value
 from tools._common import (
     DEFAULT_COLOR,
+    DrawingTool,
     age_off_param,
-    choice_value,
     exact_timestamp_index,
-    float_value,
 )
 from tools.fib_retracement.models import FIB_LEVELS, FibRetracementRecord
 from tools.fib_retracement.session_store import (
@@ -49,7 +48,7 @@ _LEVEL_PARAM_KEYS: tuple[tuple[float, str], ...] = tuple(
 )
 
 
-class FibonacciRetracementIndicator(ChartExtension):
+class FibonacciRetracementIndicator(DrawingTool):
 
     def name(self) -> str:
         return "fib_retracement"

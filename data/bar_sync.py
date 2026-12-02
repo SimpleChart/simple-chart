@@ -136,6 +136,7 @@ def fetch_series_with_concurrent_references(
     history_start: datetime | None = None,
     cancellation_event: threading.Event | None = None,
     on_references_done: Callable[[], None] | None = None,
+    cache_factory: Callable[..., Cache] = Cache,
 ) -> OHLCVSeries:
     """
     Refresh daily references for intraday and weekly charts. Intraday fetches
@@ -143,7 +144,8 @@ def fetch_series_with_concurrent_references(
     first because a Daily basis change can invalidate Weekly bars.
 
     The reference thread owns its own Cache connection, and both branches
-    finish before this returns or raises.
+    finish before this returns or raises. When both fail, the intraday error
+    is raised.
     """
     check_cancelled(cancellation_event)
     if timeframe == Timeframe.WEEKLY:
@@ -166,7 +168,7 @@ def fetch_series_with_concurrent_references(
         )
 
     def refresh_references() -> None:
-        with Cache(db_path, registry=cache.registry) as reference_cache:
+        with cache_factory(db_path, registry=cache.registry) as reference_cache:
             refresh_daily_references(
                 aggregator,
                 reference_cache,
@@ -1122,7 +1124,8 @@ def fetch_bar_range_chunked(
 
     Pool threads only call the provider; this thread owns the cache. Coverage
     grows only over the contiguous run of completed chunks ending at the range
-    end, so it never claims an unfetched gap.
+    end, so it never claims an unfetched gap. On failure or cancellation, the
+    run completed so far stays committed.
     """
     results: dict[int, list[Bar]] = {}
     in_flight: dict[Future[list[Bar]], int] = {}

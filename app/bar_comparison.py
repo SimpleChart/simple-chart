@@ -6,6 +6,7 @@ import logging
 from statistics import median
 from typing import Literal
 
+from data.aggregator import SYNTHESIZED_TIMEFRAMES
 from data.calendar import bar_session_key
 from data.errors import describe
 from data.models import Bar, Timeframe
@@ -32,7 +33,6 @@ ProviderFactory = Callable[[ProviderConnection, CredentialStore], DataProvider]
 _PRICE_FIELDS: tuple[BarField, ...] = ("open", "high", "low", "close")
 _BAR_FIELDS: tuple[BarField, ...] = (*_PRICE_FIELDS, "volume")
 _LOGGER = logging.getLogger(__name__)
-_SYNTHESIZED_TIMEFRAMES = (Timeframe.MIN39, Timeframe.MIN65)
 _CELL_RELATIVE_TOLERANCE = 0.0001
 _CELL_ABSOLUTE_TOLERANCE = 0.01
 _CORROBORATION_RELATIVE_TOLERANCE = 0.01
@@ -110,7 +110,7 @@ class BarComparisonService:
         cached_bar: Bar,
         should_cancel: Callable[[], bool] = _never_cancel,
     ) -> BarComparisonResult:
-        if timeframe in _SYNTHESIZED_TIMEFRAMES:
+        if timeframe in SYNTHESIZED_TIMEFRAMES:
             raise ValueError(
                 f"{timeframe.value} bars are synthesized and cannot be compared "
                 "directly with provider bars."

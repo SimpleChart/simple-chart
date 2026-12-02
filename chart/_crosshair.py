@@ -52,7 +52,6 @@ class PanelCrosshair:
         self.xtext.setVisible(False)
         self.ytext.setVisible(False)
         self._attached = False
-        self.infos: list[Callable[[float, float, str, str], tuple[str, str]]] = []
         self._ensure_attached()
 
     @property
@@ -135,9 +134,12 @@ class PanelCrosshair:
         bottom = self._plot_item.axes.get("bottom", {}).get("item")
         xtext = bottom.format_crosshair_time(x) if isinstance(bottom, TimeAxisItem) else ""
         ytext = self._format_y(raw_y)
-        for hook in self.infos:
-            xtext, ytext = hook(x, raw_y, xtext, ytext)
         return xtext, ytext
+
+    def refresh_labels(self) -> None:
+        if self.hline.isVisible():
+            pos = self.xtext.pos()
+            self._update_reticle_labels(float(pos.x()), float(pos.y()))
 
 
 class CrosshairCoordinator:

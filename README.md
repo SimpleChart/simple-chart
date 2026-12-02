@@ -295,6 +295,9 @@ python -m compileall main.py app chart data indicators providers simplechart too
 python scripts/build_compiled.py
 ```
 
+`pytest` runs headless and in parallel across CPU cores; add `-n 0` to run in
+one process, for example with `--pdb`.
+
 For periodic dead-code review, run `python -m vulture main.py app chart data simplechart indicators tools providers` and review the findings manually; Qt callbacks, pyqtgraph overrides, and public extension APIs can appear as false positives.
 
 ### Chart-load timing log

@@ -44,6 +44,10 @@ class _CorrectionsMixin:
         *,
         hours: TradingHours | None = US_EQUITY,
     ) -> None:
+        """
+        Replace one cached provider bar, re-key or prune its correction, and
+        rebuild affected materialized synthesized bars in a single transaction.
+        """
         original_timestamp_ms = datetime_to_ms(original_timestamp)
         refreshed_timestamp_ms = datetime_to_ms(refreshed_bar.timestamp)
         validate_bar(refreshed_bar)
@@ -364,7 +368,10 @@ class _CorrectionsMixin:
         )
 
     def put_bar_correction(self, correction: BarCorrection) -> None:
-        """Replace the complete override set for one provider bar."""
+        """
+        Replace the complete override set for one provider bar in a single
+        transaction, dropping overrides that match the raw provider values.
+        """
         timestamp_ms = datetime_to_ms(correction.timestamp)
         inspection = self.get_bar_inspection(
             correction.cache_namespace,
@@ -446,6 +453,7 @@ class _CorrectionsMixin:
         timeframe: Timeframe,
         timestamp: datetime,
     ) -> None:
+        """Delete one bar correction in a single transaction, keeping the raw bar."""
         timestamp_ms = datetime_to_ms(timestamp)
         with self._conn:
             self._conn.execute(

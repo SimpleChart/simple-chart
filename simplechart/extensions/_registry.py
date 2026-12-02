@@ -99,9 +99,10 @@ def extensions_owned_by(owner: str) -> list[str]:
 def registering_module() -> str:
     # The owner is the module whose module-level code is executing nearest on
     # the stack, so shared helpers and decorators called from a plugin's
-    # module body attribute to that plugin. The script run as __main__ is
-    # never an owner; a registration outside any import belongs to the
-    # module that called the register function.
+    # module body attribute to that plugin. The script run as __main__ and
+    # code run by exec() outside any import (not in sys.modules) are never
+    # owners; a registration outside any import belongs to the module that
+    # called the register function.
     caller = sys._getframe(2)
     frame: FrameType | None = caller
     while frame is not None:
@@ -110,6 +111,7 @@ def registering_module() -> str:
             frame.f_code.co_name == "<module>"
             and isinstance(module, str)
             and module != "__main__"
+            and module in sys.modules
         ):
             return module
         frame = frame.f_back

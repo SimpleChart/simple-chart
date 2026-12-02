@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import Literal, Protocol, cast, overload
+from typing import Protocol, cast, overload
 
 import numpy as np
 import pyqtgraph as pg
@@ -48,7 +48,6 @@ class YScale:
     invxform: raw data value  -> view coordinate
     """
 
-    scaletype: Literal["linear", "log"] = "linear"
     scalef: float = 1.0
 
     @overload
@@ -58,35 +57,20 @@ class YScale:
     def xform(self, y: np.ndarray) -> np.ndarray: ...
 
     def xform(self, y: float | np.ndarray) -> float | np.ndarray:
-        if self.scaletype == "log":
-            if isinstance(y, np.ndarray):
-                return cast(np.ndarray, np.power(10.0, y) * self.scalef)
-            return float((10.0 ** y) * self.scalef)
         if isinstance(y, np.ndarray):
             return cast(np.ndarray, y * self.scalef)
         return float(y * self.scalef)
 
     @overload
-    def invxform(self, y: float, verify: bool = False) -> float: ...
+    def invxform(self, y: float) -> float: ...
 
     @overload
-    def invxform(self, y: np.ndarray, verify: bool = False) -> np.ndarray: ...
+    def invxform(self, y: np.ndarray) -> np.ndarray: ...
 
-    def invxform(self, y: float | np.ndarray, verify: bool = False) -> float | np.ndarray:
+    def invxform(self, y: float | np.ndarray) -> float | np.ndarray:
         if isinstance(y, np.ndarray):
-            scaled = np.asarray(y, dtype=float) / self.scalef
-            if self.scaletype == "log":
-                with np.errstate(divide="ignore", invalid="ignore"):
-                    return np.log10(scaled)
-            return scaled
-        scaled_f = float(y) / self.scalef
-        if self.scaletype == "log":
-            if scaled_f <= 0.0:
-                if verify:
-                    return -100.0
-                return float("nan")
-            return math.log10(scaled_f)
-        return scaled_f
+            return cast(np.ndarray, np.asarray(y, dtype=float) / self.scalef)
+        return float(y) / self.scalef
 
 
 def classify_candles(
@@ -282,7 +266,7 @@ class CandlestickItem(pg.GraphicsObject):  # type: ignore[misc]
         self._closes = np.empty(0, dtype=float)
         self._bounds = QRectF()
         self._picture: QPicture | None = None
-        self._cache_key: tuple[int, int, int, str, float, tuple[str, ...]] | None = None
+        self._cache_key: tuple[int, int, int, float, tuple[str, ...]] | None = None
         self.update_data(opens, highs, lows, closes)
 
     @property
@@ -348,8 +332,8 @@ class CandlestickItem(pg.GraphicsObject):  # type: ignore[misc]
             self._bounds = QRectF()
             return
         scale = self._viewbox.yscale
-        y0 = scale.invxform(mm[0], verify=True)
-        y1 = scale.invxform(mm[1], verify=True)
+        y0 = scale.invxform(mm[0])
+        y1 = scale.invxform(mm[1])
         if not (math.isfinite(y0) and math.isfinite(y1)):
             self._bounds = QRectF()
             return
@@ -381,7 +365,7 @@ class CandlestickItem(pg.GraphicsObject):  # type: ignore[misc]
             self.colors["bear_body"],
             self.colors["bear_frame"],
         )
-        key = (start, stop, stride, scale.scaletype, scale.scalef, color_sig)
+        key = (start, stop, stride, scale.scalef, color_sig)
         if self._picture is None or self._cache_key != key:
             self._picture = self._build_picture(start, stop, stride, scale)
             self._cache_key = key
@@ -492,7 +476,7 @@ class VolumeItem(pg.GraphicsObject):  # type: ignore[misc]
         self._volumes = np.empty(0, dtype=float)
         self._bounds = QRectF()
         self._picture: QPicture | None = None
-        self._cache_key: tuple[int, int, int, str, float, tuple[str, ...]] | None = None
+        self._cache_key: tuple[int, int, int, float, tuple[str, ...]] | None = None
         self.update_data(opens, closes, volumes)
 
     @property
@@ -549,7 +533,7 @@ class VolumeItem(pg.GraphicsObject):  # type: ignore[misc]
             self._bounds = QRectF()
             return
         scale = self._viewbox.yscale
-        y1 = scale.invxform(mm[1], verify=True)
+        y1 = scale.invxform(mm[1])
         if not math.isfinite(y1):
             self._bounds = QRectF()
             return
@@ -578,7 +562,7 @@ class VolumeItem(pg.GraphicsObject):  # type: ignore[misc]
             self.colors["bear_frame"],
             self.colors["bear_body"],
         )
-        key = (start, stop, stride, scale.scaletype, scale.scalef, color_sig)
+        key = (start, stop, stride, scale.scalef, color_sig)
         if self._picture is None or self._cache_key != key:
             self._picture = self._build_picture(start, stop, stride, scale)
             self._cache_key = key

@@ -74,6 +74,8 @@ session open. They are aggregated intraday views that divide a stock trading
 session into equal chunks of time, and are disabled on futures, crypto,
 currencies, and other non-stock symbols.
 
+Use **Settings > UI > Chart time** to show intraday timestamps in local time or the symbol's market time.
+
 ## Indicators
 
 Simple Chart indicators are designed to preserve higher-timeframe context while
@@ -164,12 +166,13 @@ palette from the chart toolbar to select a tool:
 - **Horizontal Line** marks a price level across the chart with a matching price
   axis tag.
 - **Vertical Line** marks a specific point in time.
-- **Trend Line** connects two chart points with an optional extension.
+- **Trend Line** connects two clicked chart points with a straight line segment.
 - **Poly-Line** draws a multi-segment path across clicked points; press `Enter`
   to finish.
 - **Fibonacci Retracement** marks a move between two points and displays
   configurable retracement levels.
-- **Erase** removes drawings on click.
+- **Erase** removes all drawings on the current chart that do not persist across
+  sessions when you click the chart.
 
 Right-click any placed drawing to configure or remove it. Use `Esc` to cancel an
 in-progress drawing or leave the active tool.

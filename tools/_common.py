@@ -4,26 +4,25 @@ from typing import Any
 
 import numpy as np
 
-from simplechart.api import ChoiceParam, FloatParam
+from simplechart.api import ChartExtension, FloatParam, OHLCVSeries
 
 
 DEFAULT_COLOR = "#8b5a2b"
 
 
+class DrawingTool(ChartExtension):
+    """Shared base for built-in drawing tools, which render directly."""
+
+    def compute(
+        self,
+        series: OHLCVSeries,
+        params: dict[str, Any],
+    ) -> dict[str, np.ndarray]:
+        return {}
+
+
 def age_off_param(days: float) -> FloatParam:
     return FloatParam(days, minimum=0.0, maximum=3650.0, step=1.0, decimals=1)
-
-
-def choice_value(value: Any) -> str:
-    if isinstance(value, ChoiceParam):
-        return value.value
-    return str(value)
-
-
-def float_value(value: Any) -> float:
-    if isinstance(value, FloatParam):
-        return value.value
-    return float(value)
 
 
 def nearest_timestamp_index(timestamp_ms: int, timestamps: np.ndarray) -> int | None:

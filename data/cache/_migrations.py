@@ -6,8 +6,7 @@ from datetime import date, datetime, time, timedelta
 from pathlib import Path
 
 from data.aggregator import (
-    SYNTHESIS_BASE_TIMEFRAMES,
-    SYNTHESIZED_TIMEFRAMES,
+    SYNTHESIS_BASES,
     resample,
 )
 from data.cache._common import (
@@ -26,7 +25,9 @@ from data.trading_hours import US_EQUITY, TradingHours
 
 
 _SCHEMA_PATH = Path(__file__).resolve().parent.parent / "schema.sql"
+# Bump _SCHEMA_VERSION (and update _SCHEMA_SHA256) whenever data/schema.sql changes so existing databases re-run it.
 _SCHEMA_VERSION = 1
+_SCHEMA_SHA256 = "6508300dc97bdb9bf2aac3aefc1b5c66db001cbc7501297c6c6114d67e817b9e"
 
 # Once OHLCV is present it is kept until the provider's row arrives or the
 # history is reset. A row with only retry_after defers the next 5m request.
@@ -300,7 +301,7 @@ def _repair_early_close_day(
         """,
         (cache_namespace, symbol, *NATIVE_INTRADAY_TIMEFRAMES, datetime_to_ms(closed_at), day_end_ms),
     )
-    for timeframe in SYNTHESIZED_TIMEFRAMES:
+    for timeframe, bases in SYNTHESIS_BASES.items():
         minutes = timeframe.minutes
         assert minutes is not None
         # Only the bar holding the last minute can mix in later prices.
@@ -317,7 +318,7 @@ def _repair_early_close_day(
         ).fetchone() is None:
             continue
         base_bars: list[Bar] = []
-        for base in SYNTHESIS_BASE_TIMEFRAMES:
+        for base in bases:
             base_bars = fetch_raw_bars(conn, cache_namespace, symbol, base, start_ms, day_end_ms)
             if base_bars:
                 break

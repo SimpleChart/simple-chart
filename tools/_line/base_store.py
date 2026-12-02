@@ -71,10 +71,18 @@ class LineStore(DrawingStore[R]):
     @abstractmethod
     def _build_record(
         self,
+        *,
         coord: float,
         symbol: str,
         timeframe: str,
-        **fields: Any,
+        color: str,
+        line_width: float,
+        line_style: str,
+        persist_across_timeframes: bool,
+        persist_across_sessions: bool,
+        updated_at_ms: int,
+        age_off_days: float,
+        line_id: int | None,
     ) -> R: ...
 
     def to_payload(self, record: R) -> dict[str, Any]:
@@ -97,9 +105,9 @@ class LineStore(DrawingStore[R]):
         payload: dict[str, Any],
     ) -> R:
         return self._build_record(
-            self._decode_coord(sort_key),
-            symbol,
-            str(payload["timeframe"]),
+            coord=self._decode_coord(sort_key),
+            symbol=symbol,
+            timeframe=str(payload["timeframe"]),
             color=str(payload["color"]),
             line_width=float(payload["line_width"]),
             line_style=str(payload["line_style"]),

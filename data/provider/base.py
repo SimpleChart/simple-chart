@@ -33,11 +33,16 @@ class ProviderConfigurationError(UserFacingError, RuntimeError):
     pass
 
 
-# Set while the current context makes background (history backfill) requests;
-# holds that work's cancellation event. Unset means foreground.
-_BACKGROUND_CANCELLATION: ContextVar[threading.Event | None] = ContextVar(
-    "background_request_cancellation",
+# Active request cancellation event, independent of request priority.
+_REQUEST_CANCELLATION: ContextVar[threading.Event | None] = ContextVar(
+    "request_cancellation",
     default=None,
+)
+# True while the current context makes background (history backfill / live poll)
+# requests. False means foreground.
+_BACKGROUND_REQUEST: ContextVar[bool] = ContextVar(
+    "background_request",
+    default=False,
 )
 # Optional integer priority order within a background chunked fetch (0 = newest
 # chunk closest to the displayed bars) so rate limiters admit chunks in commit
@@ -49,7 +54,27 @@ _BACKGROUND_ORDER: ContextVar[int | None] = ContextVar(
 
 
 class RequestCancelledError(Exception):
-    """A background request was cancelled before it was sent."""
+    """A request was cancelled before it was sent."""
+
+
+@contextmanager
+def cancellable_requests(cancellation_event: threading.Event) -> Iterator[None]:
+    """Attach cancellation_event to provider requests without changing priority."""
+    token = _REQUEST_CANCELLATION.set(cancellation_event)
+    try:
+        yield
+    finally:
+        _REQUEST_CANCELLATION.reset(token)
+
+
+def request_cancellation() -> threading.Event | None:
+    """Cancellation event of the current request context, if any."""
+    return _REQUEST_CANCELLATION.get()
+
+
+def is_background_request() -> bool:
+    """True while the current context makes background-priority requests."""
+    return _BACKGROUND_REQUEST.get()
 
 
 @contextmanager
@@ -60,16 +85,13 @@ def background_requests(cancellation_event: threading.Event) -> Iterator[None]:
     Providers that pace requests may admit foreground requests first and drop
     a background request whose cancellation_event is set before it is sent.
     """
-    token = _BACKGROUND_CANCELLATION.set(cancellation_event)
+    background_token = _BACKGROUND_REQUEST.set(True)
+    cancel_token = _REQUEST_CANCELLATION.set(cancellation_event)
     try:
         yield
     finally:
-        _BACKGROUND_CANCELLATION.reset(token)
-
-
-def background_request_cancellation() -> threading.Event | None:
-    """Cancellation event of the current background context; None if foreground."""
-    return _BACKGROUND_CANCELLATION.get()
+        _REQUEST_CANCELLATION.reset(cancel_token)
+        _BACKGROUND_REQUEST.reset(background_token)
 
 
 @contextmanager

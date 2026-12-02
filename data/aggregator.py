@@ -5,7 +5,7 @@ Synthesizes non-native timeframes by resampling smaller bars.
 
 The two timeframes that no provider supplies natively are MIN39 and MIN65.
 Both are synthesized from MIN5 (with MIN1 as a fallback); see the comment on
-_SYNTHESIS_BASES below for why MIN5 is preferred even for MIN39, where 39 is
+SYNTHESIS_BASES below for why MIN5 is preferred even for MIN39, where 39 is
 not evenly divisible by 5.
 
 All other timeframes are passed through to the provider unchanged.
@@ -59,8 +59,6 @@ SYNTHESIS_BASES: dict[Timeframe, tuple[Timeframe, ...]] = {
     Timeframe.MIN65: (Timeframe.MIN5, Timeframe.MIN1),
 }
 SYNTHESIZED_TIMEFRAMES: tuple[Timeframe, ...] = tuple(SYNTHESIS_BASES)
-SYNTHESIS_BASE_TIMEFRAMES: tuple[Timeframe, ...] = (Timeframe.MIN5, Timeframe.MIN1)
-_SYNTHESIS_BASES = SYNTHESIS_BASES
 
 
 class Aggregator:
@@ -162,7 +160,7 @@ class Aggregator:
         available = self._provider.native_timeframes()
         if timeframe in available:
             return timeframe
-        if timeframe not in _SYNTHESIS_BASES:
+        if timeframe not in SYNTHESIS_BASES:
             raise UnsupportedTimeframeError(
                 f"No synthesis strategy defined for {timeframe!r}."
             )
@@ -222,12 +220,12 @@ def _select_base(target: Timeframe, available: list[Timeframe]) -> Timeframe:
     Iterates the priority list for target and returns the first entry that
     the provider supports. Raises UnsupportedTimeframeError if none match.
     """
-    for candidate in _SYNTHESIS_BASES[target]:
+    for candidate in SYNTHESIS_BASES[target]:
         if candidate in available:
             return candidate
     raise UnsupportedTimeframeError(
         f"Cannot synthesize {target!r}. Required base timeframes "
-        f"{_SYNTHESIS_BASES[target]} are not supported by the active provider."
+        f"{SYNTHESIS_BASES[target]} are not supported by the active provider."
     )
 
 

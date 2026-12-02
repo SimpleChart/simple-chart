@@ -56,7 +56,9 @@ class ChartExtension(ABC):
     Extensions are stateless. All per-use state — configured parameters, drawn
     records, in-progress drags — flows through method arguments (`params`, the
     `ChartEvent`/`DragSession`/`DrawingSession` objects) and the extension's
-    `DrawingStore`, never through instance attributes.
+    `DrawingStore`, never through instance attributes. The framework constructs,
+    discards, and may share instances freely, so any instance-held state would
+    bleed across drawings, symbols, and timeframes.
     """
 
     @abstractmethod
@@ -75,6 +77,7 @@ class ChartExtension(ABC):
         """Name the settings that distinguish dialog-added instances of this extension."""
         return ()
 
+    @abstractmethod
     def compute(
         self,
         series: OHLCVSeries,
@@ -83,10 +86,12 @@ class ChartExtension(ABC):
         """
         Compute plot series from bar data and return named bar-aligned arrays.
 
-        Compute indicators override this; drawing tools and custom-rendering
-        extensions that override render() directly inherit this empty default.
+        Each key is a unique, stable series name; if a key changes between
+        calls, the chart creates a new plot line instead of updating the
+        existing one. Each value is a NumPy array the same length as
+        series.bars, aligned to the bar timestamps, using np.nan where the
+        indicator has no value.
         """
-        return {}
 
     def render(
         self,
@@ -228,8 +233,18 @@ class ChartExtension(ABC):
     def history_lookback_days(self, params: dict[str, Any]) -> int | None:
         """
         Trading days of bars this extension needs before the first visible bar
-        for its output there to be exact. None waits for the full history window;
-        0 renders immediately on truncated series.
+        for its output there to be exact.
+
+        While older history is still loading, the extension is rendered once
+        loaded bars cover this lookback, and the first chart fetch is sized to
+        cover the longest lookback on the chart (within a cap). None (the
+        default) means output may depend on any older bar: the extension is not
+        rendered or hit-tested until the full history window arrives. Return 0
+        when output on a truncated series is exact. Extensions with
+        timestamp-anchored content may return 0, omit anchors older than the
+        first loaded bar while params["_history_complete"] is False, and report
+        them through ChartExtensionRender.pending_history_start_ms so the chart
+        loads older history until it reaches them.
         """
         return None
 
@@ -264,7 +279,12 @@ class ChartExtension(ABC):
         return None
 
     def render_target(self) -> str:
-        """Return RENDER_CHART (price overlay) or a short lowercase panel name."""
+        """
+        Return RENDER_CHART (the default) to draw on the price chart sharing
+        its time and price axes, or a short lowercase string naming a dedicated
+        panel below the chart that shares only the x (time) axis. Two instances
+        returning the same string share one panel.
+        """
         return RENDER_CHART
 
 

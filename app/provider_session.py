@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import logging
 import threading
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 
 from PyQt6.QtCore import QObject, QThread, pyqtSignal
@@ -177,7 +177,7 @@ class ProviderSession(QObject):
         registry: ProviderRegistry,
         provider_connection_id: str | None = None,
         *,
-        credential_initializer: object = None,
+        credential_initializer: Callable[..., CredentialStoreAccess] | None = None,
         parent: QObject | None = None,
     ) -> None:
         super().__init__(parent)
@@ -201,7 +201,6 @@ class ProviderSession(QObject):
             if credential_initializer is None
             else credential_initializer
         )
-        assert callable(initializer)
         self.credential_access: CredentialStoreAccess = initializer(registry=registry)
         self.credential_store: CredentialStore = self.credential_access.store
         self.availability: dict[str, ProviderAvailability] = provider_availability_by_name(
@@ -230,10 +229,6 @@ class ProviderSession(QObject):
 
     @property
     def busy(self) -> bool:
-        return self._validation_thread is not None
-
-    @property
-    def validating(self) -> bool:
         return self._validation_thread is not None
 
     def route_for_symbol(self, symbol: str) -> DataRoute:

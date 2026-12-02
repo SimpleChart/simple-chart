@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import math
 from datetime import UTC, date, datetime, timedelta, tzinfo
-from typing import Protocol
 
 import numpy as np
 import pyqtgraph as pg
@@ -23,23 +22,6 @@ _EPOCH_UTC = datetime(1970, 1, 1, tzinfo=UTC)
 _DAY_MS = 86_400_000
 _HOUR_MS = 3_600_000
 _MINUTE_MS = 60_000
-
-
-class _RectLike(Protocol):
-    def top(self) -> float: ...
-    def bottom(self) -> float: ...
-
-
-class _PrecisionViewBoxLike(Protocol):
-    bar_count: int
-    yscale: YScale
-
-    def targetRect(self) -> _RectLike: ...
-
-
-def local_display_timezone() -> tzinfo:
-    """Return the system's current local tzinfo."""
-    return datetime.now().astimezone().tzinfo or UTC
 
 
 def format_timestamp_ms(
@@ -61,8 +43,7 @@ def format_timestamp_ms(
         if include_time:
             return utc_dt.strftime("%Y-%m-%d %H:%M")
         return utc_dt.strftime("%Y-%m-%d")
-    zone = local_display_timezone() if tz is None else tz
-    local_dt = utc_dt.astimezone(zone)
+    local_dt = utc_dt.astimezone() if tz is None else utc_dt.astimezone(tz)
     if include_time:
         return local_dt.strftime("%Y-%m-%d %H:%M")
     return local_dt.strftime("%Y-%m-%d")
@@ -162,6 +143,11 @@ class TimeAxisItem(pg.AxisItem):  # type: ignore[misc]
         self.picture = None
         self.update()
 
+    def set_display_tz(self, display_tz: tzinfo | None) -> None:
+        self._display_tz = display_tz
+        self.picture = None
+        self.update()
+
     def clear_timestamps(self) -> None:
         self._timestamps_ms = np.empty(0, dtype=np.int64)
         self._is_daily_or_weekly = False
@@ -242,12 +228,11 @@ class TimeAxisItem(pg.AxisItem):  # type: ignore[misc]
 
 
 class PriceAxisItem(pg.AxisItem):  # type: ignore[misc]
-    """Right-side price axis supporting linear/log YScale and decimal precision biasing."""
+    """Right-side price axis supporting YScale."""
 
     def __init__(self, *args: object, **kwargs: object) -> None:
         super().__init__(*args, **kwargs)
         self._yscale: YScale = YScale()
-        self._min_decimals: int = 2
         self.setTickDensity(1.35)
         self.setStyle(autoExpandTextSpace=False, autoReduceTextSpace=False)
 
@@ -265,23 +250,12 @@ class PriceAxisItem(pg.AxisItem):  # type: ignore[misc]
         if not values:
             return []
         real_values = [self._yscale.xform(v) for v in values]
-        decimals = max(2, self._min_decimals)
-        if self._yscale.scaletype == "linear":
-            real_spacing = abs(spacing * self._yscale.scalef)
-            if real_spacing > 0 and math.isfinite(real_spacing):
-                inferred = max(0, -math.floor(math.log10(real_spacing)))
-                decimals = max(decimals, min(4, inferred))
-            return [f"{val:.{decimals}f}" for val in real_values]
-
-        labels: list[str] = []
-        for val in real_values:
-            if not math.isfinite(val):
-                labels.append("")
-            elif abs(val) >= 1:
-                labels.append(f"{val:.{decimals}f}")
-            else:
-                labels.append(f"{val:.4g}")
-        return labels
+        decimals = 2
+        real_spacing = abs(spacing * self._yscale.scalef)
+        if real_spacing > 0 and math.isfinite(real_spacing):
+            inferred = max(0, -math.floor(math.log10(real_spacing)))
+            decimals = max(decimals, min(4, inferred))
+        return [f"{val:.{decimals}f}" for val in real_values]
 
 
 class VolumeAxisItem(pg.AxisItem):  # type: ignore[misc]
@@ -315,7 +289,7 @@ class VolumeAxisItem(pg.AxisItem):  # type: ignore[misc]
         ticks: list[float] = []
         v = start
         while v <= raw_max + step * 0.001:
-            ticks.append(self._yscale.invxform(v, verify=True))
+            ticks.append(self._yscale.invxform(v))
             v += step
         return [(step / self._yscale.scalef, ticks)]
 
@@ -355,50 +329,10 @@ class ExtensionAxisItem(pg.AxisItem):  # type: ignore[misc]
         if not values:
             return []
         real_values = [self._yscale.xform(v) for v in values]
-        if self._yscale.scaletype == "linear":
-            real_spacing = abs(spacing * self._yscale.scalef)
-            decimals = (
-                max(0, min(4, -math.floor(math.log10(real_spacing))))
-                if real_spacing > 0 and math.isfinite(real_spacing)
-                else 2
-            )
-            return [f"{val:.{decimals}f}" for val in real_values]
-        return [f"{val:.4g}" if math.isfinite(val) else "" for val in real_values]
-
-
-def axis_min_decimals(viewbox: object) -> int:
-    plot_item = getattr(viewbox, "parent", lambda: None)()
-    if plot_item is None:
-        return 0
-    right_axis = plot_item.axes.get("right", {}).get("item")
-    if right_axis is None:
-        return 0
-    return int(getattr(right_axis, "_min_decimals", 0))
-
-
-def refresh_price_axis_precision(
-    viewbox: _PrecisionViewBoxLike,
-    *,
-    zooming_in: bool,
-    min_decimals: int,
-) -> None:
-    plot_item = getattr(viewbox, "parent", lambda: None)()
-    if plot_item is None or viewbox.bar_count <= 0:
-        return
-    rect = viewbox.targetRect()
-    span = abs(viewbox.yscale.xform(rect.bottom()) - viewbox.yscale.xform(rect.top()))
-    if span <= 0 or not math.isfinite(span):
-        return
-
-    target_step = span / 18.0
-    if target_step <= 0:
-        return
-    desired_decimals = max(2, min(2, math.ceil(-math.log10(target_step)) + 2))
-    if zooming_in:
-        desired_decimals = max(desired_decimals, min_decimals)
-
-    right_axis = plot_item.axes.get("right", {}).get("item")
-    if right_axis is not None:
-        right_axis._min_decimals = desired_decimals
-        right_axis.picture = None
-        right_axis.update()
+        real_spacing = abs(spacing * self._yscale.scalef)
+        decimals = (
+            max(0, min(4, -math.floor(math.log10(real_spacing))))
+            if real_spacing > 0 and math.isfinite(real_spacing)
+            else 2
+        )
+        return [f"{val:.{decimals}f}" for val in real_values]

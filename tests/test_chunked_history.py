@@ -19,8 +19,9 @@ from data.trading_hours import US_EQUITY
 from data.provider.base import (
     DataProvider,
     RequestCancelledError,
-    background_request_cancellation,
     background_requests,
+    is_background_request,
+    request_cancellation,
 )
 from provider_support import startup_registry
 
@@ -395,7 +396,7 @@ def test_chunk_tasks_inherit_the_callers_request_priority(tmp_path: Path) -> Non
     original_fetch = provider.fetch_bars
 
     def fetch(symbol: str, timeframe: Timeframe, chunk_start: datetime, chunk_end: datetime) -> list[Bar]:
-        seen.append(background_request_cancellation() is not None)
+        seen.append(is_background_request() and request_cancellation() is not None)
         return original_fetch(symbol, timeframe, chunk_start, chunk_end)
 
     provider.fetch_bars = fetch  # type: ignore[method-assign,assignment]

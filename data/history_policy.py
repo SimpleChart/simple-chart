@@ -1,8 +1,9 @@
 """
 data/history_policy.py
 
-Pure history-window, coverage, rewind, basis-change, and live-refresh
-policy rules for bar caching and display.
+History-window, coverage, rewind, basis-change, and live-refresh policy rules
+for bar caching and display. Most functions are pure; display_history_start,
+older_history_exhausted, and needs_history_backfill read from Cache.
 
 No Qt, network, or application-layer dependencies.
 """
@@ -39,7 +40,8 @@ from data.trading_hours import US_EQUITY, TradingHours
 DEFAULT_LOOKBACK_DAYS = 600
 DAILY_HISTORY_START = datetime(2016, 1, 1, tzinfo=timezone.utc)
 MAX_RECENT_WINDOW_DAYS = 125
-DEFAULT_VISIBLE_BARS = 200
+# Bars shown by the initial view of a freshly loaded chart.
+INITIAL_VISIBLE_BARS = 200
 
 OLDEST_HISTORY_START = datetime(1900, 1, 1, tzinfo=timezone.utc)
 OLDER_HISTORY_CHUNK = timedelta(days=120)
@@ -204,7 +206,7 @@ def recent_history_start(
     lookback_bars: int = 0,
     *,
     hours: TradingHours | None,
-    visible_bars: int = DEFAULT_VISIBLE_BARS,
+    visible_bars: int = INITIAL_VISIBLE_BARS,
 ) -> datetime:
     """
     Start of the recent window that fills the chart's initial view plus

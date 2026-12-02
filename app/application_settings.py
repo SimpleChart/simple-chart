@@ -265,6 +265,9 @@ class ApplicationSettingsDialog(QDialog):
             None if choice is None else BasisChangeChoice(choice)
         )
         self._cache.set_show_last_price_line(self._show_last_price_line.isChecked())
+        self._cache.set_chart_time(
+            "Market" if self._chart_time.currentText() == "Market" else "Local"
+        )
         self._cache.set_chart_event_visibility(
             self._show_past_earnings.isChecked(), self._show_dividends.isChecked(),
         )
@@ -357,6 +360,11 @@ class ApplicationSettingsDialog(QDialog):
         theme_layout.addWidget(theme_hint)
         theme_layout.addStretch(1)
         form.addRow("Theme", theme_row)
+        self._chart_time = QComboBox(tab)
+        self._chart_time.setObjectName("chartTime")
+        self._chart_time.addItems(["Local", "Market"])
+        self._chart_time.setCurrentText(self._cache.get_chart_time())
+        form.addRow("Chart time", self._chart_time)
         self._show_last_price_line = QCheckBox(tab)
         self._show_last_price_line.setObjectName("showLastPriceLine")
         self._show_last_price_line.setToolTip(

@@ -908,8 +908,8 @@ def test_repair_preserves_anchor_and_drawing_on_removed_candle_and_chart_renders
     assert len(delivered) == 1
     assert removed_ts.astimezone(UTC) not in [bar.timestamp for bar in delivered[0].bars]
     plot_manager = window._chart.plot_manager
-    assert plot_manager._bar_index is not None
-    assert len(plot_manager._bar_index) == len(delivered[0].bars)
+    assert plot_manager._bar_timestamps_ns is not None
+    assert len(plot_manager._bar_timestamps_ns) == len(delivered[0].bars)
     assert any(key.startswith("vertical_line_") for key in plot_manager._drawn)
 
     with closing(sqlite3.connect(db_path)) as conn:

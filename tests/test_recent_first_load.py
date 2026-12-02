@@ -14,19 +14,23 @@ from app.chart_workers import (
     ChartLoadRequest as _ChartLoadRequest,
     FetchWorker as _FetchWorker,
 )
-from chart.window import INITIAL_VISIBLE_BARS
 from data import bar_sync
 from data.aggregator import Aggregator
 from data.cache import Cache
 from data.calendar import bars_for_n_days
 from data.history_policy import (
+    INITIAL_VISIBLE_BARS,
     MAX_RECENT_WINDOW_DAYS,
     history_end as _history_end,
     history_start as _history_start,
     recent_history_start as _recent_history_start,
 )
 from data.models import Bar, Level1Quote, MarketSnapshot, OHLCVSeries, Timeframe
-from data.provider.base import DataProvider, background_request_cancellation
+from data.provider.base import (
+    DataProvider,
+    is_background_request,
+    request_cancellation,
+)
 from data.provider.config import ProviderConnection
 from provider_support import alpaca_paper_connection, startup_registry
 from data.provider.credentials import CredentialStore
@@ -164,7 +168,7 @@ class SessionProvider(DataProvider):
     ) -> list[Bar]:
         self.calls.append((timeframe, start, end))
         self.priorities.append(
-            (timeframe, start, end, background_request_cancellation() is not None)
+            (timeframe, start, end, is_background_request() and request_cancellation() is not None)
         )
         if self.backfill_before is not None and end <= self.backfill_before:
             self.events.append("backfill_request")
