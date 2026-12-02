@@ -820,6 +820,7 @@ def test_comparison_result_is_cached_until_compare_again(
         assert _comparison_table(tab).rowCount() == 2
         assert len(service.calls) == 1
 
+        qtbot.waitUntil(_button(tab, "compareBarSources").isEnabled)
         _button(tab, "compareBarSources").click()
         qtbot.waitUntil(lambda: len(service.calls) == 2)
 
@@ -892,6 +893,7 @@ def test_refresh_provider_bar_replaces_raw_bar_and_invalidates_comparison(
         assert not _button(tab, "refreshProviderBar").isEnabled()
         assert len(service.calls) == 1
 
+        qtbot.waitUntil(_button(tab, "compareBarSources").isEnabled)
         _button(tab, "compareBarSources").click()
         qtbot.waitUntil(lambda: len(service.calls) == 2)
 

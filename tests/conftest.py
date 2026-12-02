@@ -4,11 +4,12 @@ import os
 import sys
 import threading
 import warnings
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 
 import pytest
 from PyQt6.QtCore import qInstallMessageHandler
-from PyQt6.QtWidgets import QApplication
+from PyQt6.QtWidgets import QApplication, QWidget
+from pytestqt.qtbot import QtBot
 
 from data.provider.registry import ProviderRegistry
 from provider_support import startup_registry
@@ -94,6 +95,32 @@ def _extension_guard_reset() -> Iterator[None]:
     _reset_extension_guard()
     yield
     _reset_extension_guard()
+
+
+@pytest.fixture(autouse=True)
+def _main_window_finishes_close_before_deletion(monkeypatch: pytest.MonkeyPatch) -> None:
+    # pytest-qt closes each registered widget and schedules its deletion
+    # before fixture teardown runs. A MainWindow defers its close until its
+    # background threads finish; deleting it sooner destroys the objects
+    # those threads report back to, and their completion is lost.
+    add_widget = QtBot.addWidget
+
+    def add(
+        qtbot: QtBot,
+        widget: QWidget,
+        *,
+        before_close_func: Callable[[QWidget], None] | None = None,
+    ) -> None:
+        controller = sys.modules.get("app.controller")
+        if before_close_func is None and controller is not None and isinstance(widget, controller.MainWindow):
+            def finish_close(window: QWidget) -> None:
+                window.close()
+                qtbot.waitUntil(lambda: window._close_finalized, timeout=5000)  # type: ignore[attr-defined]
+
+            before_close_func = finish_close
+        add_widget(qtbot, widget, before_close_func=before_close_func)
+
+    monkeypatch.setattr(QtBot, "addWidget", add)
 
 
 @pytest.fixture(autouse=True)

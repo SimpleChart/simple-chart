@@ -16,6 +16,7 @@ dependencies = [
     "alpaca-py>=0.44,<0.45",  # official Alpaca market-data SDK; minor-capped while pre-1.0
     "keyring>=25.0",     # sole production store for provider credentials
     "numpy>=1.26",
+    "pandas>=2.2",       # vectorized time-zone conversion in data/session.py and yfinance's tables; yfinance and alpaca-py require it too
 ]
 
 [project.optional-dependencies]
