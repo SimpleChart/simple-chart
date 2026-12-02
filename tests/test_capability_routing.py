@@ -101,7 +101,7 @@ def _module(spec: ProviderSpec, provider: RecordingProvider) -> ModuleType:
         return provider
 
     module = ModuleType(spec.name)
-    module.PROVIDER = replace(spec, factory=factory)
+    setattr(module, "PROVIDER", replace(spec, factory=factory))
     return module
 
 
@@ -138,8 +138,9 @@ def routing_window(
         _module(_spec("profileonly", "Profile Only Data", frozenset({Capability.PROFILE})),
                 providers["profileonly"]),
     ))
+    from data.cache import Cache
     db_path = str(tmp_path / "routing.db")
-    with controller.Cache(db_path, registry=registry) as cache:
+    with Cache(db_path, registry=registry) as cache:
         for symbol in cache.get_watchlist():
             cache.remove_from_watchlist(symbol)
         cache.add_to_watchlist("ACME")
@@ -151,7 +152,7 @@ def routing_window(
     monkeypatch.setattr(window, "_on_fetch_error", lambda message: None)
     monkeypatch.setattr(window, "_render", lambda series, history_complete: None)
     monkeypatch.setattr(controller, "show_warning", lambda parent, title, message: None)
-    window._snapshot_timer.stop()
+    window._quotes._timer.stop()
     window._state.symbol = "ACME"
     try:
         yield window, providers
@@ -175,12 +176,12 @@ def _settings_activate(window: MainWindow, connection_id: str, qtbot: QtBot) -> 
 
     QTimer.singleShot(0, select_connection)
     window._on_application_settings()
-    qtbot.waitUntil(lambda: window._validation_thread is None, timeout=5000)
+    qtbot.waitUntil(lambda: window._provider_session._validation_thread is None, timeout=5000)
 
 
 def _activate(window: MainWindow, connection_id: str, qtbot: QtBot) -> None:
     window._request_provider_activation(connection_id)
-    qtbot.waitUntil(lambda: window._validation_thread is None, timeout=5000)
+    qtbot.waitUntil(lambda: window._provider_session._validation_thread is None, timeout=5000)
 
 
 def test_settings_activates_with_provider_owned_probe(
@@ -212,7 +213,7 @@ def test_capabilities_route_each_production_request_and_attribute_details(
     window._symbol_bar.search.edit("ACME")
     qtbot.waitUntil(lambda: bool(search_results), timeout=5000)
     qtbot.waitUntil(lambda: not window._symbol_details.busy and not window._earnings.busy)
-    qtbot.waitUntil(lambda: window._level1_thread is None and not window._chart_load_tasks)
+    qtbot.waitUntil(lambda: window._quotes._level1_thread is None and not window._chart_load_tasks)
     dialog = window._symbol_details.dialog
     assert dialog is not None
     assert set(atlas.calls) == {(capability, "ACME") for capability in _REFERENCE_CAPABILITIES}
@@ -316,7 +317,7 @@ def test_same_symbol_switch_discards_in_flight_details_earnings_and_name(
     fallback.release.set()
     qtbot.waitUntil(
         lambda: not window._symbol_details.busy and not window._earnings.busy
-        and window._level1_thread is None,
+        and window._quotes._level1_thread is None,
         timeout=5000,
     )
     assert displayed_names and set(displayed_names) == {"Beacon Legal Name"}
@@ -345,7 +346,7 @@ def test_company_name_retries_when_switching_back_to_a_cancelled_connection(
     _activate(window, "beacon", qtbot)
     _activate(window, "atlas", qtbot)
     atlas.release.set()
-    qtbot.waitUntil(lambda: window._level1_thread is None)
+    qtbot.waitUntil(lambda: window._quotes._level1_thread is None)
     assert "Atlas Legal Name" in window._app_header._quote_label.text()
     assert atlas.calls.count((Capability.COMPANY_NAME, "ACME")) == 2
 

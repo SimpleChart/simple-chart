@@ -8,7 +8,7 @@ try {
         throw "GUI launcher missing. Run setup.bat to install Simple Chart first."
     }
     if (-not (Test-Path -LiteralPath $IconPath -PathType Leaf)) {
-        throw "Shortcut icon missing. Restore assets\simple-chart.ico and rerun setup.bat."
+        throw "Shortcut icon missing. Restore assets\simple-chart-light.ico and rerun setup.bat."
     }
     if ([string]::IsNullOrWhiteSpace($DesktopPath) -or
         -not (Test-Path -LiteralPath $DesktopPath -PathType Container)) {

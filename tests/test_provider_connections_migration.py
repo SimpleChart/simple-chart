@@ -27,7 +27,7 @@ from ui_text import capture_message_dialogs
 
 _SERVICE = "simplechart.provider-credentials"
 _PAPER, _LIVE = (template.connection_id for template in ALPACA.connections)
-_PRE_P3_SCHEMA = Path(__file__).parent / "fixtures" / "pre_p3_schema.sql"
+_LEGACY_SCHEMA = Path(__file__).parent / "fixtures" / "legacy_provider_schema.sql"
 
 
 class _Keyring:
@@ -49,7 +49,7 @@ class _Keyring:
 
 def _legacy_database(path: Path, keyring: _Keyring) -> None:
     with closing(sqlite3.connect(path)) as database, database:
-        database.executescript(_PRE_P3_SCHEMA.read_text())
+        database.executescript(_LEGACY_SCHEMA.read_text())
         database.executemany(
             "INSERT INTO provider_connections VALUES (?, ?, ?, ?, ?, ?)",
             [
@@ -77,7 +77,7 @@ def test_legacy_connections_migrate_once_with_original_credentials(tmp_path: Pat
         return YAHOO.factory(connection, None)
 
     module = ModuleType("legacy_alpaca")
-    module.PROVIDER = replace(ALPACA, factory=create, required_modules=())
+    setattr(module, "PROVIDER", replace(ALPACA, factory=create, required_modules=()))
     registry = discover_providers(("providers.yahoo", module))
     path = tmp_path / "legacy.db"
     keyring = _Keyring()
@@ -180,13 +180,13 @@ def test_skipped_providers_row_cannot_be_claimed_by_another_provider(tmp_path: P
     path = tmp_path / "legacy.db"
     _legacy_database(path, _Keyring())
     source = ModuleType("new_provider_with_colliding_id")
-    source.PROVIDER = replace(
+    setattr(source, "PROVIDER", replace(
         ALPACA,
         name=_PAPER,
         connections=(ConnectionTemplate(_PAPER, "Different provider"),),
         namespaces=(NamespaceSpec(_PAPER, "Different provider", (), False),),
         required_modules=(),
-    )
+    ))
     registry = discover_providers(("providers.yahoo", source))
     with Cache(str(path), registry=registry) as cache:
         assert cache.get_provider_connection(_PAPER) is None
@@ -207,7 +207,7 @@ def test_skipped_providers_row_cannot_be_claimed_by_another_provider(tmp_path: P
 @pytest.fixture
 def other_registry() -> ProviderRegistry:
     source = ModuleType("test_source")
-    source.PROVIDER = ProviderSpec(
+    setattr(source, "PROVIDER", ProviderSpec(
         name="testsource",
         display_name="Test Source",
         connections=(ConnectionTemplate("testsource-work", "Test Connection"),),
@@ -216,7 +216,7 @@ def other_registry() -> ProviderRegistry:
         factory=YAHOO.factory,
         credential_fields=(CredentialField("token", "Access token"),),
         option_fields=(OptionField("tier", "Access tier", (("slow", "Basic"), ("fast", "Fast")), "slow"),),
-    )
+    ))
     return discover_providers(("providers.yahoo", source))
 
 

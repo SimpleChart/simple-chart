@@ -22,7 +22,7 @@ from simplechart.api import ChartExtension, PeriodUnit, get_extension, register_
 from simplechart.extensions import _guard, _registry
 from simplechart.plugins import load_plugin_directory
 from test_basis_change import (
-    ET, _FixedDateTime, _SYMBOL, _YAHOO, _at, _isolated_finplot_windows,  # noqa: F401
+    ET, _FixedDateTime, _SYMBOL, _YAHOO, _at,
     _ms, _show, _window,
 )
 from test_day_based_indicators_integration import (
@@ -125,7 +125,7 @@ def test_user_days_declaration_drives_reference_window_lookback_and_reference_on
     displayed = window._current_series
     assert request is not None and displayed is not None
     assert request.lookback_bars == 0
-    assert window._extension_lookback_bars(_SYMBOL, Timeframe.DAILY) == 10_000
+    assert window._extensions.lookback_bars_for(_SYMBOL, Timeframe.DAILY) == 10_000
     assert renders[0] == (timeframe == Timeframe.WEEKLY, True)
     assert any(tf == Timeframe.DAILY and start == source.floor for tf, start, _ in source.calls)
     references = window._cache.get_bars(
@@ -244,7 +244,7 @@ def _assert_declaration_isolated(
         for i in range(INITIAL_VISIBLE_BARS + 17)
     ]
     series = OHLCVSeries(_SYMBOL, Timeframe.MIN5, bars)
-    window._state.symbol = window._loaded_symbol = series.symbol
+    window._state.symbol = window._extensions.loaded_symbol = series.symbol
     window._state.timeframe = series.timeframe
     window._state.extensions = [
         ChartExtensionState(_FAULT, {"period": 99}), ChartExtensionState(_BARS, {"period": 17}),
@@ -297,7 +297,7 @@ def test_junk_declarations_disable_only_the_faulting_extension(
             window._state.extensions.clear()
             window._reload_extensions(draw_bars=False)
             QApplication.processEvents()
-            assert not window._extension_cleanup_scheduled
+            assert not window._extensions._cleanup_scheduled
             for dialog in _notice_dialogs(window):
                 dialog.close()
             window._current_series = None
@@ -348,9 +348,9 @@ def test_valid_lookbacks_keep_their_sizing_and_deferral(
     register_extension(LookbackProbe)
     window = _window(qtbot, tmp_path / "chart.db", monkeypatch, _LimitedDailySource(None))
     timeframe = Timeframe.MIN5
-    window._loaded_symbol = _SYMBOL
+    window._extensions.loaded_symbol = _SYMBOL
     window._state.extensions = [ChartExtensionState(_FAULT, {"period": 3})]
-    assert window._extension_lookback_bars(_SYMBOL, timeframe) == bars
+    assert window._extensions.lookback_bars_for(_SYMBOL, timeframe) == bars
     series = OHLCVSeries(_SYMBOL, timeframe, [_price_bar(_at(date(2026, 10, 26), 9, 30), 100)])
     runtime = window._extension_runtime
     assert bool(runtime.render_all(series, history_complete=False)) == (periods == 0)
@@ -420,7 +420,7 @@ def test_paged_5m_keeps_all_waiting_instances_when_the_short_one_renders(
     def create_provider(_connection: ProviderConnection, _store: CredentialStore) -> _GatedPagedProvider:
         return provider
 
-    monkeypatch.setattr(controller.ProviderRegistry, "create_provider", staticmethod(create_provider))
+    monkeypatch.setattr(ProviderRegistry, "create_provider", staticmethod(create_provider))
     window._state.symbol = "XBI"
     window._state.timeframe = Timeframe.MIN5
     def probe_keys() -> set[str]:

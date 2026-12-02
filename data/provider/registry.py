@@ -4,7 +4,7 @@ import logging
 import pkgutil
 import re
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from importlib import import_module
 from itertools import chain, product
 from types import MappingProxyType, ModuleType
@@ -49,10 +49,19 @@ class ProviderAvailability:
 class ProviderRegistry:
     providers: Mapping[str, ProviderSpec]
     _connections: Mapping[str, tuple[ProviderSpec, ConnectionTemplate]]
+    _namespaces: Mapping[str, tuple[ProviderSpec, NamespaceSpec]] = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "providers", MappingProxyType(dict(self.providers)))
-        object.__setattr__(self, "_connections", MappingProxyType(dict(self._connections)))
+        providers = MappingProxyType(dict(self.providers))
+        connections = MappingProxyType(dict(self._connections))
+        namespaces = MappingProxyType({
+            entry.namespace: (spec, entry)
+            for spec in providers.values()
+            for entry in spec.namespaces
+        })
+        object.__setattr__(self, "providers", providers)
+        object.__setattr__(self, "_connections", connections)
+        object.__setattr__(self, "_namespaces", namespaces)
 
     def connection_template(self, connection_id: str) -> tuple[ProviderSpec, ConnectionTemplate]:
         registered = self._connections.get(connection_id)
@@ -73,13 +82,8 @@ class ProviderRegistry:
         return self.fallback_provider.connections[0].connection_id
 
     def namespace_label(self, namespace: str) -> str:
-        return next(
-            (
-                entry.label for spec in self.providers.values() for entry in spec.namespaces
-                if entry.namespace == namespace
-            ),
-            namespace,
-        )
+        entry = self._namespaces.get(namespace)
+        return namespace if entry is None else entry[1].label
 
     def aggregator(self, connection: ProviderConnection, provider: DataProvider) -> Aggregator:
         from data.aggregator import Aggregator
@@ -88,10 +92,8 @@ class ProviderRegistry:
         return Aggregator(provider, spec.trading_hours)
 
     def trading_hours_for_namespace(self, namespace: str, symbol: str) -> TradingHours | None:
-        for spec in self.providers.values():
-            if any(entry.namespace == namespace for entry in spec.namespaces):
-                return spec.trading_hours(symbol)
-        return None
+        entry = self._namespaces.get(namespace)
+        return None if entry is None else entry[0].trading_hours(symbol)
 
     @property
     def legacy_dividend_adjusted_namespaces(self) -> dict[str, tuple[Timeframe, ...] | None]:
@@ -333,25 +335,39 @@ def _validate_spec(value: object) -> ProviderSpec:
     ):
         raise ValueError("Invalid legacy dividend-adjusted timeframes.")
 
+    fields = _validate_credential_fields(value.credential_fields)
+    choices = _validate_option_fields(value.option_fields, fields)
+    _validate_namespaces(value, choices)
+    _validate_connections(value, choices)
+    return value
+
+
+def _validate_credential_fields(credential_fields: tuple[CredentialField, ...]) -> set[str]:
     fields: set[str] = set()
-    for field in value.credential_fields:
+    for field_spec in credential_fields:
         if (
-            type(field) is not CredentialField
-            or not _text(field.label)
-            or not _text(field.key)
-            or not _FIELD_KEY.fullmatch(field.key)
-            or field.key in fields
+            type(field_spec) is not CredentialField
+            or not _text(field_spec.label)
+            or not _text(field_spec.key)
+            or not _FIELD_KEY.fullmatch(field_spec.key)
+            or field_spec.key in fields
         ):
             raise ValueError("Invalid credential field.")
-        fields.add(field.key)
+        fields.add(field_spec.key)
+    return fields
 
+
+def _validate_option_fields(
+    option_fields: tuple[OptionField, ...],
+    used_keys: set[str],
+) -> dict[str, dict[str, str]]:
     choices: dict[str, dict[str, str]] = {}
-    for option in value.option_fields:
+    for option in option_fields:
         if (
             type(option) is not OptionField
             or not _text(option.label)
             or not _text(option.key)
-            or option.key in fields
+            or option.key in used_keys
             or type(option.user_editable) is not bool
             or not _string_pairs(option.choices)
             or not _text(option.default)
@@ -360,28 +376,39 @@ def _validate_spec(value: object) -> ProviderSpec:
         option_choices = dict(option.choices)
         if len(option_choices) != len(option.choices) or option.default not in option_choices:
             raise ValueError("Invalid option choices.")
-        fields.add(option.key)
+        used_keys.add(option.key)
         choices[option.key] = option_choices
+    return choices
 
+
+def _validate_namespaces(
+    spec: ProviderSpec,
+    choices: Mapping[str, Mapping[str, str]],
+) -> None:
     namespace_ids: set[str] = set()
-    for namespace in value.namespaces:
+    for namespace in spec.namespaces:
         if (
             type(namespace) is not NamespaceSpec
-            or not _qualified(namespace.namespace, value.name, ":")
+            or not _qualified(namespace.namespace, spec.name, ":")
             or namespace.namespace in namespace_ids
             or not _text(namespace.label)
             or type(namespace.comparable) is not bool
             or not _valid_options(namespace.options, choices)
-            or (len(value.namespaces) == 1 and namespace.options)
+            or (len(spec.namespaces) == 1 and namespace.options)
         ):
             raise ValueError("Invalid cache namespace.")
         namespace_ids.add(namespace.namespace)
 
+
+def _validate_connections(
+    spec: ProviderSpec,
+    choices: Mapping[str, Mapping[str, str]],
+) -> None:
     connection_ids: set[str] = set()
-    for template in value.connections:
+    for template in spec.connections:
         if (
             type(template) is not ConnectionTemplate
-            or not _qualified(template.connection_id, value.name, "-")
+            or not _qualified(template.connection_id, spec.name, "-")
             or template.connection_id.startswith(AVAILABILITY_PROBE_PREFIX)
             or template.connection_id in connection_ids
             or not _text(template.display_name)
@@ -393,9 +420,8 @@ def _validate_spec(value: object) -> ProviderSpec:
         values = ((fixed[key],) if key in fixed else choices[key] for key in choices)
         for combination in product(*values):
             options = dict(zip(choices, combination, strict=True))
-            if sum(_matches_options(namespace, options) for namespace in value.namespaces) != 1:
+            if sum(_matches_options(namespace, options) for namespace in spec.namespaces) != 1:
                 raise ValueError("Connection options must select exactly one cache namespace.")
-    return value
 
 
 def _valid_options(

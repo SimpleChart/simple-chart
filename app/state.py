@@ -9,8 +9,8 @@ with the app. No other layer holds chart state directly. This makes it
 straightforward to reason about what is on screen at any point: just
 inspect the State object.
 
-State is intentionally a plain dataclass with no methods. Logic belongs
-in the controller; this is just a container.
+State is a plain dataclass container with small lookup helpers. Workflow
+logic belongs in the controller and runtime layers.
 """
 
 from dataclasses import dataclass, field
@@ -55,8 +55,8 @@ class State:
     extensions  — ordered list of active extension instances; order
                   determines draw order on the chart
 
-    symbol and timeframe start as None — the app shows an empty chart
-    until the user enters a symbol.
+    symbol starts as None (no chart loaded yet) and timeframe defaults to
+    Timeframe.DAILY.
     """
 
     symbol:     str | None = None

@@ -3,6 +3,7 @@ import subprocess
 import sys
 from dataclasses import FrozenInstanceError, replace
 from types import ModuleType
+from typing import Any, cast
 
 import pytest
 
@@ -50,7 +51,7 @@ def test_discovery_seals_registry_and_discards_failed_module(
 
     def broken_import() -> ModuleType:
         module = ModuleType("broken")
-        module.PROVIDER = replace(PROVIDER, name="broken")
+        setattr(module, "PROVIDER", replace(PROVIDER, name="broken"))
         raise RuntimeError("unlabelled-failure-sentinel")
 
     original_import = importlib.import_module
@@ -90,10 +91,10 @@ def test_discovery_skips_invalid_declarations(violation: str) -> None:
     paper, live = PROVIDER.connections
     iex, delayed, sip = PROVIDER.namespaces
     environment, feed = PROVIDER.option_fields
-    changes = {
+    changes: dict[str, dict[str, Any]] = {
         "free_text": {"option_fields": (environment, replace(feed, choices=()))},
         "mutable_choices": {
-            "option_fields": (environment, replace(feed, choices=list(feed.choices))),
+            "option_fields": (environment, replace(feed, choices=cast(Any, list(feed.choices)))),
         },
         "duplicate_id": {"connections": (paper, replace(live, connection_id=paper.connection_id))},
         "foreign_id": {"connections": (replace(paper, connection_id="yfinance"), live)},
@@ -111,7 +112,7 @@ def test_discovery_skips_invalid_declarations(violation: str) -> None:
             ),
         },
     }
-    invalid.PROVIDER = replace(PROVIDER, **changes[violation])
+    setattr(invalid, "PROVIDER", replace(PROVIDER, **changes[violation]))
     notices: list[str] = []
 
     registry = discover_providers(
@@ -127,7 +128,7 @@ def test_invalid_fallback_fails_with_fixed_error() -> None:
     from providers.yahoo import PROVIDER
 
     invalid = ModuleType("invalid")
-    invalid.PROVIDER = replace(PROVIDER, capabilities=frozenset())
+    setattr(invalid, "PROVIDER", replace(PROVIDER, capabilities=frozenset()))
     with pytest.raises(ProviderConfigurationError) as raised:
         discover_providers((invalid,), notify=lambda _notice: None)
     assert str(raised.value) == "The fallback data provider is unavailable."
@@ -187,7 +188,7 @@ def test_discovery_scopes_matching_credential_fields_to_each_provider() -> None:
     modules = []
     for name in ("first", "second"):
         module = ModuleType(name)
-        module.PROVIDER = replace(
+        setattr(module, "PROVIDER", replace(
             PROVIDER,
             name=name,
             display_name=name.title(),
@@ -197,7 +198,7 @@ def test_discovery_scopes_matching_credential_fields_to_each_provider() -> None:
             option_fields=(),
             required_modules=(),
             factory=factory,
-        )
+        ))
         modules.append(module)
     registry = discover_providers(("providers.yahoo", *modules))
     backend = _FakeKeyring()

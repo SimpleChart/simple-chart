@@ -6,13 +6,13 @@ from typing import Any
 
 import pytest
 
-import app.controller as controller_module
-from app.controller import (
-    _ChartLoadCancelled,
-    _fetch_and_cache_bars,
-    _fetch_bar_range,
-)
+from data import bar_sync
 from data.aggregator import Aggregator
+from data.bar_sync import (
+    SyncCancelled as _ChartLoadCancelled,
+    fetch_and_cache_bars as _fetch_and_cache_bars,
+    fetch_bar_range as _fetch_bar_range,
+)
 from data.cache import Cache
 from data.models import Bar, Level1Quote, MarketSnapshot, Timeframe
 from data.trading_hours import US_EQUITY
@@ -115,7 +115,7 @@ def test_cold_paged_range_fetches_chunks_newest_first_and_covers_exactly(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _SubmissionSpy.submitted = []
-    monkeypatch.setattr(controller_module, "ThreadPoolExecutor", _SubmissionSpy)
+    monkeypatch.setattr(bar_sync, "ThreadPoolExecutor", _SubmissionSpy)
     provider = PagedProvider()
     aggregator = Aggregator(provider)
     start = _END - timedelta(days=100, hours=3)
@@ -375,7 +375,7 @@ def test_cancelled_background_chunks_count_as_cancellation_not_failure(
         cancellation.set()
         raise RequestCancelledError
 
-    provider.fetch_bars = fetch  # type: ignore[method-assign]
+    provider.fetch_bars = fetch  # type: ignore[method-assign,assignment]
 
     with Cache(str(tmp_path / "test.db"), registry=startup_registry()) as cache:
         with background_requests(cancellation):
@@ -398,7 +398,7 @@ def test_chunk_tasks_inherit_the_callers_request_priority(tmp_path: Path) -> Non
         seen.append(background_request_cancellation() is not None)
         return original_fetch(symbol, timeframe, chunk_start, chunk_end)
 
-    provider.fetch_bars = fetch  # type: ignore[method-assign]
+    provider.fetch_bars = fetch  # type: ignore[method-assign,assignment]
     start = _END - timedelta(days=100)
 
     with Cache(str(tmp_path / "test.db"), registry=startup_registry()) as cache:

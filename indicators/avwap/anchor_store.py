@@ -1,7 +1,6 @@
 from typing import Any
 
-from indicators.avwap import avwap_anchor_key
-from indicators.avwap.models import AnchorRecord
+from indicators.avwap.models import AnchorRecord, avwap_anchor_key
 from simplechart.api import (
     ChartExtensionMutation,
     ChartExtensionStoreContext,

@@ -194,5 +194,5 @@ def test_data_layer_has_no_provider_implementation_imports() -> None:
             elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
                 modules = [node.module]
             if any(module.split(".")[0] in forbidden for module in modules):
-                violations.append(f"{path.relative_to(_ROOT)}:{node.lineno} imports {modules}")
+                violations.append(f"{path.relative_to(_ROOT)}:{getattr(node, 'lineno', 0)} imports {modules}")
     assert not violations, "\n".join(violations)

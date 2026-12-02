@@ -11,6 +11,7 @@ from enum import Enum
 from statistics import median
 
 from data.models import Bar, Timeframe
+from data.timestamps import datetime_to_ms
 
 
 @dataclass(frozen=True)
@@ -144,4 +145,4 @@ def _has_positive_prices(cached: Bar, fetched: Bar) -> bool:
 
 
 def _ms(bar: Bar) -> int:
-    return int(bar.timestamp.timestamp() * 1000)
+    return datetime_to_ms(bar.timestamp)

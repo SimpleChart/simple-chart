@@ -33,7 +33,10 @@ class FillBetweenItem(QGraphicsItem):
         self._view_changed()
 
     def disconnect_view(self) -> None:
-        self._viewbox.sigRangeChanged.disconnect(self._view_changed)
+        try:
+            self._viewbox.sigRangeChanged.disconnect(self._view_changed)
+        except (TypeError, RuntimeError):
+            pass
 
     def set_fill(self, fill: FillBetweenRender, times: np.ndarray | None) -> None:
         count = len(times) if times is not None else len(fill.first)

@@ -1,8 +1,8 @@
 """
 Theme wiring: the saved theme reaches the application stylesheet, palette and
 chart at MainWindow startup, the Settings dropdown saves the choice, and a
-broken user theme is announced instead of crashing (docs/agentic-projects/
-theming.md). Uses the live-refresh window harness.
+broken user theme is announced instead of crashing. Uses the live-refresh
+window harness.
 """
 
 from pathlib import Path
@@ -23,7 +23,6 @@ from data.provider import ProviderAvailability
 from data.provider.credentials import UnavailableCredentialStore
 from simplechart.extensions._guard import take_notices
 from test_basis_change import (  # noqa: F401  (fixture)
-    _isolated_finplot_windows,
     _show,
     _window,
 )
@@ -70,7 +69,9 @@ def test_saved_dark_theme_reaches_the_stylesheet_palette_and_chart(
     app = QApplication.instance()
     assert isinstance(app, QApplication)
     app.setStyleSheet("")  # a stylesheet hides the base style's name
-    original_style = app.style().objectName()
+    initial_style = app.style()
+    assert initial_style is not None
+    original_style = initial_style.objectName()
     app.setStyle("Windows")  # offscreen already defaults to fusion
     try:
         window = _window_with_theme(qtbot, tmp_path, monkeypatch, "Dark")
@@ -79,12 +80,14 @@ def test_saved_dark_theme_reaches_the_stylesheet_palette_and_chart(
         assert active_colors()["success"] in window._data_source_status._source_dot.styleSheet()
         assert "#16181d" in app.styleSheet()
         app.setStyleSheet("")  # a stylesheet hides the base style's name
-        assert app.style().objectName() == "fusion"
+        dark_style = app.style()
+        assert dark_style is not None and dark_style.objectName() == "fusion"
     finally:
         app.setStyleSheet("")
         app.setStyle(original_style)
     app.setStyleSheet("")  # a stylesheet hides the base style's name
-    assert app.style().objectName() == "fusion"
+    restored_style = app.style()
+    assert restored_style is not None and restored_style.objectName() == "fusion"
     assert app.palette().color(QPalette.ColorRole.Window) == QColor("#16181d")
     assert app.palette().color(QPalette.ColorRole.WindowText) == QColor("#d1d4dc")
     assert app.palette().color(QPalette.ColorRole.Mid) == QColor("#3a3f4b")
@@ -108,13 +111,16 @@ def test_light_keeps_the_platform_style_and_palette(
     app = QApplication.instance()
     assert isinstance(app, QApplication)
     app.setStyleSheet("")  # a stylesheet hides the base style's name
-    style, palette = app.style().objectName(), app.palette()
+    initial_style = app.style()
+    assert initial_style is not None
+    style, palette = initial_style.objectName(), app.palette()
 
     window = _window_with_theme(qtbot, tmp_path, monkeypatch, None)
 
     assert "#ffffff" in app.styleSheet()
     app.setStyleSheet("")
-    assert app.style().objectName() == style
+    after_style = app.style()
+    assert after_style is not None and after_style.objectName() == style
     assert app.palette() == palette
     assert window._chart.plot_manager._colors.background == "#ffffff"
 

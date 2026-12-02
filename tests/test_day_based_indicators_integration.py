@@ -13,6 +13,7 @@ import indicators.rsi  # noqa: F401
 import indicators.sma  # noqa: F401
 from app.controller import MainWindow
 from app.state import ChartExtensionState
+from data import history_policy
 from data.aggregator import Aggregator
 from data.models import Bar, OHLCVSeries, Timeframe
 from data.trading_hours import US_EQUITY
@@ -25,13 +26,11 @@ from test_basis_change import (  # noqa: F401  (fixture)
     _AdjustedSource,
     _at,
     _FixedDateTime,
-    _isolated_finplot_windows,
     _ms,
     _settled,
     _show,
     _window,
 )
-from test_live_refresh import _production_refresh
 from test_older_history import _FLOOR, _FlooredSource, _alpaca_window
 
 _NAMES = ("sma", "ema", "rsi")
@@ -200,7 +199,7 @@ def test_sma_200_renders_on_view_only_request_and_avwap_still_loads_older_histor
     window = _alpaca_window(qtbot, tmp_path / "chart.db", monkeypatch, source)
     timeframe = Timeframe.MIN5
     # Leave history that an on-demand AVWAP request can reach within its cap.
-    monkeypatch.setattr(controller, "_DEFAULT_LOOKBACK_DAYS", 120)
+    monkeypatch.setattr(history_policy, "DEFAULT_LOOKBACK_DAYS", 120)
     params = get_extension("sma").default_params() | {"days": 200, "smooth_intraday": False}
     monkeypatch.setattr(controller, "INITIAL_EXTENSIONS", [("sma", params)])
     plots = _capture_plots(window, monkeypatch)
@@ -221,8 +220,8 @@ def test_sma_200_renders_on_view_only_request_and_avwap_still_loads_older_histor
     request = window._current_chart_request
     assert request is not None
     now = _FixedDateTime.now(tz=UTC)
-    floor = controller._history_start(timeframe, window._selected_route.aggregator, now, US_EQUITY)
-    expected_start = controller._recent_history_start(timeframe, floor, now, 0, hours=US_EQUITY)
+    floor = history_policy.history_start(timeframe, window._selected_route.aggregator, now, US_EQUITY)
+    expected_start = history_policy.recent_history_start(timeframe, floor, now, 0, hours=US_EQUITY)
     first_request = next(start for tf, start, _ in source.calls if tf == timeframe)
     assert (request.lookback_bars, first_request) == (0, expected_start)
     [(last_bar, pending, last_value)] = recent
@@ -230,7 +229,7 @@ def test_sma_200_renders_on_view_only_request_and_avwap_still_loads_older_histor
     prior = [
         bar.close for bar in window._cache.get_bars(
             request.cache_namespace, _SYMBOL, Timeframe.DAILY,
-            _ms(controller._DAILY_HISTORY_START), _ms(now),
+            _ms(history_policy.DAILY_HISTORY_START), _ms(now),
         )
         if bar.timestamp.date() < last_bar.timestamp.astimezone(ET).date()
     ]
@@ -269,6 +268,7 @@ class _LateDailySource(_AdjustedSource):
         return bars
 
 
+@pytest.mark.live_polling
 def test_daily_reference_arrival_on_live_poll_redraws_unchanged_candles(
     qtbot: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -276,7 +276,6 @@ def test_daily_reference_arrival_on_live_poll_redraws_unchanged_candles(
     window = _window(qtbot, tmp_path / "chart.db", monkeypatch, source)
     now = _at(date(2026, 10, 26), 10, 30)
     monkeypatch.setattr(_FixedDateTime, "frozen", now)
-    monkeypatch.setattr(MainWindow, "_refresh_live_bars", _production_refresh)
     plots = _capture_plots(window, monkeypatch)
     candles = _show(qtbot, window, Timeframe.MIN5)
     _configure(window, 3)
@@ -288,7 +287,7 @@ def test_daily_reference_arrival_on_live_poll_redraws_unchanged_candles(
 
     # The reference feed's coverage is still behind its missing session.
     window._cache.replace_bar_fetch_coverage(
-        _YAHOO, _SYMBOL, Timeframe.DAILY, _ms(controller._DAILY_HISTORY_START),
+        _YAHOO, _SYMBOL, Timeframe.DAILY, _ms(history_policy.DAILY_HISTORY_START),
         _ms(_at(source.missing_day - timedelta(days=1), 16, 5)),
     )
     source.include_missing_day = True
@@ -374,6 +373,7 @@ class _LiveWeeklyReferenceSource(_LimitedDailySource):
         return bars
 
 
+@pytest.mark.live_polling
 def test_weekly_live_poll_redraws_when_only_the_partial_daily_reference_changes(
     qtbot: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -382,7 +382,6 @@ def test_weekly_live_poll_redraws_when_only_the_partial_daily_reference_changes(
     today = date(2026, 10, 26)
     now = _at(today, 10, 30)
     monkeypatch.setattr(_FixedDateTime, "frozen", now)
-    monkeypatch.setattr(MainWindow, "_refresh_live_bars", _production_refresh)
     plots = _capture_plots(window, monkeypatch)
     candles = _show(qtbot, window, Timeframe.WEEKLY)
     _configure(window, 3)

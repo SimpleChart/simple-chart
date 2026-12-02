@@ -111,8 +111,8 @@ def provider_window(
     monkeypatch.setattr(controller, "initialize_keyring_credential_store", initialize)
     monkeypatch.setattr(yahoo.YFinanceProvider, "fetch_bars", fetch_bars)
     monkeypatch.setattr(yahoo.YFinanceProvider, "fetch_snapshots", fetch_snapshots)
-    monkeypatch.setattr(yahoo.yf, "Ticker", TickerFixture)
-    monkeypatch.setattr(yahoo.yf, "Search", SearchFixture)
+    monkeypatch.setattr(getattr(yahoo, "yf"), "Ticker", TickerFixture)
+    monkeypatch.setattr(getattr(yahoo, "yf"), "Search", SearchFixture)
     messages = capture_message_dialogs(monkeypatch)
     window = MainWindow(str(tmp_path / "chart.db"), provider_registry=registry)
     try:
@@ -142,7 +142,9 @@ def _save_and_activate(window: MainWindow, token: str, qtbot: QtBot) -> None:
             fields[0].setText(token)
             buttons = dialog.findChild(QDialogButtonBox)
             assert buttons is not None
-            buttons.button(QDialogButtonBox.StandardButton.Save).click()
+            save_button = buttons.button(QDialogButtonBox.StandardButton.Save)
+            assert save_button is not None
+            save_button.click()
             assert fields[0].text() == ""
         finally:
             if dialog.isVisible():
@@ -157,13 +159,16 @@ def _save_and_activate(window: MainWindow, token: str, qtbot: QtBot) -> None:
             rows = table.findItems(_CONNECTION_LABEL, Qt.MatchFlag.MatchExactly)
             assert len(rows) == 1
             row = rows[0].row()
-            assert table.item(row, 3).text() == "Not configured"
+            status_item = table.item(row, 3)
+            assert status_item is not None and status_item.text() == "Not configured"
             configure_button = dialog.findChild(QPushButton, f"configure_{_CONNECTION_ID}")
             assert configure_button is not None and configure_button.isEnabled()
             QTimer.singleShot(0, configure)
             configure_button.click()
-            assert table.item(row, 2).text() == "Pro"
-            assert table.item(row, 3).text() == "Stored"
+            plan_item = table.item(row, 2)
+            updated_status = table.item(row, 3)
+            assert plan_item is not None and plan_item.text() == "Pro"
+            assert updated_status is not None and updated_status.text() == "Stored"
 
             index = dialog._active_source.findData(_CONNECTION_ID)
             assert index >= 0
@@ -171,7 +176,9 @@ def _save_and_activate(window: MainWindow, token: str, qtbot: QtBot) -> None:
             dialog._active_source.activated.emit(index)
             buttons = dialog.findChild(QDialogButtonBox)
             assert buttons is not None
-            buttons.button(QDialogButtonBox.StandardButton.Ok).click()
+            ok_button = buttons.button(QDialogButtonBox.StandardButton.Ok)
+            assert ok_button is not None
+            ok_button.click()
         finally:
             if dialog.isVisible():
                 dialog.reject()
@@ -180,7 +187,10 @@ def _save_and_activate(window: MainWindow, token: str, qtbot: QtBot) -> None:
     assert settings_button is not None
     QTimer.singleShot(0, settings)
     settings_button.click()
-    qtbot.waitUntil(lambda: window._validation_thread is None and window._pending_route is None)
+    qtbot.waitUntil(
+        lambda: window._provider_session._validation_thread is None
+        and window._provider_session._pending_route is None
+    )
 
 
 def _assert_no_credential_output(

@@ -174,7 +174,7 @@ def test_create_provider_injects_connection_and_credentials() -> None:
         return YFinanceProvider()
 
     module = ModuleType("test_alpaca_provider")
-    module.PROVIDER = replace(ALPACA_PROVIDER, factory=factory)
+    setattr(module, "PROVIDER", replace(ALPACA_PROVIDER, factory=factory))
     registry = discover_providers(("providers.yahoo", module))
 
     provider = registry.create_provider(connection, store)

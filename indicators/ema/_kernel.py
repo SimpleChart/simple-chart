@@ -39,23 +39,27 @@ def ema(closes: np.ndarray, period: int) -> np.ndarray:
         Array of the same length as closes. First (period - 1) values are NaN.
     """
     n: int = len(closes)
-    result: np.ndarray = np.full(n, np.nan)
-
     if period < 1 or period > n:
-        return result
+        return np.full(n, np.nan)
 
     k: float = 2.0 / (period + 1)
     one_minus_k: float = 1.0 - k
+    close_list: list[float] = closes.astype(float, copy=False).tolist()
 
-    # Seed: SMA of the first `period` bars.
+    # Seed: SMA of the first `period` bars (np.mean keeps pairwise summation
+    # bit-exact with NumPy references).
     seed: float = float(np.mean(closes[:period]))
-    result[period - 1] = seed
 
-    # Iterate from the bar after the seed onward.
+    nan: float = float("nan")
+    out: list[float] = [nan] * n
+    out[period - 1] = seed
+
+    # Iterate from the bar after the seed onward over plain Python lists so
+    # mypyc avoids per-element NumPy scalar boxing/unboxing.
     prev: float = seed
     for i in range(period, n):
-        current: float = float(closes[i]) * k + prev * one_minus_k
-        result[i] = current
+        current: float = close_list[i] * k + prev * one_minus_k
+        out[i] = current
         prev = current
 
-    return result
+    return np.asarray(out, dtype=float)

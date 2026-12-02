@@ -58,14 +58,15 @@ class AppHeader(QFrame):
         self._quote_label.setToolTip(f"<p>Next earnings source: {escape(source)}. Dates may change.</p>")
 
     def set_earnings_date(self, date_text: str, *, highlight: bool = False) -> None:
+        safe_text = escape(date_text)
         if highlight:
             colors = active_colors()
-            date_text = (
+            safe_text = (
                 f'<span style="background-color: {colors["earnings_highlight"]}; '
                 f'color: {colors["earnings_highlight_text"]};">'
-                f"{date_text}</span>"
+                f"{safe_text}</span>"
             )
-        self._earnings_html = _field("Next earnings", date_text)
+        self._earnings_html = _field("Next earnings", safe_text)
         self._render_quote_strip()
 
     def set_symbol(self, symbol: str) -> None:

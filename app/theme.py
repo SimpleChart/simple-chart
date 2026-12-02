@@ -87,6 +87,12 @@ def _luminance(color: str) -> float:
     return 0.2126 * r + 0.7152 * g + 0.0722 * b
 
 
+def contrast_text(color: str) -> str:
+    """Return '#ffffff' or '#000000' for whichever gives higher contrast on color."""
+    lum = _luminance(color)
+    return "#ffffff" if 1.05 / (lum + 0.05) > (lum + 0.05) / 0.05 else "#000000"
+
+
 def _resolve(spec: _Spec) -> Theme:
     colors = dict(spec.base)
     for key, value in spec.base.items():
@@ -97,8 +103,7 @@ def _resolve(spec: _Spec) -> Theme:
             down = max(0.0, lightness - _STEP * step)
             colors[f"{key}_lighten_{step}"] = _hex(*colorsys.hls_to_rgb(h, up, s)) + alpha
             colors[f"{key}_darken_{step}"] = _hex(*colorsys.hls_to_rgb(h, down, s)) + alpha
-        lum = _luminance(value)
-        colors[f"{key}_text"] = "#ffffff" if 1.05 / (lum + 0.05) > (lum + 0.05) / 0.05 else "#000000"
+        colors[f"{key}_text"] = contrast_text(value)
     fg, bg = _rgb(spec.base["foreground"]), _rgb(spec.base["background"])
     colors["foreground_muted"] = _hex(*(0.6 * f + 0.4 * b for f, b in zip(fg, bg, strict=True)))
     for key, value in spec.variables.items():

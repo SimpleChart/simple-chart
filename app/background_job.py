@@ -20,6 +20,7 @@ class _JobThread(QThread):
         self.cancellation = Event()
         self.result: object = None
         self.failed = False
+        self.error_message: str | None = None
 
     def run(self) -> None:
         try:
@@ -27,7 +28,7 @@ class _JobThread(QThread):
         except Exception as exc:
             self.failed = True
             if not self.cancellation.is_set():
-                report_error(_LOGGER, exc, self._context)
+                self.error_message = report_error(_LOGGER, exc, self._context)
 
 
 class LatestJob(QObject):
@@ -35,13 +36,14 @@ class LatestJob(QObject):
 
     succeeded = pyqtSignal(object)
     failed = pyqtSignal()
+    failed_message = pyqtSignal(str)
     idle = pyqtSignal()
 
     def __init__(self, action: str, parent: QObject | None = None) -> None:
         super().__init__(parent)
         self._context = ErrorContext(action)
         self._generation = 0
-        self._pending: Callable[[Event], object] | None = None
+        self._pending: tuple[Callable[[Event], object], ErrorContext] | None = None
         self._thread: _JobThread | None = None
         self._last_started: _JobThread | None = None
 
@@ -49,11 +51,17 @@ class LatestJob(QObject):
     def busy(self) -> bool:
         return self._thread is not None or self._pending is not None
 
-    def submit(self, work: Callable[[Event], object]) -> None:
+    def submit(
+        self,
+        work: Callable[[Event], object],
+        *,
+        action: str | None = None,
+    ) -> None:
         self._generation += 1
         if self._thread is not None:
             self._thread.cancellation.set()
-        self._pending = work
+        context = self._context if action is None else ErrorContext(action)
+        self._pending = (work, context)
         self._start_pending()
 
     def cancel(self) -> None:
@@ -65,8 +73,9 @@ class LatestJob(QObject):
     def _start_pending(self) -> None:
         if self._thread is not None or self._pending is None:
             return
-        thread = _JobThread(self._pending, self._generation, self._context)
+        work, context = self._pending
         self._pending = None
+        thread = _JobThread(work, self._generation, context)
         self._thread = thread
         self._last_started = thread
         thread.finished.connect(self._on_finished)
@@ -81,6 +90,8 @@ class LatestJob(QObject):
         if thread.generation == self._generation and not thread.cancellation.is_set():
             if thread.failed:
                 self.failed.emit()
+                if thread.error_message is not None:
+                    self.failed_message.emit(thread.error_message)
             else:
                 self.succeeded.emit(thread.result)
         self._start_pending()

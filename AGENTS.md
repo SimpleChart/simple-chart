@@ -193,9 +193,10 @@ unless the task is explicitly to change framework internals.
 
 - **Project indicators** — `indicators/`, as a `.py` file or a package directory
   with `__init__.py`. Use the dev install (see `AGENT-SETUP.md`).
-- **Project tools** — interactive drawing tools (vertical line, Fibonacci
-  retracement) live in `tools/`, as a package directory with `__init__.py`.
-  Tools are chart extensions too; they load the same way indicators do.
+- **Project tools** — interactive drawing tools (horizontal line, vertical line,
+  trend line, poly-line, Fibonacci retracement, erase) live in `tools/`, as a
+  package directory with `__init__.py`. Tools are chart extensions too; they
+  load the same way indicators do.
 - **User plugins** — `.py` files under `~/.simplechart/plugins/`. The normal
   install is sufficient when no compiled kernel is needed.
 

@@ -6,7 +6,7 @@ class PolylineRecord:
     """
     A free-form line: an ordered sequence of (timestamp_ms, price) vertices.
 
-    Two vertices is a trend line; up to ten form a poly-line. The same record
+    Two vertices is a trend line; multiple vertices form a poly-line. The same record
     backs both tools — they differ only in how the vertices are drawn, not in
     how they are stored, rendered, hit-tested, dragged, or configured.
     """

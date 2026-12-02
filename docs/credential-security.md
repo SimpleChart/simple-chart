@@ -129,8 +129,8 @@ text.
     rolled back and skipped. The user sees only a fixed notice naming the
     extension or plugin file.
 - **Regression check:** `tests/test_no_raw_exception_output.py` scans
-  `main.py`, `app/`, `chart/`, `data/`, `simplechart/`, `tools/` and
-  `indicators/` and fails on formatted exception text, exceptions
+  `main.py`, `app/`, `chart/`, `data/`, `simplechart/`, `tools/`,
+  `indicators/` and `providers/` and fails on formatted exception text, exceptions
   (including any chained `__cause__` or `__context__`) passed to UI text or
   logging calls, `logger.exception`, `exc_info=`, and traceback
   formatting. Route new error output through `report_error`,

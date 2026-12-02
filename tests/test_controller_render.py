@@ -9,6 +9,7 @@ import pytest
 from pytestqt.qtbot import QtBot
 
 from app.controller import MainWindow
+from app.extension_presenter import ExtensionPresenter
 from app.extension_runtime import ChartExtensionRenderPass
 from app.state import ChartExtensionState
 from chart.panel import Panel, PanelType
@@ -84,7 +85,7 @@ def test_controller_adds_vertical_line_render_to_legend() -> None:
         line_style="dash",
     )
 
-    draw_render = cast(Any, MainWindow._draw_render_content)
+    draw_render = cast(Any, ExtensionPresenter._draw_render_content)
     draw_render(
         controller,
         ChartExtensionRender(vertical_lines=[line]),
@@ -110,7 +111,7 @@ def test_controller_skips_vertical_line_legend_during_preview() -> None:
         line_style="dash",
     )
 
-    draw_render = cast(Any, MainWindow._draw_render_content)
+    draw_render = cast(Any, ExtensionPresenter._draw_render_content)
     draw_render(
         controller,
         ChartExtensionRender(vertical_lines=[line]),
@@ -125,14 +126,14 @@ def test_controller_skips_vertical_line_legend_during_preview() -> None:
 
 
 class _ControllerStub:
-    _draw_render_primitives = MainWindow._draw_render_primitives
+    _draw_render_primitives = ExtensionPresenter._draw_render_primitives
 
     def __init__(
         self,
         plot_manager: "_RecordingPlotManager",
         legend: "_RecordingLegend",
     ) -> None:
-        self._chart = _ChartStub(plot_manager, legend)
+        self._attached_chart = _ChartStub(plot_manager, legend)
 
 
 class _ChartStub:
@@ -231,7 +232,7 @@ def test_stale_render_drops_tag_and_marker_and_keeps_the_shared_line(
         ChartExtensionRender(series=[line], axis_price_labels=[tag], markers=[marker]),
         "shared", "shared",
     )
-    render_window._draw_extension_render(full)
+    render_window._extensions.draw_extension_render(full)
     drawn = pm._drawn["shared"]
     line_item = drawn[SeriesRender].item
     marker_item = drawn[MarkerRender].item
@@ -240,8 +241,8 @@ def test_stale_render_drops_tag_and_marker_and_keeps_the_shared_line(
     assert line_item in ax.items and marker_item in ax.items and tag_item.scene() is scene
 
     remaining = _render_pass(ChartExtensionRender(series=[line]), "shared")
-    render_window._draw_extension_render(remaining)
-    render_window._remove_stale_extension_renders([remaining])
+    render_window._extensions.draw_extension_render(remaining)
+    render_window._extensions.remove_stale_renders([remaining])
 
     assert line_item in ax.items
     assert marker_item not in ax.items and marker_item.scene() is None
@@ -250,10 +251,10 @@ def test_stale_render_drops_tag_and_marker_and_keeps_the_shared_line(
     assert "shared" in render_window._chart.legend._labels
 
     markers_only = _render_pass(ChartExtensionRender(markers=[marker]))
-    render_window._draw_extension_render(markers_only)
+    render_window._extensions.draw_extension_render(markers_only)
     new_marker = drawn[MarkerRender].item
     assert new_marker in ax.items
-    render_window._remove_stale_extension_renders([markers_only])
+    render_window._extensions.remove_stale_renders([markers_only])
 
     assert line_item not in ax.items and line_item.scene() is None
     assert new_marker in ax.items and new_marker.scene() is scene
@@ -267,7 +268,7 @@ def test_hide_and_show_keep_the_drawn_handles(render_window: MainWindow) -> None
         series=[SeriesRender("shared", np.array([101.0, 102.0]), "Line", "#ff0000", 1.0)],
         markers=[MarkerRender("shared", 1.0, 102.0, "M", "#ff0000")],
     )
-    render_window._draw_extension_render(_render_pass(render, "shared"))
+    render_window._extensions.draw_extension_render(_render_pass(render, "shared"))
     line = pm._drawn["shared"][SeriesRender].item
     marker = pm._drawn["shared"][MarkerRender].item
     pm.set_visible("shared", False)
@@ -276,7 +277,7 @@ def test_hide_and_show_keep_the_drawn_handles(render_window: MainWindow) -> None
 
     pm.set_visible("shared", True)
     assert line.isVisible() and marker.isVisible()
-    render_window._draw_extension_render(_render_pass(render, "shared"))
+    render_window._extensions.draw_extension_render(_render_pass(render, "shared"))
     assert pm._drawn["shared"][SeriesRender].item is line
     assert pm._drawn["shared"][MarkerRender].item is marker
     assert line.isVisible() and marker.isVisible()
@@ -290,9 +291,9 @@ def test_preview_staleness_and_cancel_remove_items_from_the_scene(
     line = VerticalLineRender("old", 0.0, "Line", "#ff0000", 1.0)
     marker = MarkerRender("old", 0.0, 101.0, "M", "#ff0000")
     next_line = PolylineRender("new", ((0.0, 100.0), (1.0, 102.0)), "Path", "#ff0000", 1.0)
-    render_window._drawing_session = DrawingSession("vertical_line", "preview", {}, {})
+    render_window._extensions.drawing_session = DrawingSession("vertical_line", "preview", {}, {})
     before = list(ax.items)
-    render_window._draw_preview_render(
+    render_window._extensions.draw_preview_render(
         _render_pass(ChartExtensionRender(vertical_lines=[line], markers=[marker])),
     )
     old_items = [item for item in ax.items if item not in before]
@@ -300,17 +301,17 @@ def test_preview_staleness_and_cancel_remove_items_from_the_scene(
     assert all(item.scene() is ax.scene() for item in old_items)
     marker_item = pm._drawn["old"][MarkerRender].item
 
-    render_window._draw_preview_render(_render_pass(ChartExtensionRender(vertical_lines=[line])))
+    render_window._extensions.draw_preview_render(_render_pass(ChartExtensionRender(vertical_lines=[line])))
     assert marker_item not in ax.items and marker_item.scene() is None
     old_items = [item for item in ax.items if item not in before]
     assert len(old_items) == 1
-    render_window._draw_preview_render(_render_pass(ChartExtensionRender(polylines=[next_line])))
+    render_window._extensions.draw_preview_render(_render_pass(ChartExtensionRender(polylines=[next_line])))
     assert all(item not in ax.items and item.scene() is None for item in old_items)
     remaining = [item for item in ax.items if item not in before]
     assert len(remaining) == 1
 
-    render_window._on_cancel_shortcut()
-    assert render_window._drawing_session is None
+    render_window._extensions.on_cancel_shortcut()
+    assert render_window._extensions.drawing_session is None
     assert remaining[0].scene() is None
     assert ax.items == before
 
@@ -318,7 +319,7 @@ def test_preview_staleness_and_cancel_remove_items_from_the_scene(
 def test_symbol_change_clears_all_drawn_items(render_window: MainWindow) -> None:
     pm = render_window._chart.plot_manager
     ax = pm._price_panel.ax
-    render_window._draw_extension_render(_render_pass(
+    render_window._extensions.draw_extension_render(_render_pass(
         ChartExtensionRender(
             series=[SeriesRender("series", np.array([101.0, 102.0]), "Line", "#ff0000", 1.0)],
             segments=[HorizontalSegmentRender("segment", 0.0, 1.0, 101.0, "Segment", "#ff0000", 1.0)],

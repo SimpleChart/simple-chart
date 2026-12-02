@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 from app import extension_runtime
-from app.controller import _recent_history_start
+from data.history_policy import recent_history_start as _recent_history_start
 from app.extension_runtime import ChartExtensionRuntime
 from app.extension_store import ChartExtensionStore
 from app.state import ChartExtensionState, State
@@ -296,8 +296,13 @@ def test_runtime_renders_symbol_sessions_and_invalidates_only_used_daily_referen
 
     class MarketClock(datetime):
         @classmethod
-        def now(cls, tz: tzinfo | None = None) -> datetime:
-            return now.astimezone(tz)
+        def now(cls, tz: tzinfo | None = None) -> "MarketClock":
+            converted = now.astimezone(tz)
+            return cls(
+                converted.year, converted.month, converted.day,
+                converted.hour, converted.minute, converted.second,
+                converted.microsecond, converted.tzinfo,
+            )
 
     monkeypatch.setattr(_period, "datetime", MarketClock)
     monkeypatch.setattr(extension_runtime, "datetime", MarketClock)

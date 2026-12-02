@@ -1,6 +1,7 @@
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from enum import Enum
+from functools import lru_cache
 from pathlib import Path
 from string import Template
 
@@ -38,9 +39,13 @@ class _DialogColors:
 
 
 _FRAME_WIDTH = 2
-_DIALOG_STYLESHEET = Template(
-    (Path(__file__).with_name("themes") / "dialog.qss").read_text(encoding="utf-8")
-)
+
+
+@lru_cache(maxsize=1)
+def _dialog_stylesheet_template() -> Template:
+    return Template(
+        (Path(__file__).with_name("themes") / "dialog.qss").read_text(encoding="utf-8")
+    )
 
 
 class DialogTitleBar(QFrame):
@@ -78,10 +83,9 @@ class DialogTitleBar(QFrame):
     def mousePressEvent(self, event: QMouseEvent | None) -> None:
         if event is not None and event.button() == Qt.MouseButton.LeftButton:
             window = self.window()
-            assert window is not None
-            window_handle = window.windowHandle()
-            assert window_handle is not None
-            window_handle.startSystemMove()
+            window_handle = None if window is None else window.windowHandle()
+            if window_handle is not None:
+                window_handle.startSystemMove()
             event.accept()
 
 
@@ -99,7 +103,7 @@ def build_dialog_content(
     )
     dialog.setObjectName(object_name)
     dialog.setStyleSheet(
-        _DIALOG_STYLESHEET.substitute(
+        _dialog_stylesheet_template().substitute(
             asdict(colors), object_name=object_name, frame_width=_FRAME_WIDTH,
         )
     )

@@ -1,7 +1,7 @@
 from typing import Any
 
+from tools._common import float_value
 from tools._line import LineTool
-from tools._line.base_tool import _float_value
 from tools.horizontal_line.models import HorizontalLineRecord, HorizontalLineShape
 from tools.horizontal_line.session_store import HorizontalLineStore
 from simplechart.api import (
@@ -79,7 +79,7 @@ class HorizontalLineIndicator(HorizontalLineShape, LineTool[HorizontalLineRecord
         return {"price": FloatParam(record.price, step=0.01)}
 
     def _coord_from_config(self, record: HorizontalLineRecord, edited_params: dict[str, Any]) -> float:
-        return _float_value(edited_params["price"])
+        return float_value(edited_params["price"])
 
 
 def _contrasting_text(hex_color: str) -> str:

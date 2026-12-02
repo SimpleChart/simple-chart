@@ -1,4 +1,5 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from typing import Any
 
 
 @dataclass(frozen=True)
@@ -31,31 +32,19 @@ class VerticalLineShape:
     def _decode_coord(self, encoded: int) -> float:
         return float(encoded)
 
-    def _assemble_record(
+    def _build_record(
         self,
-        *,
         coord: float,
         symbol: str,
         timeframe: str,
-        color: str,
-        line_width: float,
-        line_style: str,
-        persist_across_timeframes: bool,
-        persist_across_sessions: bool,
-        updated_at_ms: int,
-        age_off_days: float,
-        line_id: int | None,
+        **fields: Any,
     ) -> VerticalLineRecord:
         return VerticalLineRecord(
             symbol=symbol,
             timestamp_ms=int(coord),
             timeframe=timeframe,
-            color=color,
-            line_width=line_width,
-            line_style=line_style,
-            persist_across_timeframes=persist_across_timeframes,
-            persist_across_sessions=persist_across_sessions,
-            updated_at_ms=updated_at_ms,
-            age_off_days=age_off_days,
-            line_id=line_id,
+            **fields,
         )
+
+    def _with_coord(self, record: VerticalLineRecord, coord: float) -> VerticalLineRecord:
+        return replace(record, timestamp_ms=int(coord))

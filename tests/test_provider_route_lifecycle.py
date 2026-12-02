@@ -9,7 +9,8 @@ import pytest
 from PyQt6.QtCore import QTimer
 
 import app.controller as controller_module
-from app.controller import MainWindow, _DataRoute
+from app.controller import MainWindow
+from data.provider.routing import DataRoute as _DataRoute
 from data.provider.registry import ProviderRegistry
 from data.aggregator import Aggregator
 from data.cache import Cache
@@ -23,7 +24,6 @@ from providers.alpaca import MarketDataFeed
 from providers.alpaca.implementation import AlpacaProvider
 
 
-pytestmark = pytest.mark.usefixtures("isolated_credentials")
 
 def _quote(symbol: str, price: float) -> Level1Quote:
     return Level1Quote(
@@ -108,7 +108,7 @@ def quote_window(
     monkeypatch.setattr(MainWindow, "_refresh_level1", lambda window: None)
     window = MainWindow(str(tmp_path / "test.db"), provider_registry=provider_registry)
     qtbot.addWidget(window)
-    window._snapshot_timer.stop()
+    window._quotes._timer.stop()
     market = _QuoteProvider(1.0)
     yahoo = _QuoteProvider(20.0)
     window._router.selected_route = _DataRoute(Aggregator(market), alpaca_paper_connection(), provider_registry)
@@ -131,12 +131,12 @@ def quote_window(
             provider.release_quotes.set()
         window._stop_data_workers()
         qtbot.waitUntil(
-            lambda: window._snapshot_thread is None
-            and window._level1_thread is None
+            lambda: window._quotes._snapshot_thread is None
+            and window._quotes._level1_thread is None
             and not window._chart_load_tasks
             and (
-                window._validation_thread is None
-                or not window._validation_thread.isRunning()
+                window._provider_session._validation_thread is None
+                or not window._provider_session._validation_thread.isRunning()
             ),
             timeout=3000,
         )
@@ -267,7 +267,7 @@ def test_stale_quote_errors_do_not_reach_new_route_status(
     market.release_snapshots.set()
     market.release_quotes.set()
     qtbot.waitUntil(lambda: bool(yahoo.snapshot_calls) and bool(yahoo.quote_calls))
-    qtbot.waitUntil(lambda: window._snapshot_thread is None and window._level1_thread is None)
+    qtbot.waitUntil(lambda: window._quotes._snapshot_thread is None and window._quotes._level1_thread is None)
     assert all("failed" not in message for message in messages)
 
 
@@ -303,7 +303,7 @@ def test_stale_quote_errors_do_not_reach_route_after_switch_away_and_back(
     market.release_quotes.set()
 
     qtbot.waitUntil(lambda: len(market.snapshot_calls) == 2 and len(market.quote_calls) == 2)
-    qtbot.waitUntil(lambda: window._snapshot_thread is None and window._level1_thread is None)
+    qtbot.waitUntil(lambda: window._quotes._snapshot_thread is None and window._quotes._level1_thread is None)
     assert snapshots and all(update.get("SPY") != 1.0 for update in snapshots)
     assert snapshots[-1].get("SPY") == 2.0
     assert quotes and quotes[-1].last_price == 2.0
@@ -335,7 +335,7 @@ def test_stale_level1_error_does_not_reach_reselected_symbol_episode(
     market.release_quotes.set()
 
     qtbot.waitUntil(lambda: len(market.quote_calls) == 2)
-    qtbot.waitUntil(lambda: window._level1_thread is None)
+    qtbot.waitUntil(lambda: window._quotes._level1_thread is None)
     assert quotes and quotes[-1].last_price == 2.0
     assert all(quote.last_price != 1.0 for quote in quotes)
     assert all("failed" not in message for message in messages)
@@ -360,24 +360,24 @@ def test_stopping_workers_rejects_saved_quote_successes_and_errors(
     window._refresh_level1()
     qtbot.waitUntil(market.snapshot_started.is_set)
     qtbot.waitUntil(market.quote_started.is_set)
-    snapshot_request = window._snapshot_request
-    level1_request = window._level1_request
+    snapshot_request = window._quotes._snapshot_request
+    level1_request = window._quotes._level1_request
     assert snapshot_request is not None
     assert level1_request is not None
     market.release_snapshots.set()
     market.release_quotes.set()
-    qtbot.waitUntil(lambda: window._snapshot_thread is None and window._level1_thread is None)
+    qtbot.waitUntil(lambda: window._quotes._snapshot_thread is None and window._quotes._level1_thread is None)
     snapshots.clear()
     quotes.clear()
     messages.clear()
 
     window._stop_data_workers()
-    window._on_watchlist_snapshots(snapshot_request, {
+    window._quotes.on_snapshots(snapshot_request, {
         "SPY": MarketSnapshot("SPY", 1.0, None, 1.0, None, None),
     })
-    window._on_watchlist_snapshot_error(snapshot_request, "stale snapshot failure")
-    window._on_level1(level1_request, _quote("SPY", 1.0))
-    window._on_level1_error(level1_request, "stale quote failure")
+    window._quotes.on_snapshot_error(snapshot_request, "stale snapshot failure")
+    window._quotes.on_level1(level1_request, _quote("SPY", 1.0))
+    window._quotes.on_level1_error(level1_request, "stale quote failure")
 
     assert snapshots == []
     assert quotes == []
@@ -494,7 +494,7 @@ def test_close_drains_chart_quotes_and_validation_while_gui_stays_responsive(
             else chart_provider
         )
 
-    monkeypatch.setattr(controller_module.ProviderRegistry, "create_provider", staticmethod(create_test_provider))
+    monkeypatch.setattr(ProviderRegistry, "create_provider", staticmethod(create_test_provider))
     monkeypatch.setattr(
         controller_module,
         "show_warning",
@@ -526,7 +526,7 @@ def test_close_drains_chart_quotes_and_validation_while_gui_stays_responsive(
     window._start_chart_load(chart_request)
     window._request_provider_activation(connection.connection_id)
     qtbot.waitUntil(validation_started.is_set, timeout=1000)
-    pending_validation_route = window._pending_route
+    pending_validation_route = window._provider_session._pending_route
     assert pending_validation_route is not None
     window.show()
     timer = QTimer(window)
@@ -546,12 +546,12 @@ def test_close_drains_chart_quotes_and_validation_while_gui_stays_responsive(
         qtbot.waitUntil(quote_started.is_set, timeout=1000)
         qtbot.waitUntil(chart_started.is_set, timeout=1000)
         qtbot.waitUntil(validation_started.is_set, timeout=1000)
-        assert window._snapshot_worker is not None
-        assert window._level1_worker is not None
-        window._snapshot_worker.completed.connect(
+        assert window._quotes._snapshot_worker is not None
+        assert window._quotes._level1_worker is not None
+        window._quotes._snapshot_worker.completed.connect(
             lambda: snapshot_completed.append(True)
         )
-        window._level1_worker.completed.connect(
+        window._quotes._level1_worker.completed.connect(
             lambda: level1_completed.append(True)
         )
         QTimer.singleShot(0, window.close)
@@ -575,15 +575,15 @@ def test_close_drains_chart_quotes_and_validation_while_gui_stays_responsive(
         callback_delivered = threading.Event()
 
         def deliver_queued_validation_callbacks() -> None:
-            window._on_provider_validation_error("late validation error")
-            window._pending_route = pending_validation_route
-            window._on_provider_validation_done()
+            window._provider_session._on_validation_error("late validation error")
+            window._provider_session._pending_route = pending_validation_route
+            window._provider_session._on_validation_done()
             callback_delivered.set()
 
         QTimer.singleShot(0, deliver_queued_validation_callbacks)
         qtbot.waitUntil(callback_delivered.is_set, timeout=500)
         assert status.currentMessage() == "Closing..."
-        assert window._pending_route is pending_validation_route
+        assert window._provider_session._pending_route is pending_validation_route
         assert window._selected_route is original_route
         assert warnings == []
         window.close()
@@ -598,22 +598,22 @@ def test_close_drains_chart_quotes_and_validation_while_gui_stays_responsive(
         assert cache_closes == []
 
         market.release_snapshots.set()
-        qtbot.waitUntil(lambda: window._snapshot_thread is None, timeout=1000)
+        qtbot.waitUntil(lambda: window._quotes._snapshot_thread is None, timeout=1000)
         qtbot.waitUntil(lambda: snapshot_completed == [True], timeout=1000)
         assert yahoo.snapshot_calls == []
         assert cache_closes == []
 
         market.release_quotes.set()
-        qtbot.waitUntil(lambda: window._level1_thread is None, timeout=1000)
+        qtbot.waitUntil(lambda: window._quotes._level1_thread is None, timeout=1000)
         qtbot.waitUntil(lambda: level1_completed == [True], timeout=1000)
         assert reference_calls == []
         assert cache_closes == []
 
         release_validation.set()
-        qtbot.waitUntil(lambda: window._validation_thread is None, timeout=1000)
+        qtbot.waitUntil(lambda: window._provider_session._validation_thread is None, timeout=1000)
         qtbot.waitUntil(lambda: not window.isVisible(), timeout=1000)
         assert window._selected_route is original_route
-        assert window._pending_route is None
+        assert window._provider_session._pending_route is None
         assert warnings == []
         assert cache_closes == [True]
     finally:
@@ -683,7 +683,7 @@ def test_custom_chrome_stays_enabled_and_minimizes_during_close(
     assert window.isMinimized()
 
     market.release_quotes.set()
-    qtbot.waitUntil(lambda: window._level1_thread is None, timeout=1000)
+    qtbot.waitUntil(lambda: window._quotes._level1_thread is None, timeout=1000)
     qtbot.waitUntil(lambda: not window.isVisible(), timeout=1000)
 
 
@@ -708,11 +708,11 @@ def test_quote_errors_finish_and_allow_current_route_retry(
     market.quote_error = True
     window._refresh_watchlist_snapshots()
     window._refresh_level1()
-    qtbot.waitUntil(lambda: window._snapshot_thread is None and window._level1_thread is None)
+    qtbot.waitUntil(lambda: window._quotes._snapshot_thread is None and window._quotes._level1_thread is None)
     assert updates == []
     assert received == []
-    assert window._snapshot_worker is None
-    assert window._level1_worker is None
+    assert window._quotes._snapshot_worker is None
+    assert window._quotes._level1_worker is None
     assert sorted(messages) == [
         "Quote unavailable: Loading the SPY quote failed. Details were logged.",
         "Watchlist quotes unavailable: Loading watchlist quotes failed. "
@@ -746,14 +746,14 @@ def test_level1_cancellation_during_cache_open_skips_provider_call(
     try:
         window._refresh_level1()
         qtbot.waitUntil(cache_started.is_set, timeout=1000)
-        worker = window._level1_worker
+        worker = window._quotes._level1_worker
         assert worker is not None
         worker.completed.connect(lambda: completed.append(True))
         window._stop_data_workers()
     finally:
         release_cache.set()
 
-    qtbot.waitUntil(lambda: window._level1_thread is None, timeout=1000)
+    qtbot.waitUntil(lambda: window._quotes._level1_thread is None, timeout=1000)
     qtbot.waitUntil(lambda: completed == [True], timeout=1000)
     assert market.quote_calls == []
 
@@ -793,18 +793,18 @@ def test_level1_worker_owns_cache_and_cleans_up_all_terminal_paths(
     errors: list[str] = []
     try:
         qtbot.waitUntil(entered.is_set)
-        worker = window._level1_worker
+        worker = window._quotes._level1_worker
         assert worker is not None
         worker.completed.connect(lambda: terminal.append(True))
         worker.finished.connect(lambda request, quote: results.append(quote))
         worker.error.connect(lambda request, message: errors.append(message))
     finally:
         release.set()
-    qtbot.waitUntil(lambda: window._level1_thread is None)
+    qtbot.waitUntil(lambda: window._quotes._level1_thread is None)
     assert terminal == [True]
     assert len(results) == (1 if outcome in ("success", "none") else 0)
     assert len(errors) == (0 if outcome in ("success", "none") else 1)
-    assert window._level1_worker is None
+    assert window._quotes._level1_worker is None
     assert len(opened) == len(closed) == (0 if outcome == "cache_error" else 1)
     assert all(identity != main_thread for identity in opened + closed)
     assert window._cache.get_watchlist() == ["SPY"]
@@ -825,10 +825,10 @@ def test_stopping_workers_clears_replacements_and_ignores_late_quote_delivery(
     window._commit_provider_route(window._router.fallback_route)
     market.release_quotes.set()
     window._stop_data_workers()
-    qtbot.waitUntil(lambda: window._level1_thread is None)
+    qtbot.waitUntil(lambda: window._quotes._level1_thread is None)
     window._refresh_level1()
     window._refresh_watchlist_snapshots()
-    assert not window._level1_refresh_pending
+    assert not window._quotes._level1_refresh_pending
     assert yahoo.quote_calls == []
     assert received == []
 
@@ -855,9 +855,9 @@ def test_reordering_and_periodic_ticks_do_not_queue_extra_refreshes(
         window._refresh_level1()
     market.release_snapshots.set()
     market.release_quotes.set()
-    qtbot.waitUntil(lambda: window._snapshot_thread is None and window._level1_thread is None)
+    qtbot.waitUntil(lambda: window._quotes._snapshot_thread is None and window._quotes._level1_thread is None)
     assert len(market.snapshot_calls) == len(market.quote_calls) == 1
-    assert window._snapshot_timer.interval() == 60_000
+    assert window._quotes._timer.interval() == 60_000
 
 
 def test_level1_futures_identity_stays_valid_when_selected_equity_route_changes(
@@ -873,6 +873,6 @@ def test_level1_futures_identity_stays_valid_when_selected_equity_route_changes(
     qtbot.waitUntil(yahoo.quote_started.is_set)
     window._commit_provider_route(window._router.fallback_route)
     yahoo.release_quotes.set()
-    qtbot.waitUntil(lambda: window._level1_thread is None)
+    qtbot.waitUntil(lambda: window._quotes._level1_thread is None)
     assert [quote.symbol for quote in received] == ["ES=F"]
     assert yahoo.quote_calls == ["ES=F"]

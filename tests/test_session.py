@@ -1,7 +1,7 @@
 from datetime import UTC, date, datetime, timezone
 from zoneinfo import ZoneInfo
 
-from app.controller import _is_regular_session_bar
+from data.history_policy import is_regular_session_bar as _is_regular_session_bar
 from data.aggregator import Aggregator
 from data.models import Bar, Level1Quote, MarketSnapshot, Timeframe
 from data.provider.base import DataProvider

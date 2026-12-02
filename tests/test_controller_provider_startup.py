@@ -7,8 +7,10 @@ import pytest
 from PyQt6.QtWidgets import QDialog, QSizeGrip
 
 import app.controller as controller_module
+from app.application_settings import ApplicationSettingsDialog
 from app.bar_comparison import BarComparisonService
-from app.controller import MainWindow, _build_startup_routes
+from app.controller import MainWindow
+from app.provider_session import build_startup_routes as _build_startup_routes
 from data.provider.spec import CredentialField
 from data.provider.registry import ProviderRegistry
 from data.cache import Cache
@@ -24,7 +26,6 @@ from data.provider.credentials import (
 )
 
 
-pytestmark = pytest.mark.usefixtures("isolated_credentials")
 
 class _MemoryCredentialStore:
     def __init__(self) -> None:
@@ -151,7 +152,7 @@ def test_main_window_opens_resizable_application_settings(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    dialogs: list[controller_module.ApplicationSettingsDialog] = []
+    dialogs: list[ApplicationSettingsDialog] = []
 
     def skip_load(window: MainWindow) -> None:
         pass
@@ -160,7 +161,7 @@ def test_main_window_opens_resizable_application_settings(
         pass
 
     def capture_exec(
-        dialog: controller_module.ApplicationSettingsDialog,
+        dialog: ApplicationSettingsDialog,
     ) -> QDialog.DialogCode:
         dialogs.append(dialog)
         dialog.reject()
@@ -173,7 +174,7 @@ def test_main_window_opens_resizable_application_settings(
         skip_snapshots,
     )
     monkeypatch.setattr(
-        controller_module.ApplicationSettingsDialog,
+        ApplicationSettingsDialog,
         "exec",
         capture_exec,
     )
@@ -270,8 +271,8 @@ def test_extension_only_reload_reuses_existing_correction_notice(
         lambda current, history_complete=True: [],
     )
     monkeypatch.setattr(
-        window,
-        "_remove_stale_extension_renders",
+        window._extensions,
+        "remove_stale_renders",
         lambda render_passes: None,
     )
     monkeypatch.setattr(

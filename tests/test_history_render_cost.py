@@ -1,8 +1,5 @@
 """
-History wave H-S1: render and indicator paths cost O(1) Python work per bar
-less, with identical output (docs/agentic-projects/
-codebase-review-fixes-2026-11-10.md, "History wave"). These are
-characterization tests: they pin today's outputs.
+Characterization tests pinning render and indicator outputs across history loads.
 """
 
 from datetime import date, datetime, time, timedelta, timezone
@@ -15,9 +12,6 @@ import pandas as pd
 import pytest
 
 import indicators.pivot_points as pivot_module
-import tools._polyline.base_tool as polyline_module
-import tools.fib_retracement as fib_module
-import tools.vertical_line as vertical_line_module
 from chart.plot_manager import _series_to_candle_df, _series_to_volume_df
 from indicators.ema import EMAIndicator
 from indicators.sma import SMAIndicator
@@ -26,7 +20,6 @@ from data.models import Bar, OHLCVSeries, Timeframe
 from test_basis_change import (  # noqa: F401  (fixture)
     _SYMBOL,
     _AdjustedSource,
-    _isolated_finplot_windows,
     _seed_old_basis_5m,
     _window,
 )
@@ -185,12 +178,23 @@ def test_pivot_session_ranges_are_unchanged() -> None:
 
 
 def test_tool_series_timestamps_are_unchanged() -> None:
+    from simplechart.api import series_arrays
+    from tools._common import (
+        exact_timestamp_index,
+        index_to_timestamp,
+        nearest_timestamp_index,
+        timestamp_to_index,
+    )
+
     series = OHLCVSeries("X", Timeframe.MIN5, _intraday(_weekdays(date(2026, 3, 5), 2)))
+    timestamps = series_arrays(series).timestamps_ms
     expected = [int(bar.timestamp.timestamp() * 1000) for bar in series.bars]
-    for module in (vertical_line_module, polyline_module, fib_module):
-        timestamps = module._series_timestamps(series)
-        assert timestamps == expected
-        assert all(type(value) is int for value in timestamps)
+    assert timestamps.tolist() == expected
+    mid = len(expected) // 2
+    assert exact_timestamp_index(expected[mid], timestamps) == mid
+    assert nearest_timestamp_index(expected[mid], timestamps) == mid
+    assert timestamp_to_index(expected[mid], timestamps) == float(mid)
+    assert index_to_timestamp(float(mid), timestamps) == expected[mid]
 
 
 def test_a_redraw_before_any_series_is_shown_waits_for_the_load(

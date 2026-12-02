@@ -10,8 +10,8 @@ from alpaca.data.enums import Adjustment, DataFeed
 from alpaca.data.requests import StockBarsRequest, StockSnapshotRequest
 from alpaca.common.exceptions import APIError
 from alpaca.common import rest as alpaca_rest
-from requests import PreparedRequest, Response, Session
-from requests.adapters import HTTPAdapter
+from requests import PreparedRequest, Response, Session  # type: ignore[import-untyped]
+from requests.adapters import HTTPAdapter  # type: ignore[import-untyped]
 
 from data.models import Timeframe
 from providers.alpaca import implementation as alpaca_provider
@@ -577,7 +577,7 @@ def test_every_sdk_http_attempt_is_spaced_and_retry_statuses_are_logged(
 
     spaced: list[int] = []
     monkeypatch.setattr(HTTPAdapter, "send", send)
-    monkeypatch.setattr(alpaca_rest.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(getattr(alpaca_rest, "time"), "sleep", lambda _seconds: None)
     monkeypatch.setattr(
         alpaca_provider,
         "_REQUEST_LIMITER",
@@ -681,7 +681,7 @@ def test_cancellation_during_sdk_retry_wait_sends_no_retry(
         return response
 
     monkeypatch.setattr(HTTPAdapter, "send", send)
-    monkeypatch.setattr(alpaca_rest.time, "sleep", lambda _seconds: cancellation.set())
+    monkeypatch.setattr(getattr(alpaca_rest, "time"), "sleep", lambda _seconds: cancellation.set())
     monkeypatch.setattr(
         alpaca_provider, "_REQUEST_LIMITER", _unlimited(),
     )

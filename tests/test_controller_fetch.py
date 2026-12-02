@@ -5,25 +5,29 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from app.controller import (
-    _Level1Worker,
-    _Level1Request,
-    _ProviderValidationWorker,
-    _QuoteRouteIdentity,
-    _SnapshotBatch,
-    _SnapshotRequest,
-    _SnapshotWorker,
-    _asset_reference_refresh_due,
-    _fetch_and_cache_bars,
-    _fetch_series_with_concurrent_references,
-    _history_end,
-    _history_start,
-    _resolve_company_name,
+from app.provider_session import ProviderValidationWorker as _ProviderValidationWorker
+from app.quotes import (
+    Level1Request as _Level1Request,
+    Level1Worker as _Level1Worker,
+    QuoteRouteIdentity as _QuoteRouteIdentity,
+    SnapshotBatch as _SnapshotBatch,
+    SnapshotRequest as _SnapshotRequest,
+    SnapshotWorker as _SnapshotWorker,
+    asset_reference_refresh_due as _asset_reference_refresh_due,
+    resolve_company_name as _resolve_company_name,
 )
 from app.header_bar import _level1_html
 from data.aggregator import Aggregator
+from data.bar_sync import (
+    fetch_and_cache_bars as _fetch_and_cache_bars,
+    fetch_series_with_concurrent_references as _fetch_series_with_concurrent_references,
+)
 from data.cache import Cache
 from data.errors import UserFacingError
+from data.history_policy import (
+    history_end as _history_end,
+    history_start as _history_start,
+)
 from data.models import Bar, Level1Quote, MarketSnapshot, Timeframe
 from data.provider.base import DataProvider, HistoryUnavailableError
 from data.provider.routing import CapabilityRouter, DataRoute

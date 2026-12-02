@@ -1,9 +1,7 @@
 from abc import abstractmethod
+from dataclasses import replace
 from typing import Any, ClassVar, Generic
 
-import numpy as np
-
-from tools._line.base_store import R, line_series_key
 from simplechart.api import (
     ChartEvent,
     ChartExtension,
@@ -14,14 +12,13 @@ from simplechart.api import (
     ChoiceParam,
     DragSession,
     DrawingToolResult,
-    FloatParam,
     HitTestResult,
     LINE_STYLE_OPTIONS,
     OHLCVSeries,
     ToolIconSpec,
 )
-
-_DEFAULT_COLOR = "#8b5a2b"
+from tools._common import DEFAULT_COLOR, age_off_param, choice_value, float_value
+from tools._line.base_store import R, line_series_key
 
 
 class LineTool(ChartExtension, Generic[R]):
@@ -29,13 +26,8 @@ class LineTool(ChartExtension, Generic[R]):
     Shared behavior for single-anchor line tools (horizontal, vertical).
 
     A line is placed with one click, dragged by its single anchor, and
-    configured/removed like any other drawing. The entire lifecycle —
-    drawing, rendering, hit testing, dragging, configuration, removal — is
-    identical between the two tools and lives here. Subclasses fill only the
-    axis seam: the identity (name via key_prefix, label, icon, default
-    age-off), how the anchor maps to/from a chart event, how it renders, and
-    how it hit-tests. The record-shape adapter (coord access, assembly, key
-    encoding) is mixed in and shared with the store.
+    configured/removed like any other drawing. Subclasses fill only the
+    axis seam: identity, event-to-coord mapping, rendering, and hit testing.
     """
 
     # ------------------------------------------------------------------
@@ -52,21 +44,16 @@ class LineTool(ChartExtension, Generic[R]):
     def _encode_coord(self, coord: float) -> int: ...
 
     @abstractmethod
-    def _assemble_record(
+    def _build_record(
         self,
-        *,
         coord: float,
         symbol: str,
         timeframe: str,
-        color: str,
-        line_width: float,
-        line_style: str,
-        persist_across_timeframes: bool,
-        persist_across_sessions: bool,
-        updated_at_ms: int,
-        age_off_days: float,
-        line_id: int | None,
+        **fields: Any,
     ) -> R: ...
+
+    @abstractmethod
+    def _with_coord(self, record: R, coord: float) -> R: ...
 
     # ------------------------------------------------------------------
     # Axis seam — concrete tools implement these
@@ -116,10 +103,10 @@ class LineTool(ChartExtension, Generic[R]):
     def default_params(self) -> dict[str, Any]:
         return {
             "lines": [],
-            "color": _DEFAULT_COLOR,
+            "color": DEFAULT_COLOR,
             "line_width": 1.0,
             "line_style": ChoiceParam("solid", LINE_STYLE_OPTIONS),
-            "age_off_days": FloatParam(self.default_age_off_days(), minimum=0.0, maximum=3650.0, step=1.0, decimals=1),
+            "age_off_days": age_off_param(self.default_age_off_days()),
         }
 
     def add_mode(self) -> ChartExtensionAddMode:
@@ -127,13 +114,6 @@ class LineTool(ChartExtension, Generic[R]):
 
     def preserve_ui_state_per_symbol(self) -> bool:
         return False
-
-    def compute(
-        self,
-        series: OHLCVSeries,
-        params: dict[str, Any],
-    ) -> dict[str, np.ndarray]:
-        return {}
 
     def render(
         self,
@@ -154,17 +134,17 @@ class LineTool(ChartExtension, Generic[R]):
         coord = self._coord_from_event(event)
         if coord is None:
             return DrawingToolResult()
-        record = self._assemble_record(
-            coord=coord,
-            symbol=series.symbol,
-            timeframe=series.timeframe.value,
-            color=str(params.get("color", _DEFAULT_COLOR)),
+        record = self._build_record(
+            coord,
+            series.symbol,
+            series.timeframe.value,
+            color=str(params.get("color", DEFAULT_COLOR)),
             line_width=float(params.get("line_width", 1.0)),
-            line_style=_choice_value(params.get("line_style", "solid")),
+            line_style=choice_value(params.get("line_style", "solid")),
             persist_across_timeframes=False,
             persist_across_sessions=False,
             updated_at_ms=0,
-            age_off_days=_float_value(params.get("age_off_days", self.default_age_off_days())),
+            age_off_days=float_value(params.get("age_off_days", self.default_age_off_days())),
             line_id=None,
         )
         return DrawingToolResult(
@@ -265,7 +245,7 @@ class LineTool(ChartExtension, Generic[R]):
                 "color": line.color,
                 "line_width": line.line_width,
                 "line_style": ChoiceParam(line.line_style, LINE_STYLE_OPTIONS),
-                "age_off_days": FloatParam(line.age_off_days, minimum=0.0, maximum=3650.0, step=1.0, decimals=1),
+                "age_off_days": age_off_param(line.age_off_days),
                 "persist_across_timeframes": line.persist_across_timeframes,
                 "persist_across_sessions": line.persist_across_sessions,
             },
@@ -281,24 +261,22 @@ class LineTool(ChartExtension, Generic[R]):
         line = self._record_for_key(params.get("lines", []), series_key)
         if line is None:
             return None
+        updated = self._with_coord(
+            replace(
+                line,
+                color=str(edited_params["color"]),
+                line_width=float(edited_params["line_width"]),
+                line_style=choice_value(edited_params["line_style"]),
+                persist_across_timeframes=bool(edited_params["persist_across_timeframes"]),
+                persist_across_sessions=bool(edited_params["persist_across_sessions"]),
+                age_off_days=float_value(edited_params["age_off_days"]),
+            ),
+            self._coord_from_config(line, edited_params),
+        )
         return ChartExtensionMutation(
             extension_name=self.name(),
             operation="update",
-            payload={
-                "record": self._assemble_record(
-                    coord=self._coord_from_config(line, edited_params),
-                    symbol=line.symbol,
-                    timeframe=line.timeframe,
-                    color=str(edited_params["color"]),
-                    line_width=float(edited_params["line_width"]),
-                    line_style=_choice_value(edited_params["line_style"]),
-                    persist_across_timeframes=bool(edited_params["persist_across_timeframes"]),
-                    persist_across_sessions=bool(edited_params["persist_across_sessions"]),
-                    updated_at_ms=line.updated_at_ms,
-                    age_off_days=_float_value(edited_params["age_off_days"]),
-                    line_id=line.line_id,
-                )
-            },
+            payload={"record": updated},
         )
 
     def remove_series(
@@ -351,28 +329,4 @@ class LineTool(ChartExtension, Generic[R]):
         line = self._record_for_key(session.working_params["lines"], session.handle_key)
         if line is None:
             return None
-        return self._assemble_record(
-            coord=coord,
-            symbol=line.symbol,
-            timeframe=line.timeframe,
-            color=line.color,
-            line_width=line.line_width,
-            line_style=line.line_style,
-            persist_across_timeframes=line.persist_across_timeframes,
-            persist_across_sessions=line.persist_across_sessions,
-            updated_at_ms=line.updated_at_ms,
-            age_off_days=line.age_off_days,
-            line_id=line.line_id,
-        )
-
-
-def _choice_value(value: Any) -> str:
-    if isinstance(value, ChoiceParam):
-        return value.value
-    return str(value)
-
-
-def _float_value(value: Any) -> float:
-    if isinstance(value, FloatParam):
-        return value.value
-    return float(value)
+        return self._with_coord(line, coord)

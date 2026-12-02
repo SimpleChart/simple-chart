@@ -27,8 +27,6 @@ from providers.alpaca import MarketDataFeed
 from providers.alpaca.implementation import AlpacaProvider
 from providers.yahoo import PROVIDER as YAHOO
 from providers.yahoo.implementation import YFinanceProvider
-from test_basis_change import _isolated_finplot_windows  # noqa: F401
-from test_live_refresh import _production_refresh
 from test_yahoo_history_integration import _Response
 from trading_hours_conformance import CompleteSession, TradingHoursFacts, check_trading_hours
 
@@ -148,7 +146,12 @@ def _fetch_yahoo_recording(
 
 
 def _yahoo_sample(name: str, symbol: str, facts: TradingHoursFacts) -> ConformanceSample:
-    return ConformanceSample("yfinance", name, symbol, facts, lambda mp, n=name: _fetch_yahoo_recording(mp, n))
+    def fetch(
+        mp: pytest.MonkeyPatch,
+    ) -> tuple[TradingHours, list[Bar], list[Bar], list[Bar], Timeframe]:
+        return _fetch_yahoo_recording(mp, name)
+
+    return ConformanceSample("yfinance", name, symbol, facts, fetch)
 
 
 def _quarter_hours(start_h: int, start_m: int, end_h: int, end_m: int) -> list[time]:
@@ -368,9 +371,11 @@ def _targeted_mutations(hours: TradingHours, facts: TradingHoursFacts) -> list[t
         orig = hours.early_close
         muts.append(("no_early_close", replace(hours, early_close=lambda _d: None)))
         for dm in (-15, 15):
-            muts.append((f"early_close_{dm:+d}m", replace(
-                hours, early_close=lambda d, fn=orig, delta=dm: None if (t := fn(d)) is None else _shift(t, delta),
-            )))
+            def shifted(d: date, fn: Callable[[date], time | None] = orig, delta: int = dm) -> time | None:
+                t = fn(d)
+                return None if t is None else _shift(t, delta)
+
+            muts.append((f"early_close_{dm:+d}m", replace(hours, early_close=shifted)))
     muts.append(("rollover_-1h", replace(hours, rollover=_shift(hours.rollover, -60))))
     muts.append(("rollover_+1h", replace(hours, rollover=_shift(hours.rollover, 60))))
     muts.append(("weekday_removed", replace(hours, weekdays=hours.weekdays - {min(hours.weekdays)})))
@@ -553,6 +558,7 @@ def test_sample_requirement_enforces_custom_and_non_us_default_providers() -> No
 # ------------------------------------------------------------------
 
 
+@pytest.mark.live_polling
 def test_sixday_provider_works_through_mainwindow(
     qtbot: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -577,7 +583,6 @@ def test_sixday_provider_works_through_mainwindow(
     monkeypatch.setattr(_FixedDateTime, "frozen", _t("2026-11-28T18:15"))
     monkeypatch.setattr(controller_module, "datetime", _FixedDateTime)
     monkeypatch.setattr(extension_runtime_module, "datetime", _FixedDateTime)
-    monkeypatch.setattr(MainWindow, "_refresh_live_bars", _production_refresh)
     monkeypatch.setattr(MainWindow, "_refresh_watchlist_snapshots", lambda _s: None)
     monkeypatch.setattr(MainWindow, "_refresh_level1", lambda _s: None)
     monkeypatch.setattr(ChartWidget, "older_history_bars_wanted", lambda _c: 0)
@@ -612,9 +617,14 @@ def test_sixday_provider_works_through_mainwindow(
         assert window._state.timeframe == Timeframe.MIN39
 
         window._request_provider_activation("sixday")
-        qtbot.waitUntil(lambda: window._validation_thread is None and window._pending_route is None and idle(), timeout=5000)
+        qtbot.waitUntil(
+            lambda: window._provider_session._validation_thread is None
+            and window._provider_session._pending_route is None
+            and idle(),
+            timeout=5000,
+        )
         assert window._cache.get_active_provider_connection_id() == "sixday"
-        assert not btn39.isEnabled() and not btn65.isEnabled() and window._state.timeframe == Timeframe.MIN30
+        assert not btn39.isEnabled() and not btn65.isEnabled() and window._state.timeframe == Timeframe.MIN30  # type: ignore[comparison-overlap]
         assert window._current_series is not None and window._current_series.hours == SIX_DAY_HOURS
 
         values = _capture_plots(window, monkeypatch)

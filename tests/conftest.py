@@ -19,8 +19,13 @@ def provider_registry() -> ProviderRegistry:
     return startup_registry()
 
 
-@pytest.fixture
-def isolated_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.fixture(autouse=True)
+def isolated_credentials(
+    request: pytest.FixtureRequest,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    if request.node.get_closest_marker("real_credentials") is not None:
+        return
     import app.controller as controller
     from data.provider.credentials import CredentialStoreAccess, UnavailableCredentialStore
 
@@ -29,6 +34,21 @@ def isolated_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
         "initialize_keyring_credential_store",
         lambda *, registry: CredentialStoreAccess(UnavailableCredentialStore("test"), False, "test"),
     )
+
+
+@pytest.fixture(autouse=True)
+def _isolated_finplot_windows() -> Iterator[None]:
+    """Reset finplot's module-level window/axis caches around tests that import it."""
+    def _reset_finplot() -> None:
+        fplt = sys.modules.get("finplot")
+        if fplt is not None:
+            fplt.windows.clear()
+            fplt.master_data.clear()
+            setattr(fplt, "last_ax", None)
+
+    _reset_finplot()
+    yield
+    _reset_finplot()
 
 
 def _hook_identity(hook: object) -> object:
@@ -88,10 +108,15 @@ def _extension_guard_reset() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
-def _no_live_polling(monkeypatch: pytest.MonkeyPatch) -> None:
+def _no_live_polling(
+    request: pytest.FixtureRequest,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     # The chart polls its newest bars on a wall-clock timer during the
     # regular session; tests that build a MainWindow must not depend on the
-    # time of day. tests/test_live_refresh.py opts back in.
+    # time of day. Tests marked @pytest.mark.live_polling opt back in.
+    if request.node.get_closest_marker("live_polling") is not None:
+        return
     controller = sys.modules.get("app.controller")
     if controller is not None:
         monkeypatch.setattr(controller.MainWindow, "_refresh_live_bars", lambda _window: None)
@@ -120,7 +145,9 @@ def _theme_state_restored(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pyt
         monkeypatch.setattr(controller, "USER_THEMES_DIR", tmp_path_factory.mktemp("themes"))
     app = QApplication.instance()
     if isinstance(app, QApplication) and not _BASE_STYLE:
-        _BASE_STYLE.append(app.style().objectName())  # first test: no stylesheet yet
+        current_style = app.style()
+        if current_style is not None:
+            _BASE_STYLE.append(current_style.objectName())  # first test: no stylesheet yet
     style = _BASE_STYLE[0] if _BASE_STYLE else ""
     palette = app.palette() if isinstance(app, QApplication) else None
     sheet = app.styleSheet() if isinstance(app, QApplication) else ""

@@ -1,20 +1,15 @@
 import threading
 import time
-from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta, tzinfo
-from pathlib import Path
 from typing import Any, Self
 from types import SimpleNamespace
 
-import finplot as fplt
 import pytest
-from PyQt6.QtCore import QEvent, QPoint, QPointF, Qt
-from PyQt6.QtGui import QMouseEvent
-from PyQt6.QtWidgets import QApplication
-from pytestqt.qtbot import QtBot
 
 import app.controller as controller_module
-from app.controller import MainWindow, _recent_history_start
+from app.controller import MainWindow
+from data.history_policy import recent_history_start as _recent_history_start
+from data.session import is_regular_session_timestamp
 from app.state import ChartExtensionState
 from data.provider.registry import ProviderRegistry
 from data.cache import Cache
@@ -40,15 +35,6 @@ from simplechart.api import (
 )
 
 _FIRST = datetime(2026, 6, 1, 13, 30, tzinfo=UTC)
-
-
-@pytest.fixture(autouse=True)
-def _isolated_finplot_windows() -> Iterator[None]:
-    # fplt.refresh() walks finplot's process-global window list; drop windows
-    # left by earlier tests, whose Qt objects are already deleted.
-    fplt.windows.clear()
-    yield
-    fplt.windows.clear()
 
 
 def _window(
@@ -106,83 +92,6 @@ def _view(window: MainWindow) -> list[tuple[float, float]]:
 
 def _sma_keys(window: MainWindow) -> list[str]:
     return [key for key in window._chart.plot_manager.active_series_keys() if key.startswith("sma_")]
-
-
-@pytest.mark.parametrize(
-    ("scaletype", "price", "scalef"),
-    [("linear", 370.0, 1), ("linear", 2_000_000.0, 1_000_000), ("log", 370.0, 1)],
-    ids=["linear", "scaled", "log"],
-)
-def test_price_axis_drag_rescales_progressively(
-    provider_registry: ProviderRegistry,
-    qtbot: QtBot,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    scaletype: str,
-    price: float,
-    scalef: int,
-) -> None:
-    window = _window(provider_registry, qtbot, tmp_path, monkeypatch)
-    chart = window._chart
-    price_ax = chart._price_panel.ax
-    fplt.set_y_scale(scaletype, ax=price_ax)
-    series = OHLCVSeries("XBI", Timeframe.MIN5, [
-        Bar(_FIRST + timedelta(minutes=5 * i), price, price * 1.02, price * 0.98, price, 1_000)
-        for i in range(40)
-    ])
-    window._render(series)
-    window.resize(1200, 800)
-    window.show()
-    qtbot.waitExposed(window)
-
-    viewbox = price_ax.vb
-    assert (viewbox.yscale.scaletype, viewbox.yscale.scalef) == (scaletype, scalef)
-    axis = price_ax.getAxis("right")
-    master = chart._master
-    widget = master.viewport()
-    start = master.mapFromScene(QPointF(
-        axis.scenePos().x() + axis.width() / 2,
-        viewbox.sceneBoundingRect().center().y(),
-    ))
-    assert not viewbox.sceneBoundingRect().contains(master.mapToScene(start))
-
-    def send_mouse(
-        kind: QEvent.Type, offset: int, button: Qt.MouseButton, buttons: Qt.MouseButton,
-    ) -> None:
-        pos = start + QPoint(0, offset)
-        event = QMouseEvent(
-            kind, QPointF(pos), QPointF(widget.mapToGlobal(pos)),
-            button, buttons, Qt.KeyboardModifier.NoModifier,
-        )
-        QApplication.sendEvent(widget, event)
-        # pyqtgraph throttles mouse moves to 100 Hz.
-        qtbot.wait(20)
-
-    def price_range() -> tuple[float, float]:
-        rect = viewbox.viewRect()
-        return float(viewbox.yscale.xform(rect.top())), float(viewbox.yscale.xform(rect.bottom()))
-
-    initial = price_range()
-    left = Qt.MouseButton.LeftButton
-    none = Qt.MouseButton.NoButton
-    send_mouse(QEvent.Type.MouseMove, 0, none, none)
-    send_mouse(QEvent.Type.MouseButtonPress, 0, left, left)
-    ranges = []
-    for offset in (8, 32, 64):
-        send_mouse(QEvent.Type.MouseMove, offset, none, left)
-        ranges.append(price_range())
-    send_mouse(QEvent.Type.MouseButtonRelease, 64, left, none)
-
-    assert ranges[0] == pytest.approx(initial)
-    assert all(price * 0.97 < low < high < price * 1.03 for low, high in ranges)
-    spans = [high - low for low, high in ranges]
-    assert spans[0] > spans[1] > spans[2]
-
-    assert not viewbox.v_autozoom
-    before_update = price_range()
-    viewbox.v_zoom_scale = 1.0  # Remove zoom padding for an exact endpoint comparison.
-    assert viewbox.update_y_zoom()
-    assert price_range() == pytest.approx(before_update)
 
 
 def test_recent_render_then_history_merge_keeps_view_and_indicators(
@@ -332,12 +241,12 @@ def test_history_merge_is_held_during_real_drag_and_applied_once_after(
 
     monkeypatch.setattr(window, "_apply_history_merge", record_merge)
 
-    assert window._on_drag_start(10.0, 100.0, 1.0, 1.0)
+    assert window._extensions.on_drag_start(10.0, 100.0, 1.0, 1.0)
     window._on_chart_fetch_done(request, full)
     assert window._current_series is recent
     assert merges == []
-    window._on_drag_move(12.0, 100.0, 1.0, 1.0)
-    window._on_drag_finish(12.0, 100.0, 1.0, 1.0)
+    window._extensions.on_drag_move(12.0, 100.0, 1.0, 1.0)
+    window._extensions.on_drag_finish(12.0, 100.0, 1.0, 1.0)
 
     # The drag resolved its timestamp against the series it started on.
     expected = int(recent.bars[12].timestamp.timestamp() * 1000)
@@ -393,7 +302,7 @@ def _production_recent_start(window: MainWindow, now: datetime) -> datetime:
         Timeframe.MIN5,
         now - timedelta(days=600),
         now,
-        window._extension_lookback_bars("XBI", Timeframe.MIN5),
+        window._extensions.lookback_bars_for("XBI", Timeframe.MIN5),
         hours=US_EQUITY,
     )
 
@@ -416,7 +325,7 @@ class _GatedPagedProvider(DataProvider):
         slot = start.replace(second=0, microsecond=0)
         slot -= timedelta(minutes=slot.minute % 5)
         while slot < end:
-            if slot >= start and controller_module.is_regular_session_timestamp(slot):
+            if slot >= start and is_regular_session_timestamp(slot):
                 bars.append(Bar(slot, 100.0, 101.0, 99.0, 100.5, 1_000))
             slot += timedelta(minutes=5)
         return bars
@@ -455,7 +364,7 @@ def test_production_load_renders_recent_window_before_backfill_completes(
     ) -> DataProvider:
         return provider
 
-    monkeypatch.setattr(controller_module.ProviderRegistry, "create_provider", staticmethod(create_test_provider))
+    monkeypatch.setattr(ProviderRegistry, "create_provider", staticmethod(create_test_provider))
     monkeypatch.setattr(controller_module, "show_warning", lambda *_args: None)
     window._state.symbol = "XBI"
     window._state.timeframe = Timeframe.MIN5
@@ -532,7 +441,7 @@ def test_load_timing_log_records_production_load_steps(
     now = datetime.now(tz=UTC)
     provider = _GatedPagedProvider(_production_recent_start(window, now))
     monkeypatch.setattr(
-        controller_module.ProviderRegistry, "create_provider", staticmethod(lambda _connection, _store: provider),
+        ProviderRegistry, "create_provider", staticmethod(lambda _connection, _store: provider),
     )
     real_clear = window._chart.clear_all
 
@@ -584,12 +493,13 @@ def test_new_symbol_load_requests_the_quote_once(
         window, "_refresh_level1", lambda: quote_requests.append(window._state.symbol),
     )
     monkeypatch.setattr(window, "_chart_load_timer", _InertTimer())
-    window._level1_symbol = "SPY"
+    window._quotes._level1_symbol = "SPY"
     window._state.symbol = "XBI"
     window._state.timeframe = Timeframe.MIN5
 
     window._load()  # symbol changed: the click refreshes the quote
     request = window._current_chart_request
+    assert request is not None
     window._on_chart_recent_ready(request, _series(300, _FIRST + timedelta(minutes=5 * 200)))
     window._on_chart_fetch_done(request, _series(500))
 
@@ -606,12 +516,13 @@ def test_timeframe_switch_still_refreshes_the_quote_after_load(
         window, "_refresh_level1", lambda: quote_requests.append(window._state.symbol),
     )
     monkeypatch.setattr(window, "_chart_load_timer", _InertTimer())
-    window._level1_symbol = "XBI"
+    window._quotes._level1_symbol = "XBI"
     window._state.symbol = "XBI"
     window._state.timeframe = Timeframe.MIN5
 
     window._load()  # same symbol: no quote request on click
     request = window._current_chart_request
+    assert request is not None
     window._on_chart_fetch_done(request, _series(300))
 
     assert quote_requests == ["XBI"]
@@ -842,7 +753,7 @@ def test_production_backfill_progress_renders_anchored_content_before_completion
     anchor = recent_start - timedelta(days=10)
     provider = _CutGatedPagedProvider(recent_start - timedelta(days=40))
     monkeypatch.setattr(
-        controller_module.ProviderRegistry, "create_provider", staticmethod(lambda _connection, _store: provider),
+        ProviderRegistry, "create_provider", staticmethod(lambda _connection, _store: provider),
     )
     monkeypatch.setattr(controller_module, "show_warning", lambda *_args: None)
     monkeypatch.setattr(
@@ -894,7 +805,9 @@ def test_production_backfill_progress_renders_anchored_content_before_completion
 def test_history_progress_signal_carries_utc_ms_timestamps_intact(
     provider_registry: ProviderRegistry,
 ) -> None:
-    worker = controller_module._FetchWorker(
+    from app.chart_workers import FetchWorker
+
+    worker = FetchWorker(
         db_path=":memory:",
         credential_store=UnavailableCredentialStore("test"),
         request=object(),  # type: ignore[arg-type]

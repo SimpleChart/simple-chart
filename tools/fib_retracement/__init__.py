@@ -1,27 +1,21 @@
-from bisect import bisect_left
+from dataclasses import dataclass, replace
 from typing import Any
 
 import numpy as np
 
-from tools.fib_retracement.models import FIB_LEVELS, FibRetracementRecord
-from tools.fib_retracement.session_store import (
-    FibRetracementStore,
-    fib_drawing_key,
-)
 from simplechart.api import (
     ChartEvent,
-    ChoiceParam,
-    DragSession,
-    DrawingSession,
-    DrawingToolResult,
-    FloatParam,
-    HitTestResult,
-    HorizontalSegmentRender,
     ChartExtension,
     ChartExtensionAddMode,
     ChartExtensionConfig,
     ChartExtensionMutation,
     ChartExtensionRender,
+    ChoiceParam,
+    DragSession,
+    DrawingSession,
+    DrawingToolResult,
+    HitTestResult,
+    HorizontalSegmentRender,
     LINE_STYLE_OPTIONS,
     MarkerRender,
     OHLCVSeries,
@@ -31,13 +25,28 @@ from simplechart.api import (
     register_store_handler,
     series_arrays,
 )
+from tools._common import (
+    DEFAULT_COLOR,
+    age_off_param,
+    choice_value,
+    exact_timestamp_index,
+    float_value,
+)
+from tools.fib_retracement.models import FIB_LEVELS, FibRetracementRecord
+from tools.fib_retracement.session_store import (
+    FibRetracementStore,
+    fib_drawing_key,
+)
 
 _ANCHOR_MODE_OPTIONS: list[str] = ["swing_wick", "close"]
 _LABEL_POSITION_OPTIONS: list[str] = ["right", "left"]
-_DEFAULT_COLOR = "#8b5a2b"
 _DEFAULT_AGE_OFF_DAYS = 2.0
 _HIT_X_BUFFER = 0.65
 _HANDLE_HIT_Y_FRACTION = 0.004
+_LEVEL_PARAM_KEYS: tuple[tuple[float, str], ...] = tuple(
+    (level, f"show_{level * 100.0:.1f}".replace(".", "_"))
+    for level in FIB_LEVELS
+)
 
 
 class FibonacciRetracementIndicator(ChartExtension):
@@ -56,20 +65,15 @@ class FibonacciRetracementIndicator(ChartExtension):
         return {
             "drawings": [],
             "anchor_price_mode": ChoiceParam("swing_wick", _ANCHOR_MODE_OPTIONS),
-            "color": _DEFAULT_COLOR,
+            "color": DEFAULT_COLOR,
             "line_width": 1.0,
             "line_style": ChoiceParam("solid", LINE_STYLE_OPTIONS),
             "persist_across_sessions": False,
-            "age_off_days": FloatParam(_DEFAULT_AGE_OFF_DAYS, minimum=0.0, maximum=3650.0, step=1.0, decimals=1),
+            "age_off_days": age_off_param(_DEFAULT_AGE_OFF_DAYS),
             "show_price_labels": False,
             "label_position": ChoiceParam("right", _LABEL_POSITION_OPTIONS),
             "show_anchor_handles": True,
-            "show_0_0": True,
-            "show_23_6": True,
-            "show_38_2": True,
-            "show_50_0": True,
-            "show_61_8": True,
-            "show_100_0": True,
+            **{key: True for _, key in _LEVEL_PARAM_KEYS},
         }
 
     def add_mode(self) -> ChartExtensionAddMode:
@@ -84,20 +88,13 @@ class FibonacciRetracementIndicator(ChartExtension):
     def preserve_ui_state_per_symbol(self) -> bool:
         return False
 
-    def compute(
-        self,
-        series: OHLCVSeries,
-        params: dict[str, Any],
-    ) -> dict[str, np.ndarray]:
-        return {}
-
     def render(
         self,
         series: OHLCVSeries,
         params: dict[str, Any],
     ) -> ChartExtensionRender:
         render = ChartExtensionRender()
-        timestamps = _series_timestamps(series)
+        timestamps = series_arrays(series).timestamps_ms
         for drawing in _drawings_for_series(params, series):
             layout = _drawing_layout(series, drawing, timestamps)
             if layout is None:
@@ -136,7 +133,7 @@ class FibonacciRetracementIndicator(ChartExtension):
         if drawing is None:
             return ChartExtensionRender()
         render = ChartExtensionRender()
-        timestamps = _series_timestamps(series)
+        timestamps = series_arrays(series).timestamps_ms
         layout = _live_drawing_layout(series, drawing, event, timestamps)
         if layout is None:
             return render
@@ -181,7 +178,7 @@ class FibonacciRetracementIndicator(ChartExtension):
         event: ChartEvent,
         visible_keys: set[str],
     ) -> HitTestResult | None:
-        timestamps = _series_timestamps(series)
+        timestamps = series_arrays(series).timestamps_ms
         for drawing in _drawings_for_series(params, series):
             key = fib_drawing_key(drawing)
             hit_key = _visible_drawing_key(key, visible_keys)
@@ -220,7 +217,7 @@ class FibonacciRetracementIndicator(ChartExtension):
         session: DragSession,
         event: ChartEvent,
     ) -> ChartExtensionRender | None:
-        timestamps = _series_timestamps(series)
+        timestamps = series_arrays(series).timestamps_ms
         updated = _updated_drag_drawing(series, session, event, timestamps)
         if updated is None:
             return None
@@ -280,16 +277,11 @@ class FibonacciRetracementIndicator(ChartExtension):
                 "line_width": drawing.line_width,
                 "line_style": ChoiceParam(drawing.line_style, LINE_STYLE_OPTIONS),
                 "persist_across_sessions": drawing.persist_across_sessions,
-                "age_off_days": FloatParam(drawing.age_off_days, minimum=0.0, maximum=3650.0, step=1.0, decimals=1),
+                "age_off_days": age_off_param(drawing.age_off_days),
                 "label_position": ChoiceParam(drawing.label_position, _LABEL_POSITION_OPTIONS),
                 "show_price_labels": drawing.show_price_labels,
                 "show_anchor_handles": drawing.show_anchor_handles,
-                "show_0_0": 0.0 in drawing.visible_levels,
-                "show_23_6": 0.236 in drawing.visible_levels,
-                "show_38_2": 0.382 in drawing.visible_levels,
-                "show_50_0": 0.5 in drawing.visible_levels,
-                "show_61_8": 0.618 in drawing.visible_levels,
-                "show_100_0": 1.0 in drawing.visible_levels,
+                **{key: level in drawing.visible_levels for level, key in _LEVEL_PARAM_KEYS},
             },
         )
 
@@ -324,19 +316,12 @@ class FibonacciRetracementIndicator(ChartExtension):
         )
 
 
+@dataclass(frozen=True, slots=True)
 class _DrawingLayout:
-
-    def __init__(
-        self,
-        start_index: int,
-        end_index: float,
-        start_price: float,
-        end_price: float,
-    ) -> None:
-        self.start_index = start_index
-        self.end_index = end_index
-        self.start_price = start_price
-        self.end_price = end_price
+    start_index: int
+    end_index: float
+    start_price: float
+    end_price: float
 
 
 def fib_drawing_for_key(
@@ -390,14 +375,14 @@ def _drawing_base_key(series_key: str) -> str:
 
 def _drawing_defaults(params: dict[str, Any]) -> dict[str, Any]:
     return {
-        "anchor_price_mode": _choice_value(params.get("anchor_price_mode", "swing_wick")),
-        "color": str(params.get("color", _DEFAULT_COLOR)),
+        "anchor_price_mode": choice_value(params.get("anchor_price_mode", "swing_wick")),
+        "color": str(params.get("color", DEFAULT_COLOR)),
         "line_width": float(params.get("line_width", 1.0)),
-        "line_style": _choice_value(params.get("line_style", "solid")),
+        "line_style": choice_value(params.get("line_style", "solid")),
         "persist_across_sessions": bool(params.get("persist_across_sessions", False)),
-        "age_off_days": _float_value(params.get("age_off_days", _DEFAULT_AGE_OFF_DAYS)),
+        "age_off_days": float_value(params.get("age_off_days", _DEFAULT_AGE_OFF_DAYS)),
         "show_price_labels": bool(params.get("show_price_labels", False)),
-        "label_position": _choice_value(params.get("label_position", "right")),
+        "label_position": choice_value(params.get("label_position", "right")),
         "show_anchor_handles": bool(params.get("show_anchor_handles", True)),
         "visible_levels": _visible_levels_from_params(params),
     }
@@ -512,10 +497,10 @@ def _drawings_for_series(
 def _drawing_layout(
     series: OHLCVSeries,
     drawing: FibRetracementRecord,
-    timestamps: list[int],
+    timestamps: np.ndarray,
 ) -> _DrawingLayout | None:
-    start_index = _timestamp_to_exact_index(drawing.start_timestamp_ms, timestamps)
-    end_index = _timestamp_to_exact_index(drawing.end_timestamp_ms, timestamps)
+    start_index = exact_timestamp_index(drawing.start_timestamp_ms, timestamps)
+    end_index = exact_timestamp_index(drawing.end_timestamp_ms, timestamps)
     if start_index is None or end_index is None:
         return None
     start_bar = series.bars[start_index]
@@ -531,9 +516,9 @@ def _live_drawing_layout(
     series: OHLCVSeries,
     drawing: FibRetracementRecord,
     event: ChartEvent,
-    timestamps: list[int],
+    timestamps: np.ndarray,
 ) -> _DrawingLayout | None:
-    start_index = _timestamp_to_exact_index(drawing.start_timestamp_ms, timestamps)
+    start_index = exact_timestamp_index(drawing.start_timestamp_ms, timestamps)
     if start_index is None:
         return None
     start_bar = series.bars[start_index]
@@ -548,34 +533,20 @@ def _updated_drag_drawing(
     series: OHLCVSeries,
     session: DragSession,
     event: ChartEvent,
-    timestamps: list[int],
+    timestamps: np.ndarray,
 ) -> FibRetracementRecord | None:
     if event.bar_index is None or event.timestamp_ms is None:
         return None
     drawing = fib_drawing_for_key(session.working_params["drawings"], session.handle_key)
     if drawing is None:
         return None
-    start_index = _timestamp_to_exact_index(drawing.start_timestamp_ms, timestamps)
+    start_index = exact_timestamp_index(drawing.start_timestamp_ms, timestamps)
     if start_index is None or event.bar_index <= start_index:
         return None
-    return FibRetracementRecord(
-        symbol=drawing.symbol,
-        timeframe=drawing.timeframe,
-        start_timestamp_ms=drawing.start_timestamp_ms,
+    return replace(
+        drawing,
         end_timestamp_ms=event.timestamp_ms,
         direction=_direction_for_event(series, start_index, event),
-        anchor_price_mode=drawing.anchor_price_mode,
-        color=drawing.color,
-        line_width=drawing.line_width,
-        line_style=drawing.line_style,
-        show_price_labels=drawing.show_price_labels,
-        label_position=drawing.label_position,
-        show_anchor_handles=drawing.show_anchor_handles,
-        visible_levels=drawing.visible_levels,
-        persist_across_sessions=drawing.persist_across_sessions,
-        updated_at_ms=drawing.updated_at_ms,
-        age_off_days=drawing.age_off_days,
-        drawing_id=drawing.drawing_id,
     )
 
 
@@ -583,37 +554,19 @@ def _configured_drawing(
     drawing: FibRetracementRecord,
     params: dict[str, Any],
 ) -> FibRetracementRecord:
-    return FibRetracementRecord(
-        symbol=drawing.symbol,
-        timeframe=drawing.timeframe,
-        start_timestamp_ms=drawing.start_timestamp_ms,
-        end_timestamp_ms=drawing.end_timestamp_ms,
-        direction=drawing.direction,
-        anchor_price_mode=_choice_value(params["anchor_price_mode"]),
+    return replace(
+        drawing,
+        anchor_price_mode=choice_value(params["anchor_price_mode"]),
         color=str(params["color"]),
         line_width=float(params["line_width"]),
-        line_style=_choice_value(params["line_style"]),
+        line_style=choice_value(params["line_style"]),
         persist_across_sessions=bool(params["persist_across_sessions"]),
-        age_off_days=_float_value(params["age_off_days"]),
+        age_off_days=float_value(params["age_off_days"]),
         show_price_labels=bool(params["show_price_labels"]),
-        label_position=_choice_value(params["label_position"]),
+        label_position=choice_value(params["label_position"]),
         show_anchor_handles=bool(params["show_anchor_handles"]),
         visible_levels=_visible_levels_from_params(params),
-        updated_at_ms=drawing.updated_at_ms,
-        drawing_id=drawing.drawing_id,
     )
-
-
-def _series_timestamps(series: OHLCVSeries) -> list[int]:
-    timestamps: list[int] = series_arrays(series).timestamps_ms.tolist()
-    return timestamps
-
-
-def _timestamp_to_exact_index(timestamp_ms: int, timestamps: list[int]) -> int | None:
-    idx = bisect_left(timestamps, timestamp_ms)
-    if idx < len(timestamps) and timestamps[idx] == timestamp_ms:
-        return idx
-    return None
 
 
 def _direction_for_event(
@@ -707,30 +660,11 @@ def _local_price_range(series: OHLCVSeries, index: int) -> float:
 
 
 def _visible_levels_from_params(params: dict[str, Any]) -> tuple[float, ...]:
-    values: list[float] = []
-    for level, key in (
-        (0.0, "show_0_0"),
-        (0.236, "show_23_6"),
-        (0.382, "show_38_2"),
-        (0.5, "show_50_0"),
-        (0.618, "show_61_8"),
-        (1.0, "show_100_0"),
-    ):
-        if bool(params.get(key, True)):
-            values.append(level)
-    return tuple(values)
-
-
-def _choice_value(value: Any) -> str:
-    if isinstance(value, ChoiceParam):
-        return value.value
-    return str(value)
-
-
-def _float_value(value: Any) -> float:
-    if isinstance(value, FloatParam):
-        return value.value
-    return float(value)
+    return tuple(
+        level
+        for level, key in _LEVEL_PARAM_KEYS
+        if bool(params.get(key, True))
+    )
 
 
 register_extension(FibonacciRetracementIndicator)

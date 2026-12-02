@@ -15,7 +15,6 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-import finplot as fplt
 import pytest
 from PyQt6.QtWidgets import QLabel, QMenu, QToolButton
 
@@ -23,6 +22,7 @@ import app.controller as controller_module
 from app.controller import MainWindow
 from app.dialogs import ApplicationMessageDialog
 from app.extension_config import ExtensionConfigDialog
+from app.extension_presenter import drawing_tool_entries
 from app.state import ChartExtensionState
 from data.provider.registry import ProviderRegistry
 from data.models import Bar, OHLCVSeries, Timeframe
@@ -50,13 +50,6 @@ _HEALTHY_LABEL = "Healthy Plugin"
 _HEALTHY_KEY = f"{_HEALTHY}_line"
 _NOTICE_TITLE = "Startup Notice"
 _FAULT_NOTICE = f"'{_FAULT_LABEL}' failed and was turned off. Details were logged."
-
-
-@pytest.fixture(autouse=True)
-def _isolated_finplot_windows() -> Iterator[None]:
-    fplt.windows.clear()
-    yield
-    fplt.windows.clear()
 
 
 @pytest.fixture(autouse=True)
@@ -225,16 +218,16 @@ def _switch_symbol(scene: _Scene) -> None:
 def _add_menu(scene: _Scene) -> None:
     _menu_picks(scene.monkeypatch, _FAULT_LABEL)
     _config_dialog_answers(scene.monkeypatch, ExtensionConfigDialog.DialogCode.Rejected)
-    scene.window._on_add_extension()
+    scene.window._extensions.on_add_extension()
 
 
 def _toolbar_entries(scene: _Scene) -> None:
-    scene.window._drawing_tool_entries()
+    drawing_tool_entries()
 
 
 def _right_click(scene: _Scene, pick: str | None) -> None:
     _menu_picks(scene.monkeypatch, pick)
-    scene.window._on_bar_right_clicked(5.0, 100.0, 1.0, 1.0)
+    scene.window._extensions.on_bar_right_clicked(5.0, 100.0, 1.0, 1.0)
 
 
 def _context_menu(scene: _Scene) -> None:
@@ -250,66 +243,66 @@ def _healthy_context_action(scene: _Scene) -> None:
 
 
 def _drag_start(scene: _Scene) -> None:
-    scene.window._on_drag_start(5.0, 100.0, 1.0, 1.0)
+    scene.window._extensions.on_drag_start(5.0, 100.0, 1.0, 1.0)
 
 
 def _drag_move(scene: _Scene) -> None:
     _drag_start(scene)
-    scene.window._on_drag_move(6.0, 100.0, 1.0, 1.0)
+    scene.window._extensions.on_drag_move(6.0, 100.0, 1.0, 1.0)
 
 
 def _drag_finish(scene: _Scene) -> None:
     _drag_move(scene)
-    scene.window._on_drag_finish(7.0, 100.0, 1.0, 1.0)
+    scene.window._extensions.on_drag_finish(7.0, 100.0, 1.0, 1.0)
 
 
 def _drag_cancel(scene: _Scene) -> None:
     _drag_move(scene)
-    scene.window._on_drag_cancel()
+    scene.window._extensions.on_drag_cancel()
 
 
 def _draw_start(scene: _Scene) -> None:
-    scene.window._on_drawing_tool_selected(_FAULT)
-    scene.window._on_bar_clicked(5.0, 100.0, 1.0, 1.0)
+    scene.window._extensions.on_drawing_tool_selected(_FAULT)
+    scene.window._extensions.on_bar_clicked(5.0, 100.0, 1.0, 1.0)
 
 
 def _draw_preview(scene: _Scene) -> None:
     _draw_start(scene)
-    scene.window._on_mouse_move(6.0, 100.0, 1.0, 1.0)
-    scene.window._flush_drawing_preview()
+    scene.window._extensions.on_mouse_move(6.0, 100.0, 1.0, 1.0)
+    scene.window._extensions.flush_drawing_preview()
 
 
 def _draw_advance(scene: _Scene) -> None:
     _draw_preview(scene)
-    scene.window._on_bar_clicked(7.0, 100.0, 1.0, 1.0)
+    scene.window._extensions.on_bar_clicked(7.0, 100.0, 1.0, 1.0)
 
 
 def _draw_commit(scene: _Scene) -> None:
     _draw_preview(scene)
-    scene.window._on_commit_shortcut()
+    scene.window._extensions.on_commit_shortcut()
 
 
 def _draw_cancel(scene: _Scene) -> None:
     _draw_preview(scene)
-    scene.window._on_cancel_shortcut()
+    scene.window._extensions.on_cancel_shortcut()
 
 
 def _healthy_draw(scene: _Scene) -> None:
-    scene.window._on_drawing_tool_selected(_HEALTHY)
-    scene.window._on_bar_clicked(5.0, 100.0, 1.0, 1.0)
+    scene.window._extensions.on_drawing_tool_selected(_HEALTHY)
+    scene.window._extensions.on_bar_clicked(5.0, 100.0, 1.0, 1.0)
 
 
 def _toggle(scene: _Scene) -> None:
-    scene.window._on_extension_toggled(_FAULT_KEY)
+    scene.window._extensions.on_extension_toggled(_FAULT_KEY)
 
 
 def _configure(scene: _Scene) -> None:
     _config_dialog_answers(scene.monkeypatch, ExtensionConfigDialog.DialogCode.Accepted)
-    scene.window._on_extension_configure(_FAULT_KEY)
+    scene.window._extensions.on_extension_configure(_FAULT_KEY)
 
 
 def _remove(scene: _Scene) -> None:
-    scene.window._on_extension_remove(_FAULT_KEY)
+    scene.window._extensions.on_extension_remove(_FAULT_KEY)
 
 
 @dataclass(frozen=True)
@@ -387,10 +380,10 @@ def _assert_turned_off_with_one_notice(scene: _Scene, qtbot: Any) -> None:
 def _assert_cleared(scene: _Scene) -> None:
     window = scene.window
     pm = window._chart.plot_manager
-    assert window._drawing_session is None
-    assert window._active_drawing_tool != _FAULT
+    assert window._extensions.drawing_session is None
+    assert window._extensions.active_drawing_tool != _FAULT
     assert not window._extension_runtime.drag_active
-    assert not window._preview_keys
+    assert not window._extensions.preview_keys
     assert not any(key.startswith(_FAULT) for key in pm.active_series_keys())
     assert not any(key.startswith(_FAULT) for key in pm.active_marker_keys())
     assert not any(key.startswith(_FAULT) for key in window._chart.legend._labels)
@@ -431,18 +424,18 @@ def _follow_ups(scene: _Scene) -> list[str]:
     window._reload_extensions(draw_bars=False)
     offered = _menu_picks(scene.monkeypatch, _FAULT_LABEL)
     _config_dialog_answers(scene.monkeypatch, ExtensionConfigDialog.DialogCode.Accepted)
-    window._on_add_extension()
-    window._drawing_tool_entries()
-    window._on_drawing_tool_selected(_FAULT)
-    assert window._active_drawing_tool is None
-    window._on_bar_clicked(5.0, 100.0, 1.0, 1.0)
-    window._on_bar_right_clicked(5.0, 100.0, 1.0, 1.0)
-    window._on_drag_start(5.0, 100.0, 1.0, 1.0)
-    window._on_drag_move(6.0, 100.0, 1.0, 1.0)
-    window._on_drag_finish(6.0, 100.0, 1.0, 1.0)
-    window._on_extension_toggled(_FAULT_KEY)
-    window._on_extension_configure(_FAULT_KEY)
-    window._on_extension_remove(_FAULT_KEY)
+    window._extensions.on_add_extension()
+    drawing_tool_entries()
+    window._extensions.on_drawing_tool_selected(_FAULT)
+    assert window._extensions.active_drawing_tool is None
+    window._extensions.on_bar_clicked(5.0, 100.0, 1.0, 1.0)
+    window._extensions.on_bar_right_clicked(5.0, 100.0, 1.0, 1.0)
+    window._extensions.on_drag_start(5.0, 100.0, 1.0, 1.0)
+    window._extensions.on_drag_move(6.0, 100.0, 1.0, 1.0)
+    window._extensions.on_drag_finish(6.0, 100.0, 1.0, 1.0)
+    window._extensions.on_extension_toggled(_FAULT_KEY)
+    window._extensions.on_extension_configure(_FAULT_KEY)
+    window._extensions.on_extension_remove(_FAULT_KEY)
     return offered
 
 
@@ -595,18 +588,18 @@ def test_reselecting_a_tool_whose_cancel_fails_leaves_no_tool_selected(
         add_mode="toolbar",
     )
     window = scene.window
-    window._on_drawing_tool_selected(_FAULT)
-    window._on_bar_clicked(5.0, 100.0, 1.0, 1.0)
-    assert window._drawing_session is not None
+    window._extensions.on_drawing_tool_selected(_FAULT)
+    window._extensions.on_bar_clicked(5.0, 100.0, 1.0, 1.0)
+    assert window._extensions.drawing_session is not None
     arm(scene.fault)
     caplog.clear()
     caplog.set_level(logging.WARNING)
 
-    window._on_drawing_tool_selected(_FAULT)
+    window._extensions.on_drawing_tool_selected(_FAULT)
 
     assert scene.fault.CALLS[-1] == "cancel_drawing"
     _assert_turned_off_with_one_notice(scene, qtbot)
-    assert window._active_drawing_tool is None
+    assert window._extensions.active_drawing_tool is None
     buttons = window._chart.legend._tool_palette._tool_buttons
     assert not buttons[_FAULT].isChecked()
     _assert_isolated(scene, qtbot, caplog)
@@ -622,17 +615,17 @@ def test_failure_during_a_drawing_session_of_another_tool_keeps_that_session(
     scene = _scene(provider_registry, qtbot, tmp_path, monkeypatch, fail_in="render")
     window = scene.window
     scene.healthy.CLEAR_ON_START = False
-    window._on_drawing_tool_selected(_HEALTHY)
-    window._on_bar_clicked(5.0, 100.0, 1.0, 1.0)
-    session = window._drawing_session
+    window._extensions.on_drawing_tool_selected(_HEALTHY)
+    window._extensions.on_bar_clicked(5.0, 100.0, 1.0, 1.0)
+    session = window._extensions.drawing_session
     assert session is not None and session.extension_name == _HEALTHY
     arm(scene.fault)
 
     _reload(scene)
     _assert_turned_off_with_one_notice(scene, qtbot)
 
-    assert window._drawing_session is session
-    assert window._active_drawing_tool == _HEALTHY
+    assert window._extensions.drawing_session is session
+    assert window._extensions.active_drawing_tool == _HEALTHY
 
 
 def test_plugin_failing_at_import_is_skipped_and_the_app_starts(
@@ -664,8 +657,8 @@ def test_plugin_failing_at_import_is_skipped_and_the_app_starts(
     assert [_dialog_text(dialog) for dialog in _notice_dialogs(window)] == [
         "Plugin 'a_broken.py' could not be loaded and was skipped."
     ]
-    assert [entry[0] for entry in window._drawing_tool_entries()].count(_HEALTHY) == 1
-    assert "iso_broken" not in [entry[0] for entry in window._drawing_tool_entries()]
+    assert [entry[0] for entry in drawing_tool_entries()].count(_HEALTHY) == 1
+    assert "iso_broken" not in [entry[0] for entry in drawing_tool_entries()]
     window._state.symbol = "XBI"
     window._state.timeframe = Timeframe.MIN5
     window._on_fetch_done(_series("XBI"))
@@ -680,7 +673,7 @@ def test_plugin_failing_at_import_is_skipped_and_the_app_starts(
 def test_startup_clashes_keep_built_in_menu_render_and_store(
     provider_registry: ProviderRegistry, qtbot: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from indicators.avwap import avwap_anchor_key
+    from indicators.avwap.models import avwap_anchor_key
     from indicators.avwap.anchor_store import AvwapAnchorStore
 
     plugins = tmp_path / "plugins"

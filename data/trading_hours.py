@@ -55,6 +55,11 @@ class TradingHours:
     def duration_minutes(self) -> int:
         return (minutes_since_midnight(self.close) - minutes_since_midnight(self.open)) % 1440 or 1440
 
+    def duration_minutes_on(self, day: date) -> int:
+        return (
+            minutes_since_midnight(self.close_on(day)) - minutes_since_midnight(self.open)
+        ) % 1440 or 1440
+
     def close_on(self, day: date) -> time:
         early = self.early_close(day)
         return self.close if early is None else early

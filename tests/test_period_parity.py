@@ -231,8 +231,10 @@ def test_period_values_match_head(
 
 
 def _equal_bits(actual: np.ndarray, expected: np.ndarray) -> np.ndarray:
-    return (actual.view(np.uint64) == expected.view(np.uint64)) | (
-        np.isnan(actual) & np.isnan(expected)
+    return np.asarray(
+        (actual.view(np.uint64) == expected.view(np.uint64))
+        | (np.isnan(actual) & np.isnan(expected)),
+        dtype=bool,
     )
 
 

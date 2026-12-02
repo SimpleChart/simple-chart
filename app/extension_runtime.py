@@ -13,8 +13,10 @@ from app.state import ChartExtensionState, State
 from chart.window import INITIAL_VISIBLE_BARS
 from data.cache import Cache, TemporaryDailyBar
 from data.calendar import session_date_anchor
+from data.history_policy import session_days_to_calendar_days
 from data.models import Bar, OHLCVSeries, Timeframe
 from data.session import daily_bar_date, daily_read_end
+from data.timestamps import datetime_to_ms
 from data.trading_hours import US_EQUITY
 from simplechart.extensions._base import _resolve_period_unit
 from simplechart.extensions._guard import call_extension, is_disabled
@@ -52,6 +54,7 @@ from simplechart.api import (
     PeriodUnit,
     all_extensions,
     bars_for_n_days,
+    series_arrays,
 )
 
 _DAY_MS = 86_400_000
@@ -318,7 +321,7 @@ class ChartExtensionRuntime:
         bar_index = self._nearest_bar_index(series, x)
         timestamp_ms = None
         if bar_index is not None:
-            timestamp_ms = int(series.bars[bar_index].timestamp.timestamp() * 1000)
+            timestamp_ms = datetime_to_ms(series.bars[bar_index].timestamp)
         return ChartEvent(
             x=x,
             y=y,
@@ -867,8 +870,8 @@ class ChartExtensionRuntime:
             self._cache_namespace,
             series.symbol,
             Timeframe.DAILY,
-            int(start.timestamp() * 1000),
-            int(daily_read_end(series.hours, end).timestamp() * 1000),
+            datetime_to_ms(start),
+            datetime_to_ms(daily_read_end(series.hours, end)),
         )
 
     def _nearest_bar_index(self, series: OHLCVSeries, x: float) -> int | None:
@@ -884,19 +887,17 @@ class ChartExtensionRuntime:
         if x < 100_000_000:
             return None
         x_ms = int(x * 1000) if x < 10_000_000_000 else int(x)
-        timestamps = [
-            int(bar.timestamp.timestamp() * 1000)
-            for bar in series.bars
-        ]
-        idx = bisect.bisect_left(timestamps, x_ms)
-        candidates: list[int] = []
-        if idx < len(timestamps):
-            candidates.append(idx)
-        if idx > 0:
-            candidates.append(idx - 1)
-        if not candidates:
+        timestamps = series_arrays(series).timestamps_ms
+        if len(timestamps) == 0:
             return None
-        return min(candidates, key=lambda candidate: abs(timestamps[candidate] - x_ms))
+        idx = int(np.searchsorted(timestamps, x_ms))
+        if idx == 0:
+            return 0
+        if idx >= len(timestamps):
+            return len(timestamps) - 1
+        if abs(int(timestamps[idx]) - x_ms) < abs(int(timestamps[idx - 1]) - x_ms):
+            return idx
+        return idx - 1
 
 
 def guarded_extension(name: str) -> ChartExtension | None:
@@ -961,7 +962,7 @@ def _lookback_loaded(series: OHLCVSeries, lookback_bars: int | None) -> bool:
 def _lookback_start_ms(series: OHLCVSeries, lookback_bars: int) -> int:
     missing_bars = INITIAL_VISIBLE_BARS + lookback_bars - len(series.bars)
     calendar_days = _lookback_calendar_days(missing_bars, series.timeframe)
-    first_ts_ms = int(series.bars[0].timestamp.timestamp() * 1000)
+    first_ts_ms = datetime_to_ms(series.bars[0].timestamp)
     return max(_MIN_TIMESTAMP_MS, first_ts_ms - calendar_days * _DAY_MS)
 
 
@@ -969,4 +970,4 @@ def _lookback_calendar_days(bars: int, timeframe: Timeframe) -> int:
     if timeframe == Timeframe.WEEKLY:
         return bars * 7
     sessions = math.ceil(bars / bars_for_n_days(1, timeframe))
-    return math.ceil(sessions * 7 / 5)
+    return session_days_to_calendar_days(sessions, margin=0)

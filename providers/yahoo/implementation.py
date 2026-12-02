@@ -43,13 +43,15 @@ from data.models import (
 )
 from data.timestamps import ms_to_datetime
 from data.provider.base import (
-    MissingMarketDataSnapshotError,
     DataProvider,
     HistoryUnavailableError,
+    MissingMarketDataSnapshotError,
     ProviderRateLimitedError,
     ProviderRequestRefusedError,
     ProviderUnreachableError,
     UnsupportedTimeframeError,
+    price_change_fields as _change_fields,
+    unique_symbols as _unique_symbols,
 )
 from data.session import MARKET_TIMEZONE, daily_bar_date, daily_date_start
 from providers.yahoo import PROVIDER
@@ -443,17 +445,6 @@ def _raise_request_error(error: Exception, display_name: str) -> Never:
     raise error
 
 
-def _unique_symbols(symbols: list[str]) -> list[str]:
-    seen: set[str] = set()
-    unique: list[str] = []
-    for symbol in symbols:
-        normalized = symbol.strip().upper()
-        if normalized and normalized not in seen:
-            seen.add(normalized)
-            unique.append(normalized)
-    return unique
-
-
 def _fetch_batch_daily_snapshots(symbols: list[str]) -> dict[str, MarketSnapshot]:
     # Watchlist change uses dividend-adjusted closes here, so on an ex-date
     # it can differ from the move between the chart's split-only closes.
@@ -547,12 +538,7 @@ def _snapshot_from_price_fields(
 ) -> MarketSnapshot | None:
     if last_price is None and previous_close is None:
         return None
-    change: float | None = None
-    change_percent: float | None = None
-    if last_price is not None and previous_close is not None:
-        change = last_price - previous_close
-        if previous_close != 0:
-            change_percent = change / previous_close * 100
+    change, change_percent = _change_fields(last_price, previous_close)
     return MarketSnapshot(
         symbol=symbol.upper(),
         last_price=last_price,
@@ -567,16 +553,17 @@ def _snapshot_from_daily_history(symbol: str, df: pd.DataFrame) -> MarketSnapsho
     if df.empty or "Close" not in df.columns:
         return None
 
+    closes = df["Close"].tolist()
     # Yahoo sometimes returns the newest session as a row of NaNs. Computing
     # the change from the prior two sessions would silently report yesterday's
     # move as today's, so omit the snapshot and let the quote-endpoint
     # fallback supply it.
-    if _optional_finite_float(df.iloc[-1]["Close"]) is None:
+    if _optional_finite_float(closes[-1]) is None:
         return None
 
     close_rows: list[tuple[object, float]] = []
-    for timestamp, row in df.iterrows():
-        close = _optional_finite_float(row["Close"])
+    for timestamp, raw_close in zip(df.index, closes, strict=True):
+        close = _optional_finite_float(raw_close)
         if close is not None:
             close_rows.append((timestamp, close))
     if len(close_rows) < 2:
@@ -589,20 +576,6 @@ def _snapshot_from_daily_history(symbol: str, df: pd.DataFrame) -> MarketSnapsho
         latest_close,
         previous_close,
         _normalize_timestamp(latest_timestamp),
-    )
-
-
-def _snapshot_from_pricing_data(data: dict[str, Any]) -> MarketSnapshot | None:
-    raw_symbol = data.get("id")
-    if not isinstance(raw_symbol, str) or not raw_symbol:
-        return None
-    return MarketSnapshot(
-        symbol=raw_symbol.upper(),
-        last_price=_optional_finite_float(data.get("price")),
-        change=_optional_finite_float(data.get("change")),
-        change_percent=_optional_finite_float(data.get("change_percent")),
-        previous_close=_optional_finite_float(data.get("previous_close")),
-        timestamp=_optional_timestamp(data.get("time")),
     )
 
 
@@ -625,10 +598,11 @@ def _level1_from_info(symbol: str, info: dict[str, Any]) -> Level1Quote | None:
 
     change = number("regularMarketChange")
     change_percent = number("regularMarketChangePercent")
-    if change is None and last_price is not None and previous_close is not None:
-        change = last_price - previous_close
-        if previous_close != 0:
-            change_percent = change / previous_close * 100
+    if change is None:
+        computed_change, computed_percent = _change_fields(last_price, previous_close)
+        change = computed_change
+        if computed_percent is not None:
+            change_percent = computed_percent
 
     name = info.get("longName") or info.get("shortName")
     return Level1Quote(
@@ -650,7 +624,7 @@ def _level1_from_info(symbol: str, info: dict[str, Any]) -> Level1Quote | None:
 
 
 def _optional_finite_float(value: object) -> float | None:
-    if not isinstance(value, str | int | float):
+    if isinstance(value, bool) or not isinstance(value, str | Real):
         return None
     try:
         number = float(value)
@@ -660,13 +634,8 @@ def _optional_finite_float(value: object) -> float | None:
 
 
 def _optional_timestamp(value: object) -> datetime | None:
-    if not isinstance(value, str | int | float):
-        return None
-    try:
-        timestamp = float(value)
-    except ValueError:
-        return None
-    if not math.isfinite(timestamp):
+    timestamp = _optional_finite_float(value)
+    if timestamp is None:
         return None
     if timestamp > 10_000_000_000:
         timestamp = timestamp / 1000
@@ -687,48 +656,76 @@ def _rows_to_bars(
     corrupted fetch and must fail loudly rather than silently distorting
     the series.
     """
-    rows_with_validity: list[tuple[datetime, Any, bool]] = []
-    for ts, row in df.iterrows():
+    if df.empty:
+        return []
+
+    parsed: list[tuple[object, tuple[float, float, float, float, int] | None]] = []
+    for ts, raw_o, raw_h, raw_l, raw_c, raw_v in zip(
+        df.index,
+        df["Open"].tolist(),
+        df["High"].tolist(),
+        df["Low"].tolist(),
+        df["Close"].tolist(),
+        df["Volume"].tolist(),
+        strict=True,
+    ):
+        open_ = _optional_finite_float(raw_o)
+        high = _optional_finite_float(raw_h)
+        low = _optional_finite_float(raw_l)
+        close = _optional_finite_float(raw_c)
+        volume = _optional_finite_float(raw_v)
+        if (
+            open_ is None
+            or high is None
+            or low is None
+            or close is None
+            or volume is None
+        ):
+            parsed.append((ts, None))
+            continue
+        volume_int = int(volume)
         if (
             drop_flat_zero_volume_placeholders
-            and _is_flat_zero_volume_placeholder(row)
+            and volume_int == 0
+            and open_ == high == low == close
         ):
             continue
-        rows_with_validity.append((
-            _normalize_timestamp(ts),
-            row,
-            _row_is_valid(row),
-        ))
+        parsed.append((ts, (open_, high, low, close, volume_int)))
 
     last_valid_index = -1
-    for index, (_, _, is_valid) in enumerate(rows_with_validity):
-        if is_valid:
+    for index in range(len(parsed) - 1, -1, -1):
+        if parsed[index][1] is not None:
             last_valid_index = index
+            break
 
     if last_valid_index == -1:
         return []
 
-    first_invalid_in_kept: tuple[int, datetime] | None = next(
-        (
-            (index, timestamp)
-            for index, (timestamp, _, is_valid) in enumerate(
-                rows_with_validity[: last_valid_index + 1]
+    kept = parsed[: last_valid_index + 1]
+    for ts, values in kept:
+        if values is None:
+            timestamp = _normalize_timestamp(ts)
+            raise ValueError(
+                "Provider returned an invalid interior bar for "
+                f"{timestamp.isoformat()}."
             )
-            if not is_valid
-        ),
-        None,
-    )
-    if first_invalid_in_kept is not None:
-        _, timestamp = first_invalid_in_kept
-        raise ValueError(
-            "Provider returned an invalid interior bar for "
-            f"{timestamp.isoformat()}."
-        )
 
-    return [
-        _row_to_bar(timestamp, row)
-        for timestamp, row, _ in rows_with_validity[: last_valid_index + 1]
-    ]
+    bars: list[Bar] = []
+    for ts, values in kept:
+        assert values is not None
+        open_, high, low, close, volume_int = values
+        bars.append(
+            Bar(
+                timestamp=_normalize_timestamp(ts),
+                open=open_,
+                high=high,
+                low=low,
+                close=close,
+                volume=volume_int,
+                vwap=None,  # Yahoo Finance does not provide VWAP
+            )
+        )
+    return bars
 
 
 def _normalize_timestamp(ts: object) -> datetime:
@@ -739,7 +736,7 @@ def _normalize_timestamp(ts: object) -> datetime:
     they are timezone-aware (America/New_York); for daily/weekly they may
     be timezone-naive dates. Both are normalized to UTC-aware datetimes.
     """
-    timestamp = pd.Timestamp(ts)
+    timestamp = ts if isinstance(ts, pd.Timestamp) else pd.Timestamp(cast(Any, ts))
     if timestamp.tzinfo is None:
         # Daily/weekly bars from yfinance are sometimes timezone-naive.
         # Treat them as midnight UTC.
@@ -747,48 +744,3 @@ def _normalize_timestamp(ts: object) -> datetime:
     else:
         timestamp = timestamp.tz_convert("UTC")
     return cast(datetime, timestamp.to_pydatetime())
-
-
-def _row_to_bar(ts: object, row: Any) -> Bar:
-    """Convert one validated yfinance DataFrame row to a Bar."""
-    return Bar(
-        timestamp=_normalize_timestamp(ts),
-        open=_coerce_float(row["Open"]),
-        high=_coerce_float(row["High"]),
-        low=_coerce_float(row["Low"]),
-        close=_coerce_float(row["Close"]),
-        volume=_coerce_volume(row["Volume"]),
-        vwap=None,  # Yahoo Finance does not provide VWAP
-    )
-
-
-def _row_is_valid(row: Any) -> bool:
-    required = ("Open", "High", "Low", "Close", "Volume")
-    return all(_is_finite_number(row[column]) for column in required)
-
-
-def _is_flat_zero_volume_placeholder(row: Any) -> bool:
-    if not _row_is_valid(row):
-        return False
-    if _coerce_volume(row["Volume"]) != 0:
-        return False
-    open_ = _coerce_float(row["Open"])
-    high = _coerce_float(row["High"])
-    low = _coerce_float(row["Low"])
-    close = _coerce_float(row["Close"])
-    return bool(open_ == high == low == close)
-
-
-def _is_finite_number(value: Any) -> bool:
-    try:
-        return math.isfinite(float(value))
-    except (TypeError, ValueError):
-        return False
-
-
-def _coerce_float(value: Any) -> float:
-    return float(value)
-
-
-def _coerce_volume(value: Any) -> int:
-    return int(float(value))

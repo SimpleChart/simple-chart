@@ -1,7 +1,7 @@
 from collections.abc import Iterator
 from pathlib import Path
 from types import ModuleType
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 import pyqtgraph as pg
@@ -35,8 +35,8 @@ from test_duplicate_line_guard import _render
 from test_fill_between import _series
 from test_interaction_across_loads import _DragEvent
 from test_live_refresh import (
-    _LiveSource, _at, _isolated_finplot_windows as _isolated_finplot_windows,
-    _live_window, _poll, _production_refresh,
+    _LiveSource, _at,
+    _live_window, _poll,
 )
 from test_output_safety import _run_probe
 from test_plugin_isolation_window import _dialog_text, _notice_dialogs
@@ -123,15 +123,17 @@ def test_bad_drawing_clears_partial_output_and_keeps_other_extensions(
             result.fills.append(FillBetweenRender(
                 key + "_bad", values, values + 1, _BAD_COLOR, 0.5, fault.TARGET,
             ))
-        return result
+        return cast(ChartExtensionRender, result)
 
     tracked: list[Any] = []
     remember = plot._remember_item
 
-    def remember_item(key: str, kind: type[Any], item: Any, owner: Any, remove: Any = None) -> None:
+    def remember_item(
+        key: str, kind: type[Any], item: Any, owner: Any, remove: Any = None, **kwargs: Any,
+    ) -> None:
         if key.startswith(_FAULT):
             tracked.append(item)
-        remember(key, kind, item, owner, remove)
+        remember(key, kind, item, owner, remove, **kwargs)
 
     monkeypatch.setattr(plot, "_remember_item", remember_item)
     monkeypatch.setattr(fault, "_render", render)
@@ -158,15 +160,15 @@ def test_bad_drawing_clears_partial_output_and_keeps_other_extensions(
             assert not interactions._drag_active
             assert not vb.win._isMouseLeftDrag
         else:
-            window._on_drawing_tool_selected(_FAULT)
+            window._extensions.on_drawing_tool_selected(_FAULT)
             failed_render = entry == "preview-start"
-            window._on_bar_clicked(1.0, 100.0, 1.0, 1.0)
+            window._extensions.on_bar_clicked(1.0, 100.0, 1.0, 1.0)
             if entry == "preview-move":
-                assert window._drawing_session is not None
-                assert window._preview_keys
+                assert window._extensions.drawing_session is not None
+                assert window._extensions.preview_keys
                 failed_render = True
-                window._on_mouse_move(1.5, 100.0, 1.0, 1.0)
-                window._flush_drawing_preview()
+                window._extensions.on_mouse_move(1.5, 100.0, 1.0, 1.0)
+                window._extensions.flush_drawing_preview()
         assert plot._drawn[healthy.KEY][SeriesRender].item is healthy_item
     else:
         # The healthy extension has no previous output to conceal a skipped draw.
@@ -177,8 +179,8 @@ def test_bad_drawing_clears_partial_output_and_keeps_other_extensions(
 
     assert tracked
     _assert_clean(window, tracked)
-    assert window._drawing_session is None and not window._preview_keys
-    assert window._active_drawing_tool is None
+    assert window._extensions.drawing_session is None and not window._extensions.preview_keys
+    assert window._extensions.active_drawing_tool is None
     assert not window._extension_runtime.drag_active
     assert "fault_panel" not in {slot.name for slot in window._chart._extension_slots}
     assert healthy.KEY in window._chart.legend._labels
@@ -248,7 +250,7 @@ def test_panel_series_range_is_checked_in_its_own_dtype(
         result.series[0].values = np.resize(
             np.array([-3e38, 3e38], dtype=np.float32), len(series.bars),
         )
-        return result
+        return cast(ChartExtensionRender, result)
 
     monkeypatch.setattr(fault, "_render", render)
     _set_extensions(drawing_window, _FAULT, _HEALTHY)
@@ -258,18 +260,18 @@ def test_panel_series_range_is_checked_in_its_own_dtype(
     _exercise_view(drawing_window)
 
 
+@pytest.mark.live_polling
 def test_live_refresh_isolates_a_new_render_failure(
     plugins: tuple[ModuleType, ModuleType], qtbot: QtBot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     fault, healthy = plugins
-    monkeypatch.setattr(MainWindow, "_refresh_live_bars", _production_refresh)
     render = fault._render
 
     def forming_render(series: OHLCVSeries, suffix: str = "") -> ChartExtensionRender:
         result = render(series, suffix)
         if series.bars[-1].close > 542:
             result.series[0].values = result.series[0].values[:-1]
-        return result
+        return cast(ChartExtensionRender, result)
 
     monkeypatch.setattr(fault, "_render", forming_render)
     window, _ = _live_window(qtbot, tmp_path, monkeypatch, _LiveSource())
@@ -368,7 +370,8 @@ def test_bad_primitive_cannot_escape_draw_paint_view_change_or_refresh(
             if kind == "fills" and field == "color" and isinstance(value, list) and len(value) > 1:
                 bad_value = [_COLOR] * (count - len(value)) + value
             setattr(primitive, field, bad_value)
-            return ChartExtensionRender(**{kind: [primitive]})
+            kwargs: dict[str, Any] = {kind: [primitive]}
+            return ChartExtensionRender(**kwargs)
 
         with monkeypatch.context() as patch:
             patch.setattr(fault, "_render", malformed)
@@ -387,7 +390,7 @@ def test_bad_primitive_cannot_escape_draw_paint_view_change_or_refresh(
             assert window._chart.plot_manager.drawn_renders() == []
             assert window._chart.legend._labels == {}
             check_field(field, value)
-            assert not window._extension_cleanup_scheduled
+            assert not window._extensions._cleanup_scheduled
             for dialog in _notice_dialogs(window):
                 dialog.close()
             _set_extensions(window)
@@ -400,7 +403,7 @@ def test_shared_key_drops_only_the_omitted_type(
 ) -> None:
     window = render_window
     plot = window._chart.plot_manager
-    draw = window._draw_extension_render if mode == "committed" else window._draw_preview_render
+    draw = window._extensions.draw_extension_render if mode == "committed" else window._extensions.draw_preview_render
 
     for kind in _PRIMITIVES:
         with isolated_extension_case(f"{mode} draw cleanup, omitted primitive {kind}"):
@@ -410,24 +413,26 @@ def test_shared_key_drops_only_the_omitted_type(
             drop = primitives[kind]
             sibling_kind = "vertical_lines" if kind == "series" else "series"
             sibling = primitives[sibling_kind]
-            full = _render_pass(ChartExtensionRender(**{kind: [drop], sibling_kind: [sibling]}))
-            retained = _render_pass(ChartExtensionRender(**{sibling_kind: [sibling]}))
+            full_kwargs: dict[str, Any] = {kind: [drop], sibling_kind: [sibling]}
+            retained_kwargs: dict[str, Any] = {sibling_kind: [sibling]}
+            full = _render_pass(ChartExtensionRender(**full_kwargs))
+            retained = _render_pass(ChartExtensionRender(**retained_kwargs))
 
             draw(full)
             dropped_item = plot._drawn["shared"][type(drop)].item
             assert dropped_item.scene() is not None
             draw(retained)
             if mode == "committed":
-                window._remove_stale_extension_renders([retained])
+                window._extensions.remove_stale_renders([retained])
             assert dropped_item.scene() is None
             assert set(plot._drawn["shared"]) == {type(sibling)}
             assert plot._drawn["shared"][type(sibling)].item.scene() is not None
             assert ("shared" in window._chart.legend._labels) == (mode == "committed")
             if mode == "preview":
-                window._clear_preview_render()
+                window._extensions.clear_preview_render()
                 assert plot.drawn_renders() == []
             else:
-                window._remove_stale_extension_renders([])
+                window._extensions.remove_stale_renders([])
 
 
 def test_legend_removed_with_last_owner_even_when_non_legend_siblings_stay(
@@ -441,15 +446,15 @@ def test_legend_removed_with_last_owner_even_when_non_legend_siblings_stay(
 
     initial = _render_pass(ChartExtensionRender(series=[line], segments=[segment],
                                                axis_price_labels=[tag], fills=[fill]))
-    window._draw_extension_render(initial)
+    window._extensions.draw_extension_render(initial)
     remaining = _render_pass(ChartExtensionRender(segments=[segment], axis_price_labels=[tag], fills=[fill]))
-    window._draw_extension_render(remaining)
-    window._remove_stale_extension_renders([remaining])
+    window._extensions.draw_extension_render(remaining)
+    window._extensions.remove_stale_renders([remaining])
     assert "shared" in window._chart.legend._labels
 
     segment.reference = True
-    window._draw_extension_render(remaining)
-    window._remove_stale_extension_renders([remaining])
+    window._extensions.draw_extension_render(remaining)
+    window._extensions.remove_stale_renders([remaining])
     assert "shared" not in window._chart.legend._labels
     assert set(plot._drawn["shared"]) == {HorizontalSegmentRender, AxisPriceLabelRender, FillBetweenRender}
 
@@ -472,9 +477,9 @@ def test_stale_cleanup_preserves_chart_event_marker_and_scrubs_orphan(
     ax.addItem(orphan)
 
     line = SeriesRender(key, np.full(len(series.bars), 101.0), "Series", _COLOR, 1.0)
-    window._draw_extension_render(_render_pass(ChartExtensionRender(series=[line]), key))
+    window._extensions.draw_extension_render(_render_pass(ChartExtensionRender(series=[line]), key))
     line_item = plot._drawn[key][SeriesRender].item
-    window._remove_stale_extension_renders([])
+    window._extensions.remove_stale_renders([])
     assert line_item.scene() is None and orphan.scene() is None
     assert event_item in ax.items and event_item.scene() is ax.scene()
     assert plot._drawn[key][MarkerRender].item is event_item
@@ -497,7 +502,8 @@ def test_nan_and_infinity_in_supported_drawing_fields_stay_legal(
         primitives["horizontal_lines"].y_value = -np.inf
         primitives["markers"].y_value = np.inf
         primitives["axis_price_labels"].y_value = np.inf
-        return ChartExtensionRender(**{kind: [item] for kind, item in primitives.items()})
+        kwargs: dict[str, Any] = {kind: [item] for kind, item in primitives.items()}
+        return ChartExtensionRender(**kwargs)
 
     monkeypatch.setattr(fault, "_render", nonfinite)
     _set_extensions(render_window, _FAULT)

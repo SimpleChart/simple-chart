@@ -130,8 +130,8 @@ class _DragEvent:
         finish: bool,
         modifiers: Qt.KeyboardModifier = Qt.KeyboardModifier.NoModifier,
     ) -> None:
-        self._scene_pos = viewbox.sceneBoundingRect().center()
-        self._local_pos = viewbox.mapFromScene(self._scene_pos)
+        self._scene_pos: QPointF = QPointF(viewbox.sceneBoundingRect().center())
+        self._local_pos: QPointF = QPointF(viewbox.mapFromScene(self._scene_pos))
         self._finish = finish
         self._modifiers = modifiers
 
@@ -236,21 +236,21 @@ def test_trend_line_started_on_one_symbol_cannot_finish_on_another(
 ) -> None:
     window = _window(provider_registry, qtbot, tmp_path, monkeypatch)
     _display(window, _series("XBI", 50, 100.0))
-    window._on_drawing_tool_selected("trend_line")
-    window._on_bar_clicked(5.0, 100.0, 1.0, 1.0)
-    assert window._drawing_session is not None
+    window._extensions.on_drawing_tool_selected("trend_line")
+    window._extensions.on_bar_clicked(5.0, 100.0, 1.0, 1.0)
+    assert window._extensions.drawing_session is not None
 
     _start_load(window, "SPY")
-    assert window._drawing_session is None
+    assert window._extensions.drawing_session is None
     _deliver(window, _series("SPY", 50, 600.0))
-    window._on_bar_clicked(7.0, 600.0, 1.0, 1.0)
+    window._extensions.on_bar_clicked(7.0, 600.0, 1.0, 1.0)
 
     with Cache(str(tmp_path / "test.db"), registry=provider_registry) as cache:
         assert cache.get_extension_records("trend_line.drawings", "SPY") == []
         assert cache.get_extension_records("trend_line.drawings", "XBI") == []
     # The tool stays selected; the click on SPY started a fresh line.
-    assert window._active_drawing_tool == "trend_line"
-    assert window._drawing_session is not None
+    assert window._extensions.active_drawing_tool == "trend_line"
+    assert window._extensions.drawing_session is not None
 
 
 def test_timeframe_change_cancels_a_drawing_in_progress(
@@ -259,13 +259,13 @@ def test_timeframe_change_cancels_a_drawing_in_progress(
 ) -> None:
     window = _window(provider_registry, qtbot, tmp_path, monkeypatch)
     _display(window, _series("XBI", 50, 100.0))
-    window._on_drawing_tool_selected("trend_line")
-    window._on_bar_clicked(5.0, 100.0, 1.0, 1.0)
+    window._extensions.on_drawing_tool_selected("trend_line")
+    window._extensions.on_bar_clicked(5.0, 100.0, 1.0, 1.0)
 
     _start_load(window, "XBI", Timeframe.MIN15)
 
-    assert window._drawing_session is None
-    assert window._active_drawing_tool == "trend_line"
+    assert window._extensions.drawing_session is None
+    assert window._extensions.active_drawing_tool == "trend_line"
 
 
 def test_reload_during_a_drag_cancels_it_and_the_release_writes_nothing(
@@ -276,7 +276,7 @@ def test_reload_during_a_drag_cancels_it_and_the_release_writes_nothing(
     _display(window, _series("XBI", 300, 100.0))
     _with_tool(window)
     interactions = window._chart.interactions
-    viewbox = interactions._price_ax.vb  # type: ignore[attr-defined]
+    viewbox = interactions._price_ax.vb
     viewbox.mouseDragEvent(_DragEvent(viewbox, finish=False))
     assert interactions._drag_active
 
@@ -315,7 +315,7 @@ def test_right_click_while_a_new_symbol_loads_does_nothing(
     monkeypatch.setattr(QMenu, "exec", choose_first)
 
     _start_load(window, "SPY")
-    window._on_bar_right_clicked(5.0, 100.0, 1.0, 1.0)
+    window._extensions.on_bar_right_clicked(5.0, 100.0, 1.0, 1.0)
 
     assert menus == []
     assert _EVENTS == []
@@ -338,7 +338,7 @@ def test_context_action_is_dropped_when_a_load_starts_while_its_menu_is_open(
 
     monkeypatch.setattr(QMenu, "exec", reload_then_choose)
 
-    window._on_bar_right_clicked(5.0, 100.0, 1.0, 1.0)
+    window._extensions.on_bar_right_clicked(5.0, 100.0, 1.0, 1.0)
 
     assert _EVENTS == []
 
@@ -364,7 +364,7 @@ def test_context_action_still_applies_when_the_same_load_merges_history(
 
     monkeypatch.setattr(QMenu, "exec", merge_then_choose)
 
-    window._on_bar_right_clicked(5.0, 100.0, 1.0, 1.0)
+    window._extensions.on_bar_right_clicked(5.0, 100.0, 1.0, 1.0)
 
     assert _EVENTS == [("apply_action", "XBI")]
     # The action receives the series its event was resolved against.
@@ -379,7 +379,7 @@ def test_cancelled_drag_released_with_a_modifier_does_not_block_the_next_drag(
     _display(window, _series("XBI", 300, 100.0))
     _with_tool(window)
     interactions = window._chart.interactions
-    viewbox = interactions._price_ax.vb  # type: ignore[attr-defined]
+    viewbox = interactions._price_ax.vb
     viewbox.mouseDragEvent(_DragEvent(viewbox, finish=False))
     assert interactions.cancel_drag()  # Escape while the mouse is held
 

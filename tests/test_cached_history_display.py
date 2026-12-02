@@ -1,6 +1,5 @@
 """
-Wave 3a: a chart shows contiguous cached history older than the provider
-still returns (docs/agentic-projects/codebase-review-fixes-2026-11-10.md).
+Charts show contiguous cached history older than the provider still returns.
 
 The clock is frozen on Saturday 2026-10-24 10:30 ET. The fake source has a
 Yahoo-like 55-day intraday limit, so the fetch start is the next session open
@@ -15,11 +14,11 @@ from pathlib import Path
 from typing import Any, ClassVar, Self
 from zoneinfo import ZoneInfo
 
-import finplot as fplt
 import pytest
 
 import app.controller as controller_module
 import app.extension_runtime as extension_runtime_module
+import app.provider_session as provider_session_module
 from app.controller import MainWindow
 from app.data_quality import SymbolRefreshDialog
 from data.provider.registry import ProviderRegistry
@@ -107,13 +106,6 @@ class _SourceProvider(DataProvider):
             Timeframe.DAILY,
             Timeframe.WEEKLY,
         ]
-
-
-@pytest.fixture(autouse=True)
-def _isolated_finplot_windows() -> Iterator[None]:
-    fplt.windows.clear()
-    yield
-    fplt.windows.clear()
 
 
 def _weekdays(first: date, last: date) -> Iterator[date]:
@@ -227,8 +219,8 @@ def _window(
         ),
     )
     monkeypatch.setattr(
-        controller_module,
-        "_provider_availability_by_name",
+        provider_session_module,
+        "provider_availability_by_name",
         lambda connections, _access, _registry: {
             connection.provider_name: ProviderAvailability(True, None)
             for connection in connections
@@ -241,7 +233,7 @@ def _window(
     ) -> DataProvider:
         return provider
 
-    monkeypatch.setattr(controller_module.ProviderRegistry, "create_provider", staticmethod(create_provider))
+    monkeypatch.setattr(ProviderRegistry, "create_provider", staticmethod(create_provider))
     monkeypatch.setattr(_FixedDateTime, "frozen", _NOW)
     monkeypatch.setattr(controller_module, "datetime", _FixedDateTime)
     monkeypatch.setattr(extension_runtime_module, "datetime", _FixedDateTime)

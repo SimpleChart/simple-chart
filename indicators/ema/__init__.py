@@ -68,9 +68,13 @@ class EMAIndicator(ChartExtension):
     ) -> dict[str, np.ndarray]:
         days = int(params["days"])
         view = self.period_view(series, params)
+        history_ema: np.ndarray | None = None
 
         def formula(rows: PeriodView) -> np.ndarray:
-            return _ema(rows, days)
+            nonlocal history_ema
+            if days > 1 and history_ema is None:
+                history_ema = _ema_kernel(rows.history, days)
+            return _ema(rows, days, history_ema=history_ema)
 
         values = (
             smooth_intraday(formula, view, series)
@@ -80,7 +84,12 @@ class EMAIndicator(ChartExtension):
         return {f"ema_{days}": values}
 
 
-def _ema(view: PeriodView, period: int) -> np.ndarray:
+def _ema(
+    view: PeriodView,
+    period: int,
+    *,
+    history_ema: np.ndarray | None = None,
+) -> np.ndarray:
     if period == 1:
         return view.current.copy()
     values = np.full(len(view.current), np.nan)
@@ -94,7 +103,9 @@ def _ema(view: PeriodView, period: int) -> np.ndarray:
 
     warmed = ~seed
     if warmed.any():
-        prior_ema = _ema_kernel(view.history, period)[counts[warmed] - 1]
+        if history_ema is None:
+            history_ema = _ema_kernel(view.history, period)
+        prior_ema = history_ema[counts[warmed] - 1]
         k = 2.0 / (period + 1)
         values[ready[warmed]] = k * view.current[ready[warmed]] + (1.0 - k) * prior_ema
     return values

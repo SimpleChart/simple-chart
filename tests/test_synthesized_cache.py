@@ -4,7 +4,7 @@ import sqlite3
 
 import pytest
 
-from app.controller import _fetch_series
+from data.bar_sync import fetch_series as _fetch_series
 from data.aggregator import Aggregator
 from data.cache import Cache
 from data.models import Bar, BarCorrection, Level1Quote, MarketSnapshot, Timeframe

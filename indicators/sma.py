@@ -61,9 +61,14 @@ class SMAIndicator(ChartExtension):
     ) -> dict[str, np.ndarray]:
         days = int(params["days"])
         view = self.period_view(series, params)
+        prefix = (
+            np.cumsum(np.concatenate(([0.0], view.history)))
+            if days > 1
+            else None
+        )
 
         def formula(rows: PeriodView) -> np.ndarray:
-            return _sma(rows, days)
+            return _sma(rows, days, prefix=prefix)
 
         values = (
             smooth_intraday(formula, view, series)
@@ -110,7 +115,12 @@ def _line_params(color: str) -> dict[str, Any]:
     }
 
 
-def _sma(view: PeriodView, period: int) -> np.ndarray:
+def _sma(
+    view: PeriodView,
+    period: int,
+    *,
+    prefix: np.ndarray | None = None,
+) -> np.ndarray:
     if period == 1:
         return view.current.copy()
     values = np.full(len(view.current), np.nan)
@@ -118,7 +128,8 @@ def _sma(view: PeriodView, period: int) -> np.ndarray:
         return values
     ready = view.ready(period - 1)
     counts = view.counts[ready]
-    prefix = np.cumsum(np.concatenate(([0.0], view.history)))
+    if prefix is None:
+        prefix = np.cumsum(np.concatenate(([0.0], view.history)))
     values[ready] = (
         prefix[counts] + view.current[ready] - prefix[counts - period + 1]
     ) / period

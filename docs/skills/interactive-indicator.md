@@ -199,11 +199,11 @@ or what decision was made, and wait for explicit user approval before continuing
    - Do not create a kernel for interaction, persistence, key construction, or
      small render-array assembly.
 
-8. Verify.
+9. Verify.
    - Add focused tests for render keys, context action, drag, config/remove, and store behavior.
    - Run:
      `python -m pytest`
-     `python -m compileall app chart data indicators simplechart tools tests`
+     `python -m compileall main.py app chart data indicators providers simplechart tools tests`
    - If you need a focused mypy check, ask the user before choosing the target,
      then run:
      `python -m mypy --follow-imports=skip path/to/touched_file.py`

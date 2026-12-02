@@ -289,6 +289,10 @@ def _is_os_keyring(backend: object) -> bool:
     return _backend_class_name(backend) in _OS_KEYRING_BACKENDS
 
 
+def _unavailable_access(reason: str) -> CredentialStoreAccess:
+    return CredentialStoreAccess(UnavailableCredentialStore(reason), False, reason)
+
+
 def initialize_keyring_credential_store(
     backend: _PasswordBackend | None = None,
     importer: Callable[[str], object] = import_module,
@@ -299,33 +303,18 @@ def initialize_keyring_credential_store(
         try:
             keyring_module = cast(_KeyringModule, importer("keyring"))
         except (ImportError, ModuleNotFoundError):
-            reason = "Required package 'keyring' is not installed."
-            return CredentialStoreAccess(
-                UnavailableCredentialStore(reason),
-                False,
-                reason,
-            )
+            return _unavailable_access("Required package 'keyring' is not installed.")
         try:
             # Raises when PYTHON_KEYRING_BACKEND or keyringrc.cfg names a
             # backend that cannot load.
             active = keyring_module.get_keyring()
             is_os_keyring = _is_os_keyring(active)
         except Exception:
-            reason = "The operating-system credential store is unavailable."
-            return CredentialStoreAccess(
-                UnavailableCredentialStore(reason),
-                False,
-                reason,
-            )
+            return _unavailable_access("The operating-system credential store is unavailable.")
         if not is_os_keyring:
-            reason = (
+            return _unavailable_access(
                 "The configured keyring backend is not an operating-system "
                 "credential store."
-            )
-            return CredentialStoreAccess(
-                UnavailableCredentialStore(reason),
-                False,
-                reason,
             )
         # Write through the backend that was checked; keyring's module-level
         # functions re-resolve the active backend on every call.
@@ -335,10 +324,5 @@ def initialize_keyring_credential_store(
     try:
         store.verify_available()
     except CredentialStoreUnavailableError:
-        reason = "The operating-system credential store is unavailable."
-        return CredentialStoreAccess(
-            UnavailableCredentialStore(reason),
-            False,
-            reason,
-        )
+        return _unavailable_access("The operating-system credential store is unavailable.")
     return CredentialStoreAccess(store, True, None)

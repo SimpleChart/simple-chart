@@ -5,8 +5,8 @@ import pytest
 
 import simplechart.extensions._series_arrays as series_arrays_module
 from data.models import Timeframe
-from indicators.avwap import AVWAPIndicator, avwap_anchor_key
-from indicators.avwap.models import AnchorRecord
+from indicators.avwap import AVWAPIndicator
+from indicators.avwap.models import AnchorRecord, avwap_anchor_key
 from simplechart.api import (
     Bar,
     ChartEvent,

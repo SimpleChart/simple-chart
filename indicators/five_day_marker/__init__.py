@@ -1,13 +1,12 @@
 from typing import Any
 
-import numpy as np
-
 from indicators.five_day_marker.store import (
     DEFAULT_COLOR,
     DEFAULT_LINE_STYLE,
     DEFAULT_LINE_WIDTH,
     DEFAULT_VISIBLE,
     MARKER_KEY,
+    FiveDayMarkerStore,
 )
 from simplechart.api import (
     ChartExtension,
@@ -55,13 +54,6 @@ class FiveDayMarkerIndicator(ChartExtension):
 
     def preserve_ui_state_per_symbol(self) -> bool:
         return False
-
-    def compute(
-        self,
-        series: OHLCVSeries,
-        params: dict[str, Any],
-    ) -> dict[str, np.ndarray]:
-        return {}
 
     def render(
         self,
@@ -142,6 +134,7 @@ class FiveDayMarkerIndicator(ChartExtension):
 
 
 register_extension(FiveDayMarkerIndicator)
+register_store_handler(FiveDayMarkerStore)
 
 
 def _marker_index(series: OHLCVSeries) -> int | None:
@@ -158,8 +151,3 @@ def _line_style_value(value: Any) -> str:
     if isinstance(value, ChoiceParam):
         return value.value
     return str(value)
-
-
-from indicators.five_day_marker.store import FiveDayMarkerStore  # noqa: E402
-
-register_store_handler(FiveDayMarkerStore)

@@ -4,11 +4,11 @@ from typing import cast, overload
 import numpy as np
 
 from data.models import Bar, Timeframe
+from data.timestamps import datetime_to_ms
 from data.trading_hours import US_EQUITY, TradingHours, minutes_since_midnight
 
 
 MARKET_TIMEZONE = US_EQUITY.timezone
-REGULAR_SESSION_OPEN = US_EQUITY.open
 DAILY_SETTLEMENT_DELAY = timedelta(minutes=5)
 
 
@@ -63,7 +63,7 @@ def daily_bar_date(
                 [bar.timestamp.astimezone(UTC).date() for bar in stamp], dtype="datetime64[D]",
             )
         stamp = np.fromiter(
-            (int(bar.timestamp.timestamp() * 1000) for bar in stamp),
+            (datetime_to_ms(bar.timestamp) for bar in stamp),
             dtype=np.int64, count=len(stamp),
         )
     utc_dates = stamp.astype("datetime64[ms]").astype("datetime64[D]")
@@ -154,10 +154,8 @@ def session_blend_fractions(
     if hours.close <= hours.open and not hours.open_previous_day:
         end += np.timedelta64(1, "D")
     if hours.timezone != UTC:
-        import pandas as pd
-
-        start = pd.DatetimeIndex(start).tz_localize(hours.timezone).tz_convert(UTC).to_numpy(dtype="datetime64[m]")
-        end = pd.DatetimeIndex(end).tz_localize(hours.timezone).tz_convert(UTC).to_numpy(dtype="datetime64[m]")
+        start = _localize_to_utc_minutes(start, hours.timezone)
+        end = _localize_to_utc_minutes(end, hours.timezone)
 
     bar_ends = timestamps_ms.astype("datetime64[ms]") + np.timedelta64(bar_minutes, "m")
     ended = (sessions < np.datetime64(hours.session_date(now), "D")) & (last_dates == sessions)
@@ -165,6 +163,15 @@ def session_blend_fractions(
     # Bars outside the declared hours can end a past session before its open.
     span = np.maximum(end - start, np.timedelta64(bar_minutes, "m"))
     return np.clip((bar_ends - start[groups]) / span[groups], 0, 1)
+
+
+def _localize_to_utc_minutes(times: np.ndarray, zone: tzinfo) -> np.ndarray:
+    import pandas as pd
+
+    localized = pd.DatetimeIndex(times).tz_localize(
+        zone, ambiguous=False, nonexistent="shift_forward",
+    )
+    return cast(np.ndarray, localized.tz_convert(UTC).to_numpy(dtype="datetime64[m]"))
 
 
 def is_regular_session_timestamp(timestamp: datetime, hours: TradingHours = US_EQUITY) -> bool:
@@ -221,10 +228,7 @@ def expected_last_session_bar_start(
     period_minutes = timeframe.minutes
     if period_minutes is None:
         raise ValueError(f"No regular-session bar boundary for {timeframe!r}.")
-    duration_minutes = (
-        minutes_since_midnight(hours.close_on(session_date))
-        - minutes_since_midnight(hours.open)
-    ) % 1440 or 1440
+    duration_minutes = hours.duration_minutes_on(session_date)
     final_period = (duration_minutes - 1) // period_minutes
     return (
         session_open + timedelta(minutes=final_period * period_minutes)
@@ -254,8 +258,12 @@ def regular_session_settled_at(
     ).astimezone(tz)
 
 
-def completed_week_start(endpoint: datetime) -> datetime:
-    local = endpoint.astimezone(MARKET_TIMEZONE)
+def completed_week_start(
+    endpoint: datetime,
+    hours: TradingHours | None = None,
+) -> datetime:
+    zone = MARKET_TIMEZONE if hours is None else hours.timezone
+    local = endpoint.astimezone(zone)
     week_start = local - timedelta(days=local.weekday())
     return week_start.replace(
         hour=0,
@@ -267,6 +275,20 @@ def completed_week_start(endpoint: datetime) -> datetime:
 
 def session_grid_hours(hours: TradingHours | None) -> TradingHours:
     return hours if hours is not None and hours.stock_session else US_EQUITY
+
+
+def first_session_open_at_or_after(
+    cutoff: datetime,
+    hours: TradingHours | None = None,
+) -> datetime:
+    grid = session_grid_hours(hours)
+    local = cutoff.astimezone(grid.timezone)
+    day = local.date()
+    if local.time() > grid.open:
+        day += timedelta(days=1)
+    while day.weekday() not in grid.weekdays:
+        day += timedelta(days=1)
+    return datetime.combine(day, grid.open, tzinfo=grid.timezone).astimezone(cutoff.tzinfo)
 
 
 def exchange_day_start(timestamp: datetime, hours: TradingHours | None) -> datetime:

@@ -4,14 +4,18 @@ from math import inf, nextafter
 from types import SimpleNamespace
 
 import finplot as fplt
+import numpy as np
 import pandas as pd
 import pytest
+from PyQt6.QtCore import QEvent, QPoint, QPointF, Qt
+from PyQt6.QtGui import QMouseEvent, QWheelEvent
+from PyQt6.QtWidgets import QApplication
 from pytestqt.qtbot import QtBot
 
 from chart.plot_manager import _bar_datetime_index, _hollow_candle_colorfilter, _x_value_for_index
 from chart.window import ChartWidget
 from data.models import Bar, OHLCVSeries, Timeframe
-from simplechart.api import MarkerRender
+from simplechart.api import MarkerRender, SeriesRender
 
 
 @pytest.fixture
@@ -355,3 +359,166 @@ def test_preserving_viewport_shift_keeps_view_on_same_bars_after_prepend(
     for old, new in zip(before, after):
         assert new.left() == old.left() + 100.0
         assert new.right() == old.right() + 100.0
+
+
+@pytest.mark.parametrize(
+    ("scaletype", "price", "scalef"),
+    [("linear", 370.0, 1), ("linear", 2_000_000.0, 1_000_000), ("log", 370.0, 1)],
+    ids=["linear", "scaled", "log"],
+)
+def test_price_axis_drag_rescales_progressively(
+    qtbot: QtBot,
+    scaletype: str,
+    price: float,
+    scalef: int,
+) -> None:
+    chart = ChartWidget(
+        on_toggle=lambda _key: None,
+        on_configure=lambda _key: None,
+        on_remove=lambda _key: None,
+        on_add=lambda: None,
+        on_drawing_tool=lambda _name: None,
+        drawing_tools=[],
+    )
+    qtbot.addWidget(chart)
+    price_ax = chart._price_panel.ax
+    fplt.set_y_scale(scaletype, ax=price_ax)
+    first = datetime(2026, 6, 1, 13, 30, tzinfo=timezone.utc)
+    series = OHLCVSeries("XBI", Timeframe.MIN5, [
+        Bar(first + timedelta(minutes=5 * i), price, price * 1.02, price * 0.98, price, 1_000)
+        for i in range(40)
+    ])
+    chart.plot_manager.draw_candles(series)
+    chart.plot_manager.draw_volume(series)
+    chart.plot_manager.refresh()
+    chart.resize(1200, 800)
+    chart.show()
+    qtbot.waitExposed(chart)
+
+    viewbox = price_ax.vb
+    assert (viewbox.yscale.scaletype, viewbox.yscale.scalef) == (scaletype, scalef)
+    axis = price_ax.getAxis("right")
+    master = chart._master
+    widget = master.viewport()
+    assert widget is not None
+    start = master.mapFromScene(QPointF(
+        axis.scenePos().x() + axis.width() / 2,
+        viewbox.sceneBoundingRect().center().y(),
+    ))
+    assert not viewbox.sceneBoundingRect().contains(master.mapToScene(start))
+
+    def send_mouse(
+        kind: QEvent.Type, offset: int, button: Qt.MouseButton, buttons: Qt.MouseButton,
+    ) -> None:
+        pos = start + QPoint(0, offset)
+        event = QMouseEvent(
+            kind, QPointF(pos), QPointF(widget.mapToGlobal(pos)),
+            button, buttons, Qt.KeyboardModifier.NoModifier,
+        )
+        QApplication.sendEvent(widget, event)
+        # pyqtgraph throttles mouse moves to 100 Hz.
+        qtbot.wait(20)
+
+    def price_range() -> tuple[float, float]:
+        rect = viewbox.viewRect()
+        return float(viewbox.yscale.xform(rect.top())), float(viewbox.yscale.xform(rect.bottom()))
+
+    initial = price_range()
+    left = Qt.MouseButton.LeftButton
+    none = Qt.MouseButton.NoButton
+    send_mouse(QEvent.Type.MouseMove, 0, none, none)
+    send_mouse(QEvent.Type.MouseButtonPress, 0, left, left)
+    ranges = []
+    for offset in (8, 32, 64):
+        send_mouse(QEvent.Type.MouseMove, offset, none, left)
+        ranges.append(price_range())
+    send_mouse(QEvent.Type.MouseButtonRelease, 64, left, none)
+
+    assert ranges[0] == pytest.approx(initial)
+    assert all(price * 0.97 < low < high < price * 1.03 for low, high in ranges)
+    spans = [high - low for low, high in ranges]
+    assert spans[0] > spans[1] > spans[2]
+
+    assert not viewbox.v_autozoom
+    before_update = price_range()
+    viewbox.v_zoom_scale = 1.0  # Remove zoom padding for an exact endpoint comparison.
+    assert viewbox.update_y_zoom()
+    assert price_range() == pytest.approx(before_update)
+
+
+def test_wheel_zoom_out_works_immediately_after_overlay_load_without_pan(qtbot: QtBot) -> None:
+    chart = ChartWidget(
+        on_toggle=lambda _key: None,
+        on_configure=lambda _key: None,
+        on_remove=lambda _key: None,
+        on_add=lambda: None,
+        on_drawing_tool=lambda _name: None,
+        drawing_tools=[],
+    )
+    qtbot.addWidget(chart)
+    chart.resize(1200, 700)
+    chart.show()
+    qtbot.waitExposed(chart)
+
+    first = datetime(2026, 6, 1, 13, 30, tzinfo=timezone.utc)
+    bars = [
+        Bar(first + timedelta(minutes=5 * i), 100.0 + i * 0.05, 101.0 + i * 0.05, 99.0 + i * 0.05, 100.5 + i * 0.05, 1_000)
+        for i in range(200)
+    ]
+    series = OHLCVSeries("SPY", Timeframe.MIN5, bars)
+    pm = chart.plot_manager
+    pm.draw_candles(series)
+    pm.draw_volume(series)
+    pm.draw_primitive(
+        SeriesRender(
+            key="sma_5",
+            label="SMA 5",
+            values=np.linspace(100.0, 110.0, len(bars)),
+            color="#FFA500",
+            line_width=1.0,
+        )
+    )
+    rsi_panel = chart.ensure_extension_panel("rsi")
+    pm.draw_primitive(
+        SeriesRender(
+            key="rsi_14",
+            label="RSI 14",
+            values=np.linspace(40.0, 60.0, len(bars)),
+            color="#00CED1",
+            line_width=1.0,
+            render_target="rsi",
+        )
+    )
+    pm.refresh()
+    qtbot.wait(20)
+
+    price_vb = chart._price_panel.ax.vb
+    rsi_vb = rsi_panel.ax.vb
+    assert price_vb.state["limits"]["xLimits"][0] <= -1_000_000.0
+    assert rsi_vb.state["limits"]["xLimits"][0] <= -1_000_000.0
+
+    before = price_vb.viewRect()
+    wanted: list[int] = []
+    chart.older_history_wanted.connect(wanted.append)
+
+    viewport = chart._master.viewport()
+    assert viewport is not None
+    pos = QPointF(viewport.width() * 0.5, viewport.height() * 0.35)
+    global_pos = QPointF(viewport.mapToGlobal(pos.toPoint()))
+    event = QWheelEvent(
+        pos,
+        global_pos,
+        QPoint(0, 0),
+        QPoint(0, -120),
+        Qt.MouseButton.NoButton,
+        Qt.KeyboardModifier.NoModifier,
+        Qt.ScrollPhase.NoScrollPhase,
+        False,
+    )
+    QApplication.sendEvent(viewport, event)
+    qtbot.waitUntil(lambda: len(wanted) >= 1, timeout=2000)
+
+    after = price_vb.viewRect()
+    assert after.left() < before.left() - 10.0
+    assert after.right() > before.right() + 10.0
+    assert wanted[-1] > len(bars)

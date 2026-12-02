@@ -1,4 +1,5 @@
 from bisect import bisect_left
+from dataclasses import dataclass
 from datetime import date
 from typing import Any
 
@@ -52,13 +53,6 @@ class PivotPointsIndicator(ChartExtension):
             "line_width": 1.0,
             "line_style": ChoiceParam("solid", LINE_STYLE_OPTIONS),
         }
-
-    def compute(
-        self,
-        series: OHLCVSeries,
-        params: dict[str, Any],
-    ) -> dict[str, np.ndarray]:
-        return {}
 
     def render(
         self,
@@ -130,12 +124,11 @@ def _daily_bars_for(series: OHLCVSeries, params: dict[str, Any]) -> list[Bar]:
     return series.bars
 
 
+@dataclass(frozen=True, slots=True)
 class _SegmentRange:
-
-    def __init__(self, x_start: float, x_end: float, label_index: int) -> None:
-        self.x_start = x_start
-        self.x_end = x_end
-        self.label_index = label_index
+    x_start: float
+    x_end: float
+    label_index: int
 
 
 def _session_ranges(

@@ -529,10 +529,11 @@ def test_find_suspicious_bars_builds_inspections_only_for_candidates(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import data.cache as cache_module
+    import data.cache._common as common_module
+    import data.cache._corrections as corrections_module
 
     normal_session = datetime(2026, 2, 3, 5, 0, tzinfo=UTC)
-    original = cache_module._row_to_bar_inspection
+    original = common_module.row_to_bar_inspection
     inspection_calls = 0
 
     def count_inspection(*args: Any, **kwargs: Any) -> Any:
@@ -540,7 +541,7 @@ def test_find_suspicious_bars_builds_inspections_only_for_candidates(
         inspection_calls += 1
         return original(*args, **kwargs)
 
-    monkeypatch.setattr(cache_module, "_row_to_bar_inspection", count_inspection)
+    monkeypatch.setattr(corrections_module, "row_to_bar_inspection", count_inspection)
     with Cache(str(tmp_path / "test.db"), registry=startup_registry()) as cache:
         cache.put_bars(
             "alpaca:delayed_sip",

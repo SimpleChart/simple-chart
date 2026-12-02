@@ -119,6 +119,7 @@ class SymbolListWidget(QListWidget):
         self.itemClicked.connect(self._handle_item_clicked)
         self.customContextMenuRequested.connect(self._show_context_menu)
 
+        self._symbol_set: set[str] = set()
         for symbol in symbols:
             self.add_symbol(symbol)
 
@@ -130,8 +131,9 @@ class SymbolListWidget(QListWidget):
         ]
 
     def add_symbol(self, symbol: str) -> None:
-        if symbol in self.symbols():
+        if symbol in self._symbol_set:
             return
+        self._symbol_set.add(symbol)
         item = QListWidgetItem()
         item.setData(Qt.ItemDataRole.UserRole, symbol)
         item.setFlags(item.flags() | Qt.ItemFlag.ItemIsDragEnabled)
@@ -140,6 +142,7 @@ class SymbolListWidget(QListWidget):
         self.setItemWidget(item, SymbolTileWidget(symbol, self))
 
     def remove_symbol(self, symbol: str) -> None:
+        self._symbol_set.discard(symbol)
         for index in range(self.count()):
             item = self.item(index)
             if item is not None and self._symbol_for_item(item) == symbol:

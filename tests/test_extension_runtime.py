@@ -1,8 +1,10 @@
+from collections.abc import Iterator
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
 import numpy as np
+import pytest
 
 from app.extension_runtime import ChartExtensionRuntime
 from app.extension_store import AppChartExtensionStoreContext, ChartExtensionStore
@@ -11,6 +13,7 @@ from data.cache import Cache
 from data.models import Bar, OHLCVSeries, Timeframe
 import indicators.avwap  # noqa: F401
 import indicators.sma  # noqa: F401
+from plugin_faults import isolated_plugin_state
 from simplechart.api import (
     ChartEvent,
     DrawingSession,
@@ -67,9 +70,6 @@ class SegmentOnlyIndicator(ChartExtension):
         )
 
 
-register_extension(SegmentOnlyIndicator)
-
-
 class VerticalLineOnlyIndicator(ChartExtension):
 
     def name(self) -> str:
@@ -104,9 +104,6 @@ class VerticalLineOnlyIndicator(ChartExtension):
                 )
             ]
         )
-
-
-register_extension(VerticalLineOnlyIndicator)
 
 
 class DrawingFixtureIndicator(ChartExtension):
@@ -191,7 +188,13 @@ class DrawingFixtureIndicator(ChartExtension):
         )
 
 
-register_extension(DrawingFixtureIndicator)
+@pytest.fixture(autouse=True)
+def _register_test_extensions() -> Iterator[None]:
+    with isolated_plugin_state():
+        register_extension(SegmentOnlyIndicator)
+        register_extension(VerticalLineOnlyIndicator)
+        register_extension(DrawingFixtureIndicator)
+        yield
 
 
 class RecordingStore:

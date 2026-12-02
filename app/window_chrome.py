@@ -18,6 +18,16 @@ _TITLE_HEIGHT = 36
 _CONTROL_SIZE = 28
 _LOGGER = logging.getLogger(__name__)
 _ControlIcon = Literal["minimize", "maximize", "restore", "close"]
+_RESIZE_CURSORS: dict[Qt.Edge, Qt.CursorShape] = {
+    Qt.Edge.TopEdge: Qt.CursorShape.SizeVerCursor,
+    Qt.Edge.BottomEdge: Qt.CursorShape.SizeVerCursor,
+    Qt.Edge.LeftEdge: Qt.CursorShape.SizeHorCursor,
+    Qt.Edge.RightEdge: Qt.CursorShape.SizeHorCursor,
+    Qt.Edge.TopEdge | Qt.Edge.LeftEdge: Qt.CursorShape.SizeFDiagCursor,
+    Qt.Edge.BottomEdge | Qt.Edge.RightEdge: Qt.CursorShape.SizeFDiagCursor,
+    Qt.Edge.TopEdge | Qt.Edge.RightEdge: Qt.CursorShape.SizeBDiagCursor,
+    Qt.Edge.BottomEdge | Qt.Edge.LeftEdge: Qt.CursorShape.SizeBDiagCursor,
+}
 
 
 def is_wayland_platform(platform_name: str) -> bool:
@@ -282,21 +292,7 @@ class WindowResizeController(QObject):
         )
 
     def _set_resize_cursor(self, edges: Qt.Edge | None) -> None:
-        cursors = {
-            Qt.Edge.TopEdge: Qt.CursorShape.SizeVerCursor,
-            Qt.Edge.BottomEdge: Qt.CursorShape.SizeVerCursor,
-            Qt.Edge.LeftEdge: Qt.CursorShape.SizeHorCursor,
-            Qt.Edge.RightEdge: Qt.CursorShape.SizeHorCursor,
-            Qt.Edge.TopEdge
-            | Qt.Edge.LeftEdge: Qt.CursorShape.SizeFDiagCursor,
-            Qt.Edge.BottomEdge
-            | Qt.Edge.RightEdge: Qt.CursorShape.SizeFDiagCursor,
-            Qt.Edge.TopEdge
-            | Qt.Edge.RightEdge: Qt.CursorShape.SizeBDiagCursor,
-            Qt.Edge.BottomEdge
-            | Qt.Edge.LeftEdge: Qt.CursorShape.SizeBDiagCursor,
-        }
-        cursor = cursors.get(edges) if edges is not None else None
+        cursor = _RESIZE_CURSORS.get(edges) if edges is not None else None
         if cursor is None:
             self._frame.unsetCursor()
         else:

@@ -237,3 +237,27 @@ class DataProvider:
         MIN39 or MIN65 natively — those must be synthesized from MIN5 bars.
         """
         raise UnsupportedCapabilityError("The provider does not support bars.")
+
+
+def unique_symbols(symbols: list[str]) -> list[str]:
+    """Normalize and deduplicate symbols while preserving input order."""
+    seen: set[str] = set()
+    unique: list[str] = []
+    for symbol in symbols:
+        normalized = symbol.strip().upper()
+        if normalized and normalized not in seen:
+            seen.add(normalized)
+            unique.append(normalized)
+    return unique
+
+
+def price_change_fields(
+    last_price: float | None,
+    previous_close: float | None,
+) -> tuple[float | None, float | None]:
+    """Compute (change, change_percent) from last_price and previous_close."""
+    if last_price is None or previous_close is None:
+        return None, None
+    change = last_price - previous_close
+    change_percent = change / previous_close * 100.0 if previous_close != 0.0 else None
+    return change, change_percent

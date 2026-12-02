@@ -70,7 +70,6 @@ def test_wayland_platform_detection(
     assert is_wayland_platform(platform_name) is expected
 
 
-pytestmark = pytest.mark.usefixtures("isolated_credentials")
 
 def test_title_bar_structure_and_accessibility(qtbot: Any) -> None:
     window = QMainWindow()
@@ -381,11 +380,11 @@ def test_resize_cursor_clears_after_pointer_enters_child_content(
     frame.show()
     QApplication.processEvents()
 
-    QTest.mouseMove(frame, QPointF(50, 1).toPoint())
+    QTest.mouseMove(frame, QPointF(50, 1).toPoint())  # type: ignore[call-overload]
     QApplication.processEvents()
     assert frame.cursor().shape() == Qt.CursorShape.SizeVerCursor
 
-    QTest.mouseMove(child, QPointF(40, 20).toPoint())
+    QTest.mouseMove(child, QPointF(40, 20).toPoint())  # type: ignore[call-overload]
     QApplication.processEvents()
     assert frame.cursor().shape() == Qt.CursorShape.ArrowCursor
 
@@ -485,7 +484,9 @@ def test_main_window_wires_custom_chrome_only_on_wayland(
         assert title_bar.geometry().left() == frame.frameWidth() == 3
         layout = frame.layout()
         assert layout is not None
-        assert layout.itemAt(0).widget() is title_bar
-        assert layout.itemAt(1).widget() is window._app_header
+        first_item = layout.itemAt(0)
+        second_item = layout.itemAt(1)
+        assert first_item is not None and first_item.widget() is title_bar
+        assert second_item is not None and second_item.widget() is window._app_header
     else:
         assert frame.frameWidth() == 5

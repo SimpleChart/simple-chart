@@ -26,11 +26,11 @@ REM Operate from the directory this .bat lives in, not from wherever
 REM the user happened to double-click from.
 cd /d "%~dp0"
 
-title Application Setup
+title Simple Chart Setup
 
 echo.
 echo  ==============================================================
-echo                      Application Setup
+echo                     Simple Chart Setup
 echo  ==============================================================
 echo.
 echo  [i] This will install everything needed to run the application.

@@ -24,37 +24,49 @@ def rsi(closes: np.ndarray, period: int) -> np.ndarray:
 def wilder_averages(closes: np.ndarray, period: int) -> list[np.ndarray]:
     """Return average gain and loss through each close, with NaN before the seed."""
     n: int = len(closes)
-    avg_gains: np.ndarray = np.full(n, np.nan)
-    avg_losses: np.ndarray = np.full(n, np.nan)
-
     if period < 1 or n < period + 1:
-        return [avg_gains, avg_losses]
+        return [np.full(n, np.nan), np.full(n, np.nan)]
 
-    seed_sums = wilder_seed_sums(closes, period)
-    avg_gain: float = float(seed_sums[0]) / period
-    avg_loss: float = float(seed_sums[1]) / period
-    avg_gains[period] = avg_gain
-    avg_losses[period] = avg_loss
+    close_list: list[float] = closes.astype(float, copy=False).tolist()
+    gain_sum: float = 0.0
+    loss_sum: float = 0.0
+    for i in range(1, period + 1):
+        delta: float = close_list[i] - close_list[i - 1]
+        if delta > 0.0:
+            gain_sum += delta
+        else:
+            loss_sum -= delta
 
+    nan: float = float("nan")
+    out_gains: list[float] = [nan] * n
+    out_losses: list[float] = [nan] * n
+    avg_gain: float = gain_sum / period
+    avg_loss: float = loss_sum / period
+    out_gains[period] = avg_gain
+    out_losses[period] = avg_loss
+
+    decay: float = float(period - 1)
+    period_f: float = float(period)
     for i in range(period + 1, n):
-        change: float = float(closes[i]) - float(closes[i - 1])
+        change: float = close_list[i] - close_list[i - 1]
         gain: float = change if change > 0.0 else 0.0
         loss: float = -change if change < 0.0 else 0.0
 
-        avg_gain = (avg_gain * (period - 1) + gain) / period
-        avg_loss = (avg_loss * (period - 1) + loss) / period
-        avg_gains[i] = avg_gain
-        avg_losses[i] = avg_loss
+        avg_gain = (avg_gain * decay + gain) / period_f
+        avg_loss = (avg_loss * decay + loss) / period_f
+        out_gains[i] = avg_gain
+        out_losses[i] = avg_loss
 
-    return [avg_gains, avg_losses]
+    return [np.asarray(out_gains, dtype=float), np.asarray(out_losses, dtype=float)]
 
 
 def wilder_seed_sums(closes: np.ndarray, changes: int) -> np.ndarray:
     """Return total gain and loss over the first `changes` price changes."""
+    close_list: list[float] = closes[: changes + 1].astype(float, copy=False).tolist()
     gain_sum: float = 0.0
     loss_sum: float = 0.0
     for i in range(1, changes + 1):
-        change: float = float(closes[i]) - float(closes[i - 1])
+        change: float = close_list[i] - close_list[i - 1]
         if change > 0.0:
             gain_sum += change
         else:

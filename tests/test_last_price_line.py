@@ -1,8 +1,7 @@
 """
 Last-price line: a subtle blue line from the newest candle's close to the
-price axis, with a small tag on the axis (docs/agentic-projects/
-last-price-line.md). Uses the live-refresh harness: a Monday session clock
-and a source whose newest bar is still forming.
+price axis, with a small tag on the axis. Uses the live-refresh harness: a
+Monday session clock and a source whose newest bar is still forming.
 """
 
 from datetime import date, datetime
@@ -27,7 +26,6 @@ from test_basis_change import (  # noqa: F401  (fixture)
     _WEDNESDAY,
     _WEDNESDAY_CLOSE,
     _bars,
-    _isolated_finplot_windows,
     _seed,
     _settled,
     _show,
@@ -37,12 +35,13 @@ from test_live_refresh import (  # noqa: F401  (fixtures)
     _LiveSource,
     _at,
     _clock,
-    _live_polling,
     _live_window,
     _poll,
     _forming_close,
 )
 from provider_support import startup_registry
+
+pytestmark = pytest.mark.live_polling
 
 _DEFAULT_EXTENSIONS = list(INITIAL_EXTENSIONS)
 

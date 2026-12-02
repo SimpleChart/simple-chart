@@ -16,7 +16,6 @@ from pathlib import Path
 from typing import Any, ClassVar, Self
 from zoneinfo import ZoneInfo
 
-import finplot as fplt
 import pytest
 
 import app.controller as controller_module
@@ -24,6 +23,7 @@ import app.extension_runtime as extension_runtime_module
 from app.controller import MainWindow
 from data.provider.registry import ProviderRegistry
 from data.cache import Cache
+from data.history_policy import DAILY_HISTORY_START as _DAILY_HISTORY_START
 from data.models import Bar, Level1Quote, MarketSnapshot, OHLCVSeries, Timeframe
 from data.provider.base import DataProvider, HistoryUnavailableError
 from provider_support import yfinance_connection, startup_registry
@@ -35,7 +35,6 @@ from data.provider.credentials import (
 ET = ZoneInfo("America/New_York")
 _SYMBOL = "XBI"
 _NAMESPACE = yfinance_connection().cache_namespace
-_DAILY_HISTORY_START = controller_module._DAILY_HISTORY_START
 _YAHOO_INTRADAY_LIMIT = timedelta(days=55)
 # Labor Day and Thanksgiving: the only full closures inside the seeded range
 # that matter here. The app itself has no holiday knowledge.
@@ -161,15 +160,6 @@ class _HolidayProvider(DataProvider):
         ]
 
 
-@pytest.fixture(autouse=True)
-def _isolated_finplot_windows() -> Iterator[None]:
-    # fplt.refresh() walks finplot's process-global window list; drop windows
-    # left by earlier tests, whose Qt objects are already deleted.
-    fplt.windows.clear()
-    yield
-    fplt.windows.clear()
-
-
 def _sessions(first: date, last: date) -> Iterator[date]:
     day = first
     while day <= last:
@@ -269,7 +259,7 @@ def _window(
         ),
     )
     monkeypatch.setattr(
-        controller_module.ProviderRegistry, "create_provider", staticmethod(lambda _connection, _store: provider),
+        ProviderRegistry, "create_provider", staticmethod(lambda _connection, _store: provider),
     )
     monkeypatch.setattr(_FixedDateTime, "frozen", now)
     monkeypatch.setattr(controller_module, "datetime", _FixedDateTime)

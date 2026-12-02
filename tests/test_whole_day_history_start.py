@@ -13,16 +13,21 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
+import app.chart_workers as chart_workers_module
 import app.controller as controller_module
-from app.controller import (
-    _ChartLoadRequest,
-    _FetchWorker,
-    _history_end,
-    _history_start,
+from app.chart_workers import (
+    ChartLoadRequest as _ChartLoadRequest,
+    FetchWorker as _FetchWorker,
 )
+from data import history_policy
 from data.aggregator import Aggregator
 from data.cache import Cache
+from data.history_policy import (
+    history_end as _history_end,
+    history_start as _history_start,
+)
 from data.models import Bar, Level1Quote, MarketSnapshot, OHLCVSeries, Timeframe
+from data.session import first_session_open_at_or_after
 from data.trading_hours import US_EQUITY, TradingHours
 from providers.alpaca.implementation import AlpacaProvider
 from data.provider.base import DataProvider
@@ -310,6 +315,7 @@ def _load(
 ) -> tuple[list[OHLCVSeries], list[str]]:
     monkeypatch.setattr(_FixedDateTime, "frozen", now)
     monkeypatch.setattr(controller_module, "datetime", _FixedDateTime)
+    monkeypatch.setattr(chart_workers_module, "datetime", _FixedDateTime)
     request = _ChartLoadRequest(1, "XBI", timeframe, alpaca_paper_connection())
     worker = _FetchWorker(str(db_path), cast(Any, None), request, provider_factory=lambda _connection, _store: provider, registry=startup_registry())
     finished: list[OHLCVSeries] = []
@@ -420,7 +426,7 @@ def _pre_a1_history_start(
 ) -> datetime:
     """_history_start as it was before A1: the raw lookback cutoff."""
     desired = (
-        end - timedelta(days=controller_module._DEFAULT_LOOKBACK_DAYS)
+        end - timedelta(days=history_policy.DEFAULT_LOOKBACK_DAYS)
         if timeframe.is_intraday
         else _DAILY_HISTORY_START
     )
@@ -448,7 +454,7 @@ def test_pre_a1_cache_with_mid_session_start_loads_without_duplicates(
     # cutoff, and so its coverage start, sits inside a session.
     earlier = now - timedelta(days=1) + timedelta(hours=2, minutes=17)
     with monkeypatch.context() as patch:
-        patch.setattr(controller_module, "_history_start", _pre_a1_history_start)
+        patch.setattr(history_policy, "history_start", _pre_a1_history_start)
         _finished, errors = _load(db_path, _Source(limit, page_span), target, earlier, monkeypatch)
     assert errors == []
     with Cache(str(db_path), registry=startup_registry()) as cache:
@@ -459,7 +465,7 @@ def test_pre_a1_cache_with_mid_session_start_loads_without_duplicates(
             cache.replace_bar_fetch_coverage(
                 namespace, "XBI", target, target_coverage[0], target_coverage[1] - 29_000,
             )
-            assert controller_module._is_legacy_target_coverage(
+            assert history_policy.is_legacy_target_coverage(
                 Aggregator(_Source(limit, page_span)),
                 target,
                 (target_coverage[0], target_coverage[1] - 29_000),
@@ -484,7 +490,7 @@ def test_pre_a1_cache_with_mid_session_start_loads_without_duplicates(
     first_shown = (
         session_open
         if limit is None
-        else controller_module._first_session_open_at_or_after(
+        else first_session_open_at_or_after(
             datetime.fromtimestamp(target_coverage[0] / 1000, UTC),
             US_EQUITY,
         )

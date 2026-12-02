@@ -9,8 +9,8 @@ from pytestqt.qtbot import QtBot
 from data.provider.registry import discover_providers
 from data.trading_hours import US_EQUITY
 from providers.alpaca import PROVIDER as ALPACA
-from test_basis_change import _isolated_finplot_windows  # noqa: F401
-from test_data_provider_integration import TEST_TOKEN, ProviderWindow, _save_and_activate
+from fixtures.providers.fakesource.implementation import TEST_TOKEN
+from test_data_provider_integration import ProviderWindow, _save_and_activate
 from test_data_provider_integration import provider_window  # noqa: F401
 
 
@@ -42,8 +42,14 @@ def test_symbol_spelling_rules_stay_in_providers() -> None:
 
 
 def test_registry_skips_invalid_trading_hours_declaration() -> None:
+    from typing import Any
+
     module = ModuleType("invalid_hours")
-    module.PROVIDER = replace(ALPACA, trading_hours=lambda _symbol: "09:30-16:00")
+
+    def bad_hours(_symbol: str) -> Any:
+        return "09:30-16:00"
+
+    setattr(module, "PROVIDER", replace(ALPACA, trading_hours=bad_hours))
     notices: list[str] = []
     registry = discover_providers(("providers.yahoo", module), notify=notices.append)
     assert tuple(registry.providers) == ("yfinance",)

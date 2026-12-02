@@ -1,18 +1,11 @@
 # Simple Chart Help Guide
 
-Simple Chart is designed to be simple and easy to use; no cruft or complicated UI.  It runs natively on Linux, and supported on Mac and Windows, fully extensible, customizable, and FREE.  
-Extensible because it comes equipped with a robust Indicator and Tool API so you can build your own custom indicators and tools. The API is built specifically to faciliate agentic coding with your AI platform of choice. 
-Customizable because the application is source-available and you are free to change it to whatever suits your personal preference.  This charing app allows you to customize literally everything; just tell your agent what you want and set it loose.
+Simple Chart is designed to be simple and easy to use; no cruft or complicated UI. It runs natively on Linux, and is supported on macOS and Windows, fully extensible, customizable, and FREE.
+Extensible because it comes equipped with a robust Indicator and Tool API so you can build your own custom indicators and tools. The API is built specifically to facilitate agentic coding with your AI platform of choice.
+Customizable because the application is source-available and you are free to change it to whatever suits your personal preference. This charting app allows you to customize literally everything; just tell your agent what you want and set it loose.
 
 
 ## Chart Navigation
-
-### Short-cuts
-
-`Ctrl+r` to reset the chart view.
-`Esc` to exit a tool or indicator window
-
-
 
 ### Mouse Navigation
 
@@ -63,10 +56,11 @@ This is intentional: time navigation and price perspective are separate
 controls. Horizontal gestures should answer "how much time do I want to see?"
 The price axis should answer "how tall should price movement look?"
 
-### Drawing And Interaction Shortcuts
+### Shortcuts
 
-- `Ctrl+r`: Reset Chart View
-- `Esc`: Cancel Drawing
+- `Ctrl+r`: Reset the chart view
+- `Enter`: Commit a multi-point drawing (such as Poly-Line)
+- `Esc`: Cancel an in-progress drawing or drag, or deactivate the active drawing tool
 
 Use `Esc` when an in-progress drawing or drag operation should be abandoned.
 
@@ -155,15 +149,30 @@ This makes AVWAP useful for marking events such as earnings, news reactions,
 breakouts, major lows, or major highs, then reviewing that same anchor across
 daily and intraday views.
 
+### 5-Day Marker
+
+5-Day Marker places a vertical marker five trading days before the newest bar
+on the chart to help highlight recent swing structure across daily and intraday
+timeframes.
+
 
 ## Drawing Tools
 
-Drawing tools are for visual markup while reviewing a symbol.
+Drawing tools are for visual markup while reviewing a symbol. Open the **Tools**
+palette from the chart toolbar to select a tool:
 
-- Vertical Line marks a specific point in time.
-- Fibonacci Retracement marks a move and shows retracement levels.
+- **Horizontal Line** marks a price level across the chart with a matching price
+  axis tag.
+- **Vertical Line** marks a specific point in time.
+- **Trend Line** connects two chart points with an optional extension.
+- **Poly-Line** draws a multi-segment path across clicked points; press `Enter`
+  to finish.
+- **Fibonacci Retracement** marks a move between two points and displays
+  configurable retracement levels.
+- **Erase** removes drawings on click.
 
-Use `Esc` to cancel an in-progress drawing.
+Right-click any placed drawing to configure or remove it. Use `Esc` to cancel an
+in-progress drawing or leave the active tool.
 
 ## Practical Workflow
 

@@ -17,11 +17,16 @@ Included indicators:
 - Anchored VWAP
 - Daily Pivot Points
 - Daily Relative Strength Index (RSI)
+- 5-Day Marker
 
 Included drawing tools:
 
+- Horizontal Line
 - Vertical Line
+- Trend Line
+- Poly-Line
 - Fibonacci Retracement
+- Erase
 
 For usage guidance, see the [Simple Chart Help Guide](HELP.md).
 
@@ -176,7 +181,7 @@ To use a different database file:
 simplechart --db /path/to/simplechart.db
 ```
 
-The default data provider is `yfinance`:
+To launch with a specific registered data-provider connection ID (default is `yfinance`):
 
 ```bash
 simplechart --provider yfinance
@@ -269,8 +274,9 @@ Then read:
 - `docs/skills/compute-indicator.md` for standard computed indicators
 - `docs/skills/interactive-indicator.md` for interactive indicators with drag
   handles, context actions, and persistent state (e.g. Anchored VWAP)
-- `docs/skills/drawing-tool.md` for toolbar drawing tools (vertical line,
-  Fibonacci retracement) with per-tool timeframe/session persistence
+- `docs/skills/drawing-tool.md` for toolbar drawing tools (horizontal/vertical/trend
+  lines, poly-line, Fibonacci retracement) with per-tool timeframe/session persistence
+- `docs/skills/data-provider.md` for adding or modifying project data providers
 
 ## Development Notes
 
@@ -283,13 +289,13 @@ Useful commands:
 
 ```bash
 python -m pytest
-python -m mypy app chart data simplechart tools indicators tests
+python -m mypy main.py app chart data simplechart tools indicators providers tests
 python -m ruff check .
-python -m compileall app chart data indicators simplechart tools tests
+python -m compileall main.py app chart data indicators providers simplechart tools tests
 python scripts/build_compiled.py
 ```
 
-For periodic dead-code review, run `python -m vulture main.py app chart data simplechart indicators tools tests` and review the findings manually; Qt callbacks, finplot dynamic attributes, and public extension APIs can appear as false positives.
+For periodic dead-code review, run `python -m vulture main.py app chart data simplechart indicators tools providers` and review the findings manually; Qt callbacks, finplot dynamic attributes, and public extension APIs can appear as false positives.
 
 ### Chart-load timing log
 

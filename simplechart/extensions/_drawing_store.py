@@ -257,7 +257,7 @@ class DrawingStore(ABC, Generic[R]):
             # A USER session toggle flipped the backing: remove from the old
             # backing and re-add to the new one. _add ignores the incoming id
             # and assigns a fresh one for the new backing.
-            self._delete(record)
+            self._delete(record, reconcile=False)
             self._add(record)
             self._reconcile_state()
             return
@@ -270,7 +270,7 @@ class DrawingStore(ABC, Generic[R]):
                 record if self.record_id(c) == record_id else c for c in lines
             ]
 
-    def _delete(self, record: R) -> None:
+    def _delete(self, record: R, *, reconcile: bool = True) -> None:
         record_id = self.record_id(record)
         if record_id is None:
             return
@@ -281,7 +281,8 @@ class DrawingStore(ABC, Generic[R]):
             lines = self._volatile.get(self._active_symbol, [])
             self._volatile[self._active_symbol] = [c for c in lines if self.record_id(c) != record_id]
         self._context.remove_series_visibility(self.extension_name, self.series_key(record))
-        self._reconcile_state()
+        if reconcile:
+            self._reconcile_state()
 
     def _reconcile_state(self) -> None:
         if self._active_records():

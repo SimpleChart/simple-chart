@@ -13,6 +13,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from data.models import Bar, OHLCVSeries
+from data.timestamps import datetime_to_ms
 
 
 @dataclass(frozen=True)
@@ -27,7 +28,7 @@ class SeriesArrays:
 
 # id(series) -> (weak reference to the series, its bar list, arrays). Keyed
 # by id because OHLCVSeries is an unhashable dataclass; the weak reference's
-# callback drops the entry when the series is collected.
+# callback drops the entry only if it still owns that key.
 _cache: dict[int, tuple["weakref.ref[OHLCVSeries]", list[Bar], SeriesArrays]] = {}
 
 
@@ -40,8 +41,10 @@ def series_arrays(series: OHLCVSeries) -> SeriesArrays:
             return arrays
     arrays = _build(series)
 
-    def forget(_ref: "weakref.ref[OHLCVSeries]") -> None:
-        _cache.pop(key, None)
+    def forget(dead_ref: "weakref.ref[OHLCVSeries]") -> None:
+        existing = _cache.get(key)
+        if existing is not None and existing[0] is dead_ref:
+            _cache.pop(key, None)
 
     _cache[key] = (weakref.ref(series, forget), series.bars, arrays)
     return arrays
@@ -51,7 +54,7 @@ def _build(series: OHLCVSeries) -> SeriesArrays:
     bars = series.bars
     arrays = SeriesArrays(
         timestamps_ms=np.fromiter(
-            (int(bar.timestamp.timestamp() * 1000) for bar in bars),
+            (datetime_to_ms(bar.timestamp) for bar in bars),
             dtype=np.int64,
             count=len(bars),
         ),

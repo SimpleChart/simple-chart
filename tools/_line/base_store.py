@@ -41,38 +41,6 @@ class LineRecordLike(Protocol):
 R = TypeVar("R", bound=LineRecordLike)
 
 
-class LineShape(Protocol[R]):
-    """
-    Axis adapter for a single-anchor line record.
-
-    Implemented once per record type (price-anchored or timestamp-anchored)
-    and mixed into both the tool and the store, so the framework can build,
-    read, and key-encode records without knowing which axis they live on.
-    """
-
-    key_prefix: ClassVar[str]
-    coord_infix: ClassVar[str]
-
-    def _coord_of(self, record: R) -> float: ...
-    def _encode_coord(self, coord: float) -> int: ...
-    def _decode_coord(self, encoded: int) -> float: ...
-    def _assemble_record(
-        self,
-        *,
-        coord: float,
-        symbol: str,
-        timeframe: str,
-        color: str,
-        line_width: float,
-        line_style: str,
-        persist_across_timeframes: bool,
-        persist_across_sessions: bool,
-        updated_at_ms: int,
-        age_off_days: float,
-        line_id: int | None,
-    ) -> R: ...
-
-
 class LineStore(DrawingStore[R]):
     """
     Shared persistence for single-anchor line tools (horizontal, vertical).
@@ -101,20 +69,12 @@ class LineStore(DrawingStore[R]):
     def _decode_coord(self, encoded: int) -> float: ...
 
     @abstractmethod
-    def _assemble_record(
+    def _build_record(
         self,
-        *,
         coord: float,
         symbol: str,
         timeframe: str,
-        color: str,
-        line_width: float,
-        line_style: str,
-        persist_across_timeframes: bool,
-        persist_across_sessions: bool,
-        updated_at_ms: int,
-        age_off_days: float,
-        line_id: int | None,
+        **fields: Any,
     ) -> R: ...
 
     def to_payload(self, record: R) -> dict[str, Any]:
@@ -136,10 +96,10 @@ class LineStore(DrawingStore[R]):
         sort_key: int,
         payload: dict[str, Any],
     ) -> R:
-        return self._assemble_record(
-            coord=self._decode_coord(sort_key),
-            symbol=symbol,
-            timeframe=str(payload["timeframe"]),
+        return self._build_record(
+            self._decode_coord(sort_key),
+            symbol,
+            str(payload["timeframe"]),
             color=str(payload["color"]),
             line_width=float(payload["line_width"]),
             line_style=str(payload["line_style"]),

@@ -9,8 +9,8 @@ Run from the project root:
 
 What it does:
   1. Reads the target module paths from pyproject.toml
-  2. Converts dotted module paths to file paths (e.g. indicators._fast.ma
-     → indicators/_fast/ma.py)
+  2. Converts dotted module paths to file paths (e.g. indicators.ema._kernel
+     → indicators/ema/_kernel.py)
   3. Runs mypyc once per target
 
 Each target gets its own mypyc invocation. Compiling several modules in
@@ -24,15 +24,11 @@ The compiled .so files are placed alongside the .py source files.
 Python imports the .so instead of the .py whenever the .so is present,
 and does not fall back to the .py if the .so fails to import. Delete
 the .so files to revert to interpreted mode.
-
-To skip compilation during development:
-    SIMPLECHART_NO_COMPILE=1 python main.py
-    (main.py doesn't call this script; the flag is a convention for
-    Makefiles or CI pipelines that might invoke the build step)
 """
 
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 from typing import Any
 
@@ -42,17 +38,6 @@ ROOT = Path(__file__).parent.parent
 
 def read_targets() -> list[str]:
     """Read compile targets from pyproject.toml."""
-    try:
-        import tomllib
-    except ImportError:
-        # tomllib is in the stdlib from Python 3.11+. If somehow running
-        # an older Python, fall back to tomli.
-        try:
-            import tomli as tomllib  # type: ignore[no-redef]
-        except ImportError:
-            print("Error: tomllib not available. Requires Python 3.11+.")
-            sys.exit(1)
-
     toml_path = ROOT / "pyproject.toml"
     with open(toml_path, "rb") as f:
         config = tomllib.load(f)
@@ -106,7 +91,7 @@ def main() -> None:
             sys.exit(result.returncode)
 
     print("\nBuild succeeded.")
-    print("Run 'python main.py' to launch with compiled extensions.")
+    print("Run 'simplechart' to launch with compiled extensions.")
 
 
 if __name__ == "__main__":

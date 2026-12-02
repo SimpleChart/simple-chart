@@ -12,6 +12,7 @@ from app import controller, extension_runtime
 from app.controller import MainWindow
 from app.extension_config import ExtensionConfigDialog
 from chart.window import ChartWidget
+from data import history_policy
 from data.models import OHLCVSeries, Timeframe
 from data.trading_hours import US_EQUITY
 from data.provider.base import DataProvider
@@ -21,7 +22,7 @@ from simplechart.api import ChartExtension, ChoiceParam, SeriesRender, get_exten
 from simplechart.extensions import _period, _registry
 from simplechart.extensions._guard import is_disabled
 from test_basis_change import (
-    _AdjustedSource, _at, _FixedDateTime, _isolated_finplot_windows, _settled,  # noqa: F401
+    _AdjustedSource, _at, _FixedDateTime, _settled,
 )
 from test_day_based_indicators_integration import _capture_plots
 from test_period_model_ui import _add, _legend_click
@@ -45,7 +46,7 @@ def open_chart(
     monkeypatch.setattr(controller, "datetime", _FixedDateTime)
     monkeypatch.setattr(extension_runtime, "datetime", _FixedDateTime)
     monkeypatch.setattr(_period, "datetime", _FixedDateTime)
-    monkeypatch.setattr(controller, "_DAILY_HISTORY_START", _DAILY_START)
+    monkeypatch.setattr(history_policy, "DAILY_HISTORY_START", _DAILY_START)
     monkeypatch.setattr(ChartWidget, "older_history_bars_wanted", lambda _chart: 0)
     saved_registry = _registry.snapshot()
     windows: list[MainWindow] = []
@@ -115,8 +116,8 @@ def test_daily_average_defaults_and_per_line_config_survive_chart_loads(
     request = window._current_chart_request
     assert request is not None and request.lookback_bars == 0
     first_start, end = next((start, end) for tf, start, end in source.calls if tf == Timeframe.MIN30)
-    floor = controller._history_start(Timeframe.MIN30, window._selected_route.aggregator, end, US_EQUITY)
-    assert first_start == controller._recent_history_start(Timeframe.MIN30, floor, end, 0, hours=US_EQUITY)
+    floor = history_policy.history_start(Timeframe.MIN30, window._selected_route.aggregator, end, US_EQUITY)
+    assert first_start == history_policy.recent_history_start(Timeframe.MIN30, floor, end, 0, hours=US_EQUITY)
 
     for days in (5, 20, 50):
         key = f"sma_{days}"

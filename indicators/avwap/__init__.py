@@ -42,32 +42,34 @@ using the series' shared arrays (series_arrays). A drag frame therefore costs
 time proportional to the bars after the anchor, not to all loaded bars.
 """
 
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import numpy as np
 
+from indicators.avwap.anchor_store import AvwapAnchorStore
+from indicators.avwap.models import AnchorRecord, avwap_anchor_key
 from simplechart.api import (
     ChartEvent,
-    ChoiceParam,
-    daily_bar_date,
-    DragSession,
-    HitTestResult,
     ChartExtension,
     ChartExtensionAction,
     ChartExtensionAddMode,
     ChartExtensionConfig,
     ChartExtensionMutation,
     ChartExtensionRender,
+    ChoiceParam,
+    DragSession,
+    HitTestResult,
     LINE_STYLE_OPTIONS,
     MarkerRender,
     OHLCVSeries,
     SeriesRender,
+    daily_bar_date,
     register_extension,
     register_store_handler,
     series_arrays,
 )
-from indicators.avwap.models import AnchorRecord
 
 _AVWAP_PALETTE: list[str] = [
     "#800080",
@@ -119,56 +121,27 @@ class AVWAPIndicator(ChartExtension):
         series: OHLCVSeries,
         params: dict[str, Any],
     ) -> dict[str, np.ndarray]:
-        """
-        Compute one AVWAP series per anchor in params["anchors"].
-
-        If there are no anchors, returns an empty dict — nothing to draw.
-
-        Each value is the cumulative typical price x volume divided by the
-        cumulative volume from the anchor's bar; NaN before the anchor and
-        until volume is seen.
-        """
-        anchors, _ = _split_loaded_anchors(series, params)
-        if not anchors:
-            return {}
-
-        arrays = series_arrays(series)
-        n = len(arrays.close)
-        # Persisted anchors use their DB id so visibility survives drag
-        # timestamp edits.
-        return {
-            avwap_anchor_key(anchor): _avwap_from(
-                arrays.high,
-                arrays.low,
-                arrays.close,
-                arrays.volume,
-                _anchor_bar_index(arrays.timestamps_ms, anchor.anchor_ts),
-                n,
-            )
-            for anchor in anchors
-        }
+        """Compute one AVWAP series per loaded anchor in params["anchors"]."""
+        loaded, _, _ = _partition_anchors(series, params)
+        return _compute_anchors(series, loaded)
 
     def render(
         self,
         series: OHLCVSeries,
         params: dict[str, Any],
     ) -> ChartExtensionRender:
-        anchors: list[AnchorRecord] = params.get("anchors", [])
-        result = self.compute(series, params)
+        loaded, unloaded, too_far_back = _partition_anchors(series, params)
+        result = _compute_anchors(series, loaded)
         render = ChartExtensionRender()
-        render.notice = _too_far_back_notice(_too_far_back(series, anchors))
-        _, unloaded = _split_loaded_anchors(series, params)
+        render.notice = _too_far_back_notice(too_far_back)
         if unloaded:
             render.pending_history_start_ms = max(
                 anchor.anchor_ts for anchor in unloaded
             )
-        anchors_by_key: dict[str, AnchorRecord] = {
-            avwap_anchor_key(anchor): anchor
-            for anchor in anchors
-        }
 
-        for key, values in result.items():
-            anchor = anchors_by_key[key]
+        for anchor in loaded:
+            key = avwap_anchor_key(anchor)
+            values = result[key]
             render.series.append(
                 SeriesRender(
                     key=key,
@@ -281,13 +254,12 @@ class AVWAPIndicator(ChartExtension):
         params: dict[str, Any],
         hit: HitTestResult,
     ) -> DragSession:
-        anchors: list[AnchorRecord] = params.get("anchors", [])
-        original = [_copy_anchor(anchor) for anchor in anchors]
+        anchors: list[AnchorRecord] = list(params.get("anchors", []))
         return DragSession(
             extension_name=self.name(),
             handle_key=hit.handle_key,
-            original_params={"anchors": original},
-            working_params={"anchors": [_copy_anchor(anchor) for anchor in anchors]},
+            original_params={"anchors": list(anchors)},
+            working_params={"anchors": list(anchors)},
         )
 
     def drag_to(
@@ -376,15 +348,12 @@ class AVWAPIndicator(ChartExtension):
             extension_name=self.name(),
             operation="update_anchor",
             payload={
-                "anchor": AnchorRecord(
-                    symbol=anchor.symbol,
-                    anchor_ts=anchor.anchor_ts,
-                    label=anchor.label,
+                "anchor": replace(
+                    anchor,
                     color=edited_params["color"],
                     line_width=edited_params["line_width"],
                     line_style=edited_params["line_style"].value,
                     show_anchor=edited_params["show_anchor"],
-                    anchor_id=anchor.anchor_id,
                 )
             },
         )
@@ -405,26 +374,28 @@ class AVWAPIndicator(ChartExtension):
 
 
 register_extension(AVWAPIndicator)
+register_store_handler(AvwapAnchorStore)
 
 
-def _too_far_back(
+def _compute_anchors(
     series: OHLCVSeries,
     anchors: list[AnchorRecord],
-) -> list[AnchorRecord]:
-    """
-    Anchors an intraday chart does not draw: more than
-    _MAX_INTRADAY_ANCHOR_DAYS before its newest bar. Drawing them would load
-    years of intraday bars; daily and weekly charts draw them.
-    """
-    if not series.timeframe.is_intraday or not series.bars:
-        return []
-    cutoff_ms = int(
-        (
-            series.bars[-1].timestamp - timedelta(days=_MAX_INTRADAY_ANCHOR_DAYS)
-        ).timestamp()
-        * 1000
-    )
-    return [anchor for anchor in anchors if anchor.anchor_ts < cutoff_ms]
+) -> dict[str, np.ndarray]:
+    if not anchors:
+        return {}
+    arrays = series_arrays(series)
+    n = len(arrays.close)
+    return {
+        avwap_anchor_key(anchor): _avwap_from(
+            arrays.high,
+            arrays.low,
+            arrays.close,
+            arrays.volume,
+            _anchor_bar_index(arrays.timestamps_ms, anchor.anchor_ts),
+            n,
+        )
+        for anchor in anchors
+    }
 
 
 def _too_far_back_notice(anchors: list[AnchorRecord]) -> str | None:
@@ -442,32 +413,49 @@ def _too_far_back_notice(anchors: list[AnchorRecord]) -> str | None:
     )
 
 
-def _split_loaded_anchors(
+def _partition_anchors(
     series: OHLCVSeries,
     params: dict[str, Any],
-) -> tuple[list[AnchorRecord], list[AnchorRecord]]:
+) -> tuple[list[AnchorRecord], list[AnchorRecord], list[AnchorRecord]]:
     """
-    Split anchors into those computable on the loaded bars and those older
-    than the first loaded bar while older history can still arrive (the chart
-    loads it until it reaches them). Once nothing older exists every anchor is
-    computable (an anchor older than all history starts at bar 0).
+    Partition anchors in a single pass into (loaded, unloaded, too_far_back).
+
+    Intraday charts omit anchors more than _MAX_INTRADAY_ANCHOR_DAYS before
+    the newest bar. While older history can still arrive, anchors older than
+    the first loaded bar are returned as unloaded so the chart loads back to
+    them.
     """
-    too_far_back = _too_far_back(series, params.get("anchors", []))
-    anchors: list[AnchorRecord] = [
-        anchor for anchor in params.get("anchors", []) if anchor not in too_far_back
-    ]
+    anchors: list[AnchorRecord] = params.get("anchors", [])
+    if not anchors:
+        return [], [], []
+
+    cutoff_ms: int | None = None
+    if series.timeframe.is_intraday and series.bars:
+        cutoff_ms = int(
+            (series.bars[-1].timestamp - timedelta(days=_MAX_INTRADAY_ANCHOR_DAYS)).timestamp()
+            * 1000
+        )
+
+    eligible: list[AnchorRecord] = []
+    too_far_back: list[AnchorRecord] = []
+    for anchor in anchors:
+        if cutoff_ms is not None and anchor.anchor_ts < cutoff_ms:
+            too_far_back.append(anchor)
+        else:
+            eligible.append(anchor)
+
     if params.get("_history_complete", True) or not series.bars:
-        return anchors, []
-    first_ts_ms = int(series.bars[0].timestamp.timestamp() * 1000)
-    loaded = [anchor for anchor in anchors if anchor.anchor_ts >= first_ts_ms]
-    unloaded = [anchor for anchor in anchors if anchor.anchor_ts < first_ts_ms]
-    return loaded, unloaded
+        return eligible, [], too_far_back
 
-
-def avwap_anchor_key(anchor: AnchorRecord) -> str:
-    if anchor.anchor_id is not None:
-        return f"avwap_anchor_{anchor.anchor_id}"
-    return f"avwap_anchor_ts_{anchor.anchor_ts}"
+    first_ts_ms = int(series_arrays(series).timestamps_ms[0])
+    loaded: list[AnchorRecord] = []
+    unloaded: list[AnchorRecord] = []
+    for anchor in eligible:
+        if anchor.anchor_ts >= first_ts_ms:
+            loaded.append(anchor)
+        else:
+            unloaded.append(anchor)
+    return loaded, unloaded, too_far_back
 
 
 def avwap_anchor_for_key(
@@ -579,37 +567,14 @@ def _updated_drag_anchor(
     if _anchor_target_is_duplicate(series, anchors, target_idx, session.handle_key):
         return None
     stamp = series.bars[target_idx].timestamp
-    target_ts = int(stamp.timestamp() * 1000)
+    target_ts = int(series_arrays(series).timestamps_ms[target_idx])
     if target_ts == anchor.anchor_ts:
         return None
-    return AnchorRecord(
-        symbol=anchor.symbol,
+    return replace(
+        anchor,
         anchor_ts=target_ts,
         label=_anchor_label(stamp, series),
-        color=anchor.color,
-        line_width=anchor.line_width,
-        line_style=anchor.line_style,
-        show_anchor=anchor.show_anchor,
-        anchor_id=anchor.anchor_id,
     )
-
-
-def _copy_anchor(anchor: AnchorRecord) -> AnchorRecord:
-    return AnchorRecord(
-        symbol=anchor.symbol,
-        anchor_ts=anchor.anchor_ts,
-        label=anchor.label,
-        color=anchor.color,
-        line_width=anchor.line_width,
-        line_style=anchor.line_style,
-        show_anchor=anchor.show_anchor,
-        anchor_id=anchor.anchor_id,
-    )
-
-
-from indicators.avwap.anchor_store import AvwapAnchorStore  # noqa: E402
-
-register_store_handler(AvwapAnchorStore)
 
 
 def _utc_from_ms(timestamp_ms: int) -> datetime:

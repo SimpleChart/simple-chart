@@ -17,6 +17,7 @@ import math
 from datetime import date, datetime, timedelta
 from data.models import Timeframe
 from data.session import MARKET_TIMEZONE as MARKET_TIMEZONE, daily_bar_date
+from data.timestamps import datetime_to_ms
 from data.trading_hours import US_EQUITY, TradingHours
 
 
@@ -31,10 +32,10 @@ def bar_session_key(
     timestamp: datetime, timeframe: Timeframe, hours: TradingHours | None = None,
 ) -> int | date:
     """Return UTC milliseconds for intraday or a session date anchor for EOD bars."""
+    if timeframe.is_intraday:
+        return datetime_to_ms(timestamp)
     if timestamp.tzinfo is None or timestamp.utcoffset() is None:
         raise ValueError("Bar timestamps must be timezone-aware.")
-    if timeframe.is_intraday:
-        return int(timestamp.timestamp() * 1000)
     return session_date_anchor(daily_bar_date(timestamp, hours), timeframe)
 
 

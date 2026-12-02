@@ -67,7 +67,10 @@ def _project(
 def _daily_sma(closes: np.ndarray, period: int) -> np.ndarray:
     # HEAD's Daily SMA is the reference for the end-of-session comparisons.
     prefix = np.cumsum(np.r_[0.0, closes])
-    return np.r_[np.full(period - 1, np.nan), (prefix[period:] - prefix[:-period]) / period]
+    return np.asarray(
+        np.r_[np.full(period - 1, np.nan), (prefix[period:] - prefix[:-period]) / period],
+        dtype=float,
+    )
 
 
 @pytest.mark.parametrize("et_midnight", [False, True], ids=["utc-midnight", "et-midnight"])

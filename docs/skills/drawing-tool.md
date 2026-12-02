@@ -44,6 +44,11 @@ Reference tools — model new tools on these:
   `FIXED_OFF` (timeframe-scoped, volatile); per-level segments with handles and
   labels.
 
+Note: built-in line tools under `tools/` share internal helpers (`tools/_line/`,
+`tools/_common.py`) to avoid duplicating single-line store/render boilerplate.
+External user plugins under `~/.simplechart/plugins/` must import only from
+`simplechart.api`.
+
 ---
 
 ## Persistence model — read before specifying
@@ -250,7 +255,7 @@ contract no longer exists.
 ## Verify
 
 - `python -m pytest`
-- `python -m compileall app chart indicators simplechart tools tests`
+- `python -m compileall main.py app chart data indicators providers simplechart tools tests`
 - Launch the app, draw the tool, then exercise the declared persistence:
   switch timeframes (does it show/hide as declared, and reappear on return?) and
   restart the app (does it survive only if session-durable?). For a `USER` axis,

@@ -3,7 +3,6 @@ from __future__ import annotations
 import json
 import sqlite3
 import threading
-from collections.abc import Iterator
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta, tzinfo
@@ -11,17 +10,22 @@ from pathlib import Path
 from typing import Any, ClassVar, Self
 from zoneinfo import ZoneInfo
 
-import finplot as fplt
 import pytest
 from alpaca.data.requests import StockBarsRequest
 
 import app.controller as controller_module
 import app.extension_runtime as extension_runtime_module
 from app.bar_comparison import BarComparisonRowKind, BarComparisonService
-from app.controller import MainWindow, _fetch_and_cache_bars, _fetch_series, _live_refresh_due
+from app.controller import MainWindow
 from app.state import ChartExtensionState
+from data import history_policy
 from data.aggregator import Aggregator, resample
+from data.bar_sync import (
+    fetch_and_cache_bars as _fetch_and_cache_bars,
+    fetch_series as _fetch_series,
+)
 from data.cache import Cache
+from data.history_policy import live_refresh_due as _live_refresh_due
 from data.models import Bar, BarCorrection, Level1Quote, MarketSnapshot, OHLCVSeries, Timeframe
 from data.provider import ProviderAvailability
 from data.provider.base import DataProvider
@@ -51,7 +55,6 @@ from providers.yahoo import PROVIDER as YAHOO
 _ET = ZoneInfo("America/New_York")
 _YAHOO_NS = yfinance_connection().cache_namespace
 _ALPACA_NS = alpaca_paper_connection(MarketDataFeed.IEX).cache_namespace
-_PRODUCTION_LIVE_REFRESH = MainWindow._refresh_live_bars
 
 _JULY3_EARLY = date(2025, 7, 3)
 _NOV25_FULL = date(2026, 11, 25)
@@ -191,6 +194,11 @@ class _FixedDateTime(datetime):
 
 
 class _ConfiguredCredentialStore:
+    def get(self, connection_id: str) -> ProviderCredentials | None:
+        if connection_id == ALPACA_PAPER_CONNECTION_ID:
+            return ProviderCredentials({"api_key_id": "test-key", "api_secret": "test-secret"})
+        return None
+
     def read(
         self,
         connection_id: str,
@@ -206,13 +214,6 @@ class _ConfiguredCredentialStore:
 
     def delete(self, connection_id: str) -> None:
         raise NotImplementedError
-
-
-@pytest.fixture(autouse=True)
-def _isolated_finplot_windows() -> Iterator[None]:
-    fplt.windows.clear()
-    yield
-    fplt.windows.clear()
 
 
 def _dump(db_path: Path) -> dict[str, list[tuple[Any, ...]]]:
@@ -245,8 +246,6 @@ def _open_window(
     monkeypatch: pytest.MonkeyPatch,
     provider: DataProvider,
     now: datetime,
-    *,
-    enable_live_poll: bool = False,
 ) -> tuple[MainWindow, list[str]]:
     monkeypatch.setattr(
         controller_module,
@@ -256,7 +255,7 @@ def _open_window(
         ),
     )
     monkeypatch.setattr(
-        controller_module.ProviderRegistry,
+        ProviderRegistry,
         "create_provider",
         staticmethod(lambda _connection, _store: provider),
     )
@@ -273,8 +272,6 @@ def _open_window(
     monkeypatch.setattr(MainWindow, "_load", lambda window: None)
     monkeypatch.setattr(MainWindow, "_refresh_watchlist_snapshots", lambda window: None)
     monkeypatch.setattr(MainWindow, "_refresh_level1", lambda window: None)
-    if enable_live_poll:
-        monkeypatch.setattr(MainWindow, "_refresh_live_bars", _PRODUCTION_LIVE_REFRESH)
     window = MainWindow(str(db_path), provider_registry=provider_registry)
     qtbot.addWidget(window)
     monkeypatch.setattr(MainWindow, "_load", production_load)
@@ -498,6 +495,7 @@ def test_synthesized_39m_and_65m_half_day_last_buckets_and_adjacent_full_days(
         assert rebuilt_nov27[-1].high < 300.0
 
 
+@pytest.mark.live_polling
 def test_warm_cache_main_window_half_day_afternoon_load_and_live_poll(
     provider_registry: ProviderRegistry,
     qtbot: Any,
@@ -515,7 +513,7 @@ def test_warm_cache_main_window_half_day_afternoon_load_and_live_poll(
         _bar(_et(_NOV27_EARLY), 120.0, volume=8_000),
     ]
     start_ms = _ms(_et(date(2026, 9, 1)))
-    daily_start_ms = _ms(controller_module._DAILY_HISTORY_START)
+    daily_start_ms = _ms(history_policy.DAILY_HISTORY_START)
 
     with Cache(str(db_path), registry=provider_registry) as cache:
         cache.put_bars(_YAHOO_NS, "SPY", Timeframe.MIN5, all_5m)
@@ -535,13 +533,12 @@ def test_warm_cache_main_window_half_day_afternoon_load_and_live_poll(
         monkeypatch,
         provider,
         _et(_NOV27_EARLY, 13, 5),
-        enable_live_poll=True,
     )
 
     delivered, errors = _load_symbol(qtbot, window, "SPY", Timeframe.MIN5)
     assert errors == [] and warnings == []
     assert delivered[0].bars[-1].timestamp == _et(_NOV27_EARLY, 12, 55).astimezone(UTC)
-    assert sorted(tf.value for _sym, tf, _s, _e in provider.calls) == ["5m", "5m", "daily"]
+    assert sorted(tf.value for _sym, tf, _s, _e in provider.calls) == ["5m", "daily"]
 
     with Cache(str(db_path), registry=provider_registry) as cache:
         min5_cov = cache.get_bar_fetch_coverage(_YAHOO_NS, "SPY", Timeframe.MIN5)
@@ -852,7 +849,7 @@ def test_repair_preserves_anchor_and_drawing_on_removed_candle_and_chart_renders
         cache.put_bars(_YAHOO_NS, "SPY", Timeframe.MIN15, [*nov25_15m, *nov27_15m, removed_bar, *nov30_15m])
         cache.replace_bar_fetch_coverage(_YAHOO_NS, "SPY", Timeframe.MIN15, start_ms, end_ms)
         cache.put_bars(_YAHOO_NS, "SPY", Timeframe.DAILY, daily_bars)
-        cache.replace_bar_fetch_coverage(_YAHOO_NS, "SPY", Timeframe.DAILY, _ms(controller_module._DAILY_HISTORY_START), _ms(_et(date(2026, 12, 1))))
+        cache.replace_bar_fetch_coverage(_YAHOO_NS, "SPY", Timeframe.DAILY, _ms(history_policy.DAILY_HISTORY_START), _ms(_et(date(2026, 12, 1))))
         cache.put_extension_record(
             "avwap.anchors",
             "SPY",

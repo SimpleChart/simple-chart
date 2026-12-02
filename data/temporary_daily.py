@@ -1,5 +1,4 @@
 import logging
-from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from threading import Event
@@ -10,9 +9,9 @@ from data.aggregator import Aggregator, combine_bars
 from data.cache import Cache
 from data.errors import describe
 from data.models import Bar, Timeframe
-from data.provider.base import HistoryUnavailableError, RequestCancelledError, UnsupportedTimeframeError, background_requests
+from data.provider.base import HistoryUnavailableError, RequestCancelledError, UnsupportedTimeframeError
 from data.session import DAILY_SETTLEMENT_DELAY, daily_bar_date, daily_date_start, daily_read_end, intraday_session_dates
-from data.timestamps import ms_to_datetime
+from data.timestamps import datetime_to_ms, ms_to_datetime
 from data.trading_hours import TradingHours
 
 
@@ -74,11 +73,11 @@ def _build_bars(
     if not hours.open_previous_day or not complete:
         return list(complete.values())
 
-    # Only complete sessions add daily anchors. Part A then rolls any
-    # preceding closure or weekend bars into the next available anchor.
+    # Only complete sessions add daily anchors; intraday_session_dates then
+    # rolls any preceding closure or weekend bars into the next available anchor.
     anchors = sorted([*daily, *complete.values()], key=lambda bar: bar.timestamp)
     dates = intraday_session_dates(
-        np.array([_ms(bar.timestamp) for bar in bars], dtype=np.int64), hours, anchors,
+        np.array([datetime_to_ms(bar.timestamp) for bar in bars], dtype=np.int64), hours, anchors,
     ).tolist()
     groups: dict[date, list[Bar]] = {day: [] for day in complete}
     for day, bar in zip(dates, bars, strict=True):
@@ -110,14 +109,14 @@ def refresh_temporary_daily_bars(
     if not sessions:
         return
     daily = cache.get_bars(
-        cache_namespace, symbol, Timeframe.DAILY, _ms(daily_date_start(sessions[0].day, hours)),
-        max(_ms(daily_read_end(hours, now)), _ms(daily_date_start(sessions[-1].day + _DAY, hours)) - 1),
+        cache_namespace, symbol, Timeframe.DAILY, datetime_to_ms(daily_date_start(sessions[0].day, hours)),
+        max(datetime_to_ms(daily_read_end(hours, now)), datetime_to_ms(daily_date_start(sessions[-1].day + _DAY, hours)) - 1),
     )
     present = {daily_bar_date(bar.timestamp, hours) for bar in daily}
     missing = [session for session in sessions if session.day not in present]
     if not missing or (cancellation is not None and cancellation.is_set()):
         return
-    deferred = cache.deferred_temporary_daily_dates(cache_namespace, symbol, _ms(now), hours)
+    deferred = cache.deferred_temporary_daily_dates(cache_namespace, symbol, datetime_to_ms(now), hours)
     attempts = [session for session in missing if session.day not in deferred]
     if not attempts:
         return
@@ -129,9 +128,20 @@ def refresh_temporary_daily_bars(
             start = session.start
         while start.weekday() not in hours.weekdays:
             start -= _DAY
+    start_utc = start.astimezone(UTC)
+    end_utc = attempts[-1].end.astimezone(UTC)
+    start_ms = datetime_to_ms(start_utc)
+    end_ms = datetime_to_ms(end_utc)
+    settled_ms = datetime_to_ms(end_utc + DAILY_SETTLEMENT_DELAY)
+    coverage = cache.get_bar_fetch_coverage(cache_namespace, symbol, Timeframe.MIN5)
     try:
-        with background_requests(cancellation) if cancellation is not None else nullcontext():
-            bars = aggregator.fetch_bars(symbol, Timeframe.MIN5, start.astimezone(UTC), endpoint)
+        if coverage is not None and coverage[0] <= start_ms and coverage[1] >= settled_ms:
+            bars = cache.get_raw_bars(cache_namespace, symbol, Timeframe.MIN5, start_ms, end_ms - 1)
+        else:
+            # Inherit the caller's request priority (foreground during chart loads,
+            # background during live polling) so a blocking load never stalls behind
+            # the background rate-limit reserve.
+            bars = aggregator.fetch_bars(symbol, Timeframe.MIN5, start_utc, endpoint)
         if cancellation is not None and cancellation.is_set():
             return
         built = _build_bars(hours, attempts, bars, daily)
@@ -145,9 +155,5 @@ def refresh_temporary_daily_bars(
     if cancellation is None or not cancellation.is_set():
         cache.store_temporary_daily_bars(
             cache_namespace, symbol, [session.stamp for session in attempts],
-            _ms(now + _RETRY_DELAY), built, cancellation, hours,
+            datetime_to_ms(now + _RETRY_DELAY), built, cancellation, hours,
         )
-
-
-def _ms(moment: datetime) -> int:
-    return int(moment.timestamp() * 1000)

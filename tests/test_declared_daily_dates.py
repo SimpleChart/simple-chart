@@ -9,7 +9,7 @@ from PyQt6.QtCore import QDate
 from pytestqt.qtbot import QtBot
 
 from app.chart_events import CHART_EVENT_PREFIX
-from app.controller import MainWindow, _live_refresh_due
+from data.history_policy import live_refresh_due as _live_refresh_due
 from app.data_quality import DataQualityTab
 from app.state import ChartExtensionState
 from chart.plot_manager import _bar_datetime_index
@@ -25,9 +25,8 @@ from providers.yahoo import PROVIDER as YAHOO
 from providers.yahoo import implementation as yahoo
 from simplechart.api import get_extension, series_arrays
 from test_bar_comparison import _Provider, _ProviderFactory, _row, _service
-from test_basis_change import _FixedDateTime, _isolated_finplot_windows, _ms, _window  # noqa: F401
+from test_basis_change import _FixedDateTime, _ms, _window
 from test_day_based_indicators_integration import _capture_plots, _configure, _indicator_values
-from test_live_refresh import _production_refresh
 from test_symbol_trading_days import _independent_values
 from test_temporary_daily import (
     _SessionSource, _bar, _fetch_daily, _five_minutes, _independent_daily, _load, _poll,
@@ -167,6 +166,7 @@ class _TokyoSource(_SessionSource):
         return yahoo.YFinanceProvider().fetch_dividend_dates(symbol)
 
 
+@pytest.mark.live_polling
 def test_tokyo_mainwindow_daily_weekly_intraday_and_persisted_instants(
     qtbot: QtBot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -187,7 +187,6 @@ def test_tokyo_mainwindow_daily_weekly_intraday_and_persisted_instants(
     window._live_refresh_timer.stop()
     now = _at(day, time(16), _TOKYO)
     monkeypatch.setattr(_FixedDateTime, "frozen", now)
-    monkeypatch.setattr(MainWindow, "_refresh_live_bars", _production_refresh)
 
     event_stamp = _at(monday, time(8), _TOKYO)
 
@@ -201,7 +200,7 @@ def test_tokyo_mainwindow_daily_weekly_intraday_and_persisted_instants(
         def get_dividends(self, *, period: str) -> pd.Series:
             return pd.Series([1.0], index=pd.DatetimeIndex([event_stamp]))
 
-    monkeypatch.setattr(yahoo.yf, "Ticker", Ticker)
+    monkeypatch.setattr(getattr(yahoo, "yf"), "Ticker", Ticker)
     window._cache.set_chart_event_visibility(True, True)
     values = _capture_plots(window, monkeypatch)
     daily = _load(qtbot, window, symbol, Timeframe.DAILY)

@@ -28,6 +28,7 @@ from PyQt6.QtWidgets import (
 )
 
 import app.data_quality as data_quality_module
+import app.data_quality.tab as data_quality_tab_module
 from app.bar_comparison import (
     BarComparisonResult,
     BarComparisonRow,
@@ -272,11 +273,11 @@ def test_refresh_discards_cached_comparisons_for_the_symbol_only(
 
         _confirm_refresh(tab, monkeypatch)
 
-        assert {key.symbol for key in tab._comparison_cache} == {_OTHER_SYMBOL}
+        assert {key.symbol for key in tab._comparison._cache} == {_OTHER_SYMBOL}
         _load_and_select(tab)
         assert _button(tab, "compareBarSources").text() == "Compare sources"
         assert not _button(tab, "refreshProviderBar").isEnabled()
-        assert tab._displayed_comparison_result is None
+        assert tab._comparison._displayed_result is None
 
 
 def test_comparison_runs_until_its_thread_finished_slot_has_run(
@@ -288,7 +289,7 @@ def test_comparison_runs_until_its_thread_finished_slot_has_run(
         tab = _tab(qtbot, cache, _Refresher(cache), service)
         _load_and_select(tab, _OTHER_SYMBOL)
         _button(tab, "compareBarSources").click()
-        first = tab._comparison_thread
+        first = tab._comparison._thread
         assert first is not None and service.started.wait(5)
         # The first thread stops before the main thread processes its queued
         # completed and finished deliveries.
@@ -299,13 +300,13 @@ def test_comparison_runs_until_its_thread_finished_slot_has_run(
         assert tab.comparison_running()
         _load_and_select(tab, _SYMBOL)
         _button(tab, "compareBarSources").click()
-        assert tab._comparison_thread is first
+        assert tab._comparison._thread is first
 
         qtbot.waitUntil(lambda: not tab.comparison_running(), timeout=5_000)
         _button(tab, "compareBarSources").click()
         qtbot.waitUntil(lambda: not tab.comparison_running(), timeout=5_000)
 
-        assert {key.symbol for key in tab._comparison_cache} == {
+        assert {key.symbol for key in tab._comparison._cache} == {
             _OTHER_SYMBOL,
             _SYMBOL,
         }
@@ -336,8 +337,8 @@ def test_late_comparison_result_for_a_refreshed_symbol_is_rejected(
         qtbot.waitUntil(lambda: not tab.comparison_running(), timeout=5_000)
         qtbot.wait(50)
 
-        assert tab._comparison_cache == {}
-        assert tab._displayed_comparison_result is None
+        assert tab._comparison._cache == {}
+        assert tab._comparison._displayed_result is None
         assert _table(tab).rowCount() == 0
         assert not _button(tab, "refreshProviderBar").isEnabled()
         assert cache.get_bars(
@@ -369,7 +370,7 @@ def test_unavailable_source_explains_and_asks_nothing(
 ) -> None:
     messages: list[tuple[str, str]] = []
     monkeypatch.setattr(
-        data_quality_module,
+        data_quality_tab_module,
         "show_information",
         lambda _parent, title, message: messages.append((title, message)),
     )
@@ -514,8 +515,8 @@ def test_tab_opened_before_the_rewind_drops_rows_and_comparisons(
         service.release.set()
         qtbot.waitUntil(lambda: not reopened.comparison_running(), timeout=5_000)
         qtbot.wait(50)
-        assert {key.symbol for key in reopened._comparison_cache} == {_OTHER_SYMBOL}
-        assert reopened._displayed_comparison_result is None
+        assert {key.symbol for key in reopened._comparison._cache} == {_OTHER_SYMBOL}
+        assert reopened._comparison._displayed_result is None
         assert _table(reopened).rowCount() == 0
 
         _load_and_select(reopened)

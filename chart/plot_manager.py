@@ -30,6 +30,7 @@ from functools import partial
 from itertools import count
 from sys import float_info
 from typing import Any, Callable, Protocol, cast
+from weakref import ReferenceType, ref as weakref_ref
 
 import finplot as fplt
 import numpy as np
@@ -79,6 +80,10 @@ _LINE_STYLES: dict[str, Qt.PenStyle] = {
 type RenderAddress = tuple[str, type[_RenderPrimitive]]
 
 
+def _make_pen(color: str, width: float, style: str) -> Any:
+    return pg.mkPen(color=color, width=width, style=_LINE_STYLES.get(style, Qt.PenStyle.SolidLine))
+
+
 @dataclass
 class _DrawnItem:
     item: Any
@@ -87,6 +92,7 @@ class _DrawnItem:
     remove: Callable[[], None]
     extension_name: str | None = None
     owns_legend: bool = False
+    axis_label: _AxisPriceLabelHandle | None = None
 
 
 @dataclass(frozen=True)
@@ -120,9 +126,9 @@ def _render_handler(
 
 @dataclass
 class _AxisPriceLabelHandle:
-    text_item: object
-    viewbox: object
-    scene: object
+    text_item: Any
+    viewbox: Any
+    scene: Any
     reposition: Callable[..., None]
     y_value: float
 
@@ -196,6 +202,7 @@ class PlotManager:
         # is turned off. The line and tag have their own lifetime.
         self._last_price_visible = True
         self._last_price: tuple[int, float] | None = None
+        self._last_price_x_start: float = 0.0
         self._last_price_line: pg.PlotDataItem | None = None
         self._last_price_label: _AxisPriceLabelHandle | None = None
 
@@ -205,10 +212,9 @@ class PlotManager:
         self._volume_plot: object | None = None
 
         # DatetimeIndex of the most recently drawn bar series. Stored so
-        # extension plots can use the same time axis as the candles.
-        # Without this, finplot aligns extension lines by integer array position
-        # rather than time, which breaks during pan/zoom.
+        # extension plots and draw_volume reuse the same time axis as candles.
         self._bar_index: pd.DatetimeIndex | None = None
+        self._bar_index_series_ref: ReferenceType[OHLCVSeries] | None = None
 
     # ------------------------------------------------------------------
     # Price and volume
@@ -222,8 +228,10 @@ class PlotManager:
         the order: open, close, high, low, indexed by bar timestamps.
         The column order is OCHL (not OHLC) — finplot's convention.
         """
-        df = _series_to_candle_df(series)
-        self._bar_index = df.index  # save for extension alignment
+        index = _bar_datetime_index(series)
+        df = _series_to_candle_df(series, index=index)
+        self._bar_index = df.index  # save for volume and extension alignment
+        self._bar_index_series_ref = weakref_ref(series)
 
         if self._candle_plot is not None:
             self._candle_plot.update_data(df)  # type: ignore[attr-defined]
@@ -268,24 +276,28 @@ class PlotManager:
         A line from the newest bar's close to the view's right edge, and a
         small tag on the price axis, shown while the close is in view.
         """
-        self._remove_last_price()
         if not self._last_price_visible or self._last_price is None:
+            self._remove_last_price()
             return
         index, close = self._last_price
+        x_start = self._x_value_for_index(index)
+        self._last_price_x_start = x_start
+
+        if self._last_price_line is not None and self._last_price_label is not None:
+            self._last_price_label.y_value = close
+            self._last_price_label.text_item.setText(f"{close:.2f}")
+            self._last_price_label.reposition()
+            return
+
+        self._remove_last_price()
         ax = self._price_panel.ax
         viewbox = ax.vb
-        x_start = self._x_value_for_index(index)
         line = pg.PlotDataItem(
             [x_start, x_start],
             [close, close],
             pen=pg.mkPen(color=self._colors.last_price + LAST_PRICE_LINE_ALPHA, width=1),
         )
         ax.addItem(line, ignoreBounds=True)
-
-        def follow_view(text_item: pg.TextItem) -> None:
-            rect = viewbox.viewRect()
-            line.setData([x_start, max(x_start, rect.right())], [close, close])
-            text_item.setVisible(rect.top() <= close <= rect.bottom())
 
         text_item = _RoundedTag(
             f"{close:.2f}",
@@ -297,6 +309,13 @@ class PlotManager:
         # QFontInfo resolves pixel-sized fonts, whose pointSizeF() is -1.
         font.setPointSizeF(QFontInfo(font).pointSizeF() - _LAST_PRICE_TAG_POINTS_SMALLER)
         text_item.setFont(font)
+
+        def follow_view(tag: pg.TextItem, y_val: float) -> None:
+            rect = viewbox.viewRect()
+            x0 = self._last_price_x_start
+            line.setData([x0, max(x0, rect.right())], [y_val, y_val])
+            tag.setVisible(rect.top() <= y_val <= rect.bottom())
+
         label = self._add_axis_price_label(viewbox, close, text_item, follow_view)
         # Above the horizontal-line tool's tags, so the stacking does not
         # change from one redraw to the next.
@@ -319,7 +338,12 @@ class PlotManager:
         finplot's volume_ocv() expects a DataFrame with columns:
         open, close, volume, indexed by bar timestamps.
         """
-        df = _series_to_volume_df(series)
+        cached_index = (
+            self._bar_index
+            if self._bar_index_series_ref is not None and self._bar_index_series_ref() is series
+            else None
+        )
+        df = _series_to_volume_df(series, index=cached_index)
 
         if self._volume_plot is not None:
             self._volume_plot.update_data(df)  # type: ignore[attr-defined]
@@ -440,9 +464,15 @@ class PlotManager:
         item: Any,
         owner: Any,
         remove: Callable[[], None] | None = None,
+        *,
+        axis_label: _AxisPriceLabelHandle | None = None,
     ) -> None:
         self._drawn.setdefault(key, {})[kind] = _DrawnItem(
-            item, owner, next(self._draw_order), remove or partial(owner.removeItem, item),
+            item,
+            owner,
+            next(self._draw_order),
+            remove or partial(owner.removeItem, item),
+            axis_label=axis_label,
         )
 
     def _remove_item(self, key: str, kind: type[_RenderPrimitive]) -> None:
@@ -481,7 +511,7 @@ class PlotManager:
         _validate_series_values(values, len(self._bar_index) if self._bar_index is not None else None)
         # finplot attaches its data source before creating the plot's pen.
         # Resolve the pen first to keep invalid styles out of that data source.
-        pen = pg.mkPen(color=color, width=width, style=_LINE_STYLES.get(style, Qt.PenStyle.SolidLine))
+        pen = _make_pen(color, width, style)
 
         # Wrap the numpy array in a pandas Series with the same DatetimeIndex
         # as the candles. Without this, finplot uses integer array positions
@@ -503,6 +533,7 @@ class PlotManager:
             handle.setPen(pen)
             handle.opts["handed_color"] = color
             handle.update_data(data)
+            unlock_x_pan(handle.ax)
         else:
             target_ax = self._resolve_ax(render_target)
             handle = cast(Any, fplt.plot(
@@ -515,6 +546,7 @@ class PlotManager:
                 series_key, SeriesRender, handle, handle.ax, partial(self._remove_series, handle),
             )
             handle.setPen(pen)
+            unlock_x_pan(handle.ax)
 
     def _remove_series(self, item: Any) -> None:
         # finplot merges the line into the axis data source. Keep the column
@@ -546,11 +578,7 @@ class PlotManager:
         if values.ndim != 1 or values.dtype.kind not in "biuf":
             raise TypeError("Path values must be real numbers")
         target_ax = self._resolve_ax(path.render_target)
-        pen = pg.mkPen(
-            color=path.color,
-            width=path.line_width,
-            style=_LINE_STYLES.get(path.line_style, Qt.PenStyle.SolidLine),
-        )
+        pen = _make_pen(path.color, path.line_width, path.line_style)
         drawn = self._drawn.get(path.key, {}).get(kind)
         if drawn is not None and drawn.owner is target_ax:
             drawn.item.setPen(pen)
@@ -578,23 +606,36 @@ class PlotManager:
         angle: int,
     ) -> None:
         target_ax = self._resolve_ax(line.render_target)
-        item = pg.InfiniteLine(
-            pos=position,
-            angle=angle,
-            movable=False,
-            pen=pg.mkPen(
-                color=line.color,
-                width=line.line_width,
-                style=_LINE_STYLES.get(line.line_style, Qt.PenStyle.SolidLine),
-            ),
-        )
+        pen = _make_pen(line.color, line.line_width, line.line_style)
+        drawn = self._drawn.get(line.key, {}).get(kind)
+        if drawn is not None and drawn.owner is target_ax:
+            drawn.item.setPen(pen)
+            drawn.item.setValue(position)
+            drawn.item.setVisible(line.visible)
+            return
+
+        item = pg.InfiniteLine(pos=position, angle=angle, movable=False, pen=pen)
         item.setVisible(line.visible)
         self._remove_item(line.key, kind)
         self._remember_item(line.key, kind, item, target_ax)
         target_ax.addItem(item)  # type: ignore[attr-defined]
 
     def update_axis_price_label(self, label: AxisPriceLabelRender) -> None:
+        QPointF(0.0, label.y_value)
         target_ax = self._resolve_ax(label.render_target)
+        viewbox = getattr(target_ax, "vb")
+        drawn = self._drawn.get(label.key, {}).get(AxisPriceLabelRender)
+        if drawn is not None and drawn.axis_label is not None and drawn.axis_label.viewbox is viewbox:
+            text_item = drawn.item
+            text_item.setText(label.text, color=label.text_color)
+            text_item.fill = pg.mkBrush(label.fill_color)
+            text_item.border = pg.mkPen(label.fill_color)
+            text_item.setVisible(label.visible)
+            drawn.axis_label.y_value = label.y_value
+            drawn.axis_label.reposition()
+            text_item.update()
+            return
+
         text_item = pg.TextItem(
             text=label.text,
             color=label.text_color,
@@ -603,15 +644,15 @@ class PlotManager:
             border=pg.mkPen(label.fill_color),
         )
         text_item.setVisible(label.visible)
-        handle = self._add_axis_price_label(
-            target_ax.vb,  # type: ignore[attr-defined]
-            label.y_value,
-            text_item,
-        )
+        handle = self._add_axis_price_label(viewbox, label.y_value, text_item)
         self._remove_item(label.key, AxisPriceLabelRender)
         self._remember_item(
-            label.key, AxisPriceLabelRender, text_item, handle.scene,
+            label.key,
+            AxisPriceLabelRender,
+            text_item,
+            handle.scene,
             partial(self._discard_axis_price_label, handle),
+            axis_label=handle,
         )
 
     def _add_axis_price_label(
@@ -619,34 +660,36 @@ class PlotManager:
         viewbox: Any,
         y_value: float,
         text_item: pg.TextItem,
-        on_view_changed: Callable[[pg.TextItem], None] | None = None,
+        on_view_changed: Callable[[pg.TextItem, float], None] | None = None,
     ) -> _AxisPriceLabelHandle:
         """
-        Put text_item on the price axis at y_value and keep it there as the
-        view pans, zooms and resizes. on_view_changed runs after each
+        Put text_item on the price axis at handle.y_value and keep it there as
+        the view pans, zooms and resizes. on_view_changed runs after each
         reposition.
         """
-        point = QPointF(0.0, y_value)
+        QPointF(0.0, y_value)
         scene = viewbox.scene()
-        scene.addItem(text_item)
-
-        def reposition(*_args: object) -> None:
-            scene_x = viewbox.sceneBoundingRect().right()
-            scene_y = viewbox.mapViewToScene(point).y()
-            text_item.setPos(scene_x, scene_y)
-            if on_view_changed is not None:
-                on_view_changed(text_item)
-
-        viewbox.sigRangeChanged.connect(reposition)
-        viewbox.sigResized.connect(reposition)
-        reposition()
-        return _AxisPriceLabelHandle(
+        handle = _AxisPriceLabelHandle(
             text_item=text_item,
             viewbox=viewbox,
             scene=scene,
-            reposition=reposition,
+            reposition=lambda *_args: None,
             y_value=y_value,
         )
+
+        def reposition(*_args: object) -> None:
+            scene_x = viewbox.sceneBoundingRect().right()
+            scene_y = viewbox.mapViewToScene(QPointF(0.0, handle.y_value)).y()
+            text_item.setPos(scene_x, scene_y)
+            if on_view_changed is not None:
+                on_view_changed(text_item, handle.y_value)
+
+        handle.reposition = reposition
+        reposition()
+        scene.addItem(text_item)
+        viewbox.sigRangeChanged.connect(reposition)
+        viewbox.sigResized.connect(reposition)
+        return handle
 
     @contextmanager
     def preserving_viewport(self, x_shift: float = 0.0) -> Iterator[None]:
@@ -716,6 +759,7 @@ class PlotManager:
         self._candle_plot = None
         self._volume_plot = None
         self._bar_index   = None
+        self._bar_index_series_ref = None
 
     def active_series_keys(self) -> list[str]:
         """Return the drawn non-marker keys in primitive order, including companions."""
@@ -758,13 +802,13 @@ class PlotManager:
             drawn.extension_name = None
             item = drawn.item
             item.setText(marker.text, color=marker.color)
-            font = QFont()
-            font.setPointSize(marker.font_size)
-            item.setFont(font)
+            if item.textItem.font().pointSize() != marker.font_size:
+                font = QFont()
+                font.setPointSize(marker.font_size)
+                item.setFont(font)
             item.setPos(x_value, marker.y_value)
             item.setZValue(marker.z)
             item.setVisible(marker.visible)
-            self._remove_marker_items(marker.key, keep=item)
             return
 
         self._remove_marker_items(marker.key)
@@ -785,14 +829,14 @@ class PlotManager:
 
     def _discard_axis_price_label(self, handle: _AxisPriceLabelHandle) -> None:
         try:
-            handle.viewbox.sigRangeChanged.disconnect(handle.reposition)  # type: ignore[attr-defined]
+            handle.viewbox.sigRangeChanged.disconnect(handle.reposition)
         except (TypeError, RuntimeError):
             pass
         try:
-            handle.viewbox.sigResized.disconnect(handle.reposition)  # type: ignore[attr-defined]
+            handle.viewbox.sigResized.disconnect(handle.reposition)
         except (TypeError, RuntimeError):
             pass
-        handle.scene.removeItem(handle.text_item)  # type: ignore[attr-defined]
+        handle.scene.removeItem(handle.text_item)
 
     def remove_marker(self, marker_key: str) -> None:
         self._remove_item(marker_key, MarkerRender)
@@ -895,7 +939,11 @@ def _bar_datetime_index(series: OHLCVSeries) -> pd.Index:
     )
 
 
-def _series_to_candle_df(series: OHLCVSeries) -> pd.DataFrame:
+def _series_to_candle_df(
+    series: OHLCVSeries,
+    *,
+    index: pd.Index | None = None,
+) -> pd.DataFrame:
     """
     Build the DataFrame finplot expects for candlestick_ochl().
     Column order is OCHL — finplot's required convention.
@@ -908,11 +956,15 @@ def _series_to_candle_df(series: OHLCVSeries) -> pd.DataFrame:
             "high": arrays.high,
             "low": arrays.low,
         },
-        index=_bar_datetime_index(series),
+        index=_bar_datetime_index(series) if index is None else index,
     )
 
 
-def _series_to_volume_df(series: OHLCVSeries) -> pd.DataFrame:
+def _series_to_volume_df(
+    series: OHLCVSeries,
+    *,
+    index: pd.Index | None = None,
+) -> pd.DataFrame:
     """
     Build the DataFrame finplot expects for volume_ocv().
     """
@@ -923,7 +975,7 @@ def _series_to_volume_df(series: OHLCVSeries) -> pd.DataFrame:
             "close": arrays.close,
             "volume": arrays.volume.astype(np.int64),
         },
-        index=_bar_datetime_index(series),
+        index=_bar_datetime_index(series) if index is None else index,
     )
 
 

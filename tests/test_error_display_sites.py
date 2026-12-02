@@ -12,21 +12,19 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any, cast
 
-import finplot as fplt
 import pytest
 
 import app.controller as controller_module
-from app.controller import (
-    MainWindow,
-    _DataRoute,
-    _FetchWorker,
-    _Level1Request,
-    _Level1Worker,
-    _ProviderValidationWorker,
-    _RefreshReload,
-    _SnapshotBatch,
-    _SnapshotWorker,
+from app.chart_workers import FetchWorker as _FetchWorker, RefreshReload as _RefreshReload
+from app.controller import MainWindow
+from app.provider_session import ProviderValidationWorker as _ProviderValidationWorker
+from app.quotes import (
+    Level1Request as _Level1Request,
+    Level1Worker as _Level1Worker,
+    SnapshotBatch as _SnapshotBatch,
+    SnapshotWorker as _SnapshotWorker,
 )
+from data.provider.routing import DataRoute as _DataRoute
 from chart.window import ChartWidget
 from data.provider.spec import CredentialField
 from data.provider.registry import ProviderRegistry
@@ -68,13 +66,6 @@ _SITE_SOURCES: dict[str, str] = {
     "unknown": "{action} failed. Details were logged.",
 }
 _ALL_SOURCES = {**SOURCES, **PROVIDER_SOURCES}
-
-
-@pytest.fixture(autouse=True)
-def _isolated_finplot_windows() -> Iterator[None]:
-    fplt.windows.clear()
-    yield
-    fplt.windows.clear()
 
 
 @pytest.fixture(scope="module")
@@ -239,7 +230,7 @@ def test_whole_load_error_dialog_and_refresh_status_are_shielded(
     shown = capture_message_dialogs(monkeypatch)
     exc = _real_error(error_server, label)
     monkeypatch.setattr(
-        controller_module.ProviderRegistry,
+        ProviderRegistry,
         "create_provider",
         staticmethod(lambda connection, store: _FailingProvider(exc)),
     )
@@ -280,7 +271,7 @@ def test_background_history_error_status_bar_is_shielded(
     shown = capture_message_dialogs(monkeypatch)
     exc = _real_error(error_server, label)
     monkeypatch.setattr(
-        controller_module.ProviderRegistry,
+        ProviderRegistry,
         "create_provider",
         staticmethod(lambda connection, store: _FailingProvider(exc)),
     )
@@ -318,8 +309,8 @@ def test_quote_error_status_bar_is_shielded(
     window._state.symbol = "XBI"
     request = _Level1Request(
         "XBI",
-        window._level1_symbol_generation,
-        window._quote_route_identity("XBI"),
+        window._quotes._level1_symbol_generation,
+        window._quotes.route_identity("XBI"),
     )
     aggregator = Aggregator(_FailingProvider(exc))
     worker = _Level1Worker(
@@ -331,7 +322,7 @@ def test_quote_error_status_bar_is_shielded(
         datetime.now(tz=UTC),
         registry=provider_registry,
     )
-    worker.error.connect(window._on_level1_error)
+    worker.error.connect(window._quotes.on_level1_error)
     _capture_logs(caplog)
 
     worker.run()
@@ -357,9 +348,9 @@ def test_watchlist_quote_error_status_bar_is_shielded(
     exc = _real_error(error_server, label)
     worker = _SnapshotWorker(
         [_SnapshotBatch(Aggregator(_FailingProvider(exc)), ["XBI"])],
-        window._make_snapshot_request(),
+        window._quotes.make_snapshot_request(),
     )
-    worker.error.connect(window._on_watchlist_snapshot_error)
+    worker.error.connect(window._quotes.on_snapshot_error)
     _capture_logs(caplog)
 
     worker.run()
@@ -385,7 +376,7 @@ def test_provider_validation_error_dialog_is_shielded(
     shown = capture_message_dialogs(monkeypatch)
     exc = _real_error(error_server, label)
     worker = _ProviderValidationWorker(_FailingProvider(exc), "Alpaca Paper")
-    worker.error.connect(window._on_provider_validation_error)
+    worker.error.connect(window._provider_session._on_validation_error)
     _capture_logs(caplog)
 
     worker.run()
@@ -398,7 +389,7 @@ def test_provider_validation_error_dialog_is_shielded(
 
 
 def _available_alpaca(window: MainWindow) -> None:
-    window._provider_availability = {
+    window._provider_session.availability = {
         "yfinance": ProviderAvailability(True, None),
         "alpaca": ProviderAvailability(True, None),
     }
@@ -426,7 +417,7 @@ def test_provider_configure_credential_store_error_is_shielded(
         SecretLeakingKeyring(SECRET, available=operation == "read"),
         registry=provider_registry,
     )
-    window._credential_store = access.store
+    window._provider_session.credential_store = access.store
     _available_alpaca(window)
     with pytest.raises(RuntimeError) as raised:
         access.store.get(ALPACA_PAPER_CONNECTION_ID)
@@ -440,7 +431,7 @@ def test_provider_configure_credential_store_error_is_shielded(
             f"Could not configure Alpaca Paper.\n\n{reason}",
         ),
     ]
-    assert window._validation_thread is None
+    assert window._provider_session._validation_thread is None
     _assert_shielded([shown[0].all_text, widget_text(window)], raised.value, caplog)
 
 
@@ -453,7 +444,7 @@ def test_provider_configure_missing_credentials_is_shielded(
 ) -> None:
     window = _window(provider_registry, qtbot, tmp_path, monkeypatch)
     shown = capture_message_dialogs(monkeypatch)
-    window._credential_store = _MemoryCredentialStore()
+    window._provider_session.credential_store = _MemoryCredentialStore()
     _available_alpaca(window)
     _capture_logs(caplog)
 
@@ -535,7 +526,7 @@ def test_panel_limit_dialog_shows_guidance_and_shields_other_errors(
     monkeypatch.setattr(window._chart, "ensure_extension_panel", ensure_panel)
     _capture_logs(caplog)
 
-    window._draw_extension_render(cast(Any, SimpleNamespace(
+    window._extensions.draw_extension_render(cast(Any, SimpleNamespace(
         render_target="stochastic", state=SimpleNamespace(name="stochastic"),
     )))
 
@@ -558,7 +549,7 @@ def wired_window(
     real_snapshots = MainWindow._refresh_watchlist_snapshots
     real_level1 = MainWindow._refresh_level1
     window = _window(provider_registry, qtbot, tmp_path, monkeypatch)
-    window._snapshot_timer.stop()
+    window._quotes._timer.stop()
     for symbol in window._watchlist.symbols():
         window._cache.remove_from_watchlist(symbol)
         window._watchlist.remove_symbol(symbol)
@@ -573,11 +564,11 @@ def wired_window(
     finally:
         window._stop_data_workers()
         qtbot.waitUntil(
-            lambda: window._snapshot_thread is None
-            and window._level1_thread is None
+            lambda: window._quotes._snapshot_thread is None
+            and window._quotes._level1_thread is None
             and (
-                window._validation_thread is None
-                or not window._validation_thread.isRunning()
+                window._provider_session._validation_thread is None
+                or not window._provider_session._validation_thread.isRunning()
             ),
             timeout=3000,
         )
@@ -643,7 +634,7 @@ def test_threaded_provider_validation_error_is_shielded(
     exc = _real_error(error_server, "alpaca_api_401")
     _available_alpaca(window)
     monkeypatch.setattr(
-        controller_module.ProviderRegistry,
+        ProviderRegistry,
         "create_provider",
         staticmethod(lambda connection, store: _FailingProvider(exc)),
     )

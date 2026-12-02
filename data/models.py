@@ -41,14 +41,7 @@ class Timeframe(str, Enum):
     @property
     def is_intraday(self) -> bool:
         """True for any timeframe shorter than a full trading day."""
-        return self in (
-            Timeframe.MIN1,
-            Timeframe.MIN5,
-            Timeframe.MIN15,
-            Timeframe.MIN30,
-            Timeframe.MIN39,
-            Timeframe.MIN65,
-        )
+        return self in _INTRADAY_TIMEFRAMES
 
     @property
     def minutes(self) -> int | None:
@@ -56,18 +49,30 @@ class Timeframe(str, Enum):
         Bar duration in minutes. Returns None for DAILY and WEEKLY since those
         don't have a fixed minute count (trading day length varies slightly).
         """
-        mapping: dict[Timeframe, int] = {
-            Timeframe.MIN1: 1,
-            Timeframe.MIN5: 5,
-            Timeframe.MIN15: 15,
-            Timeframe.MIN30: 30,
-            Timeframe.MIN39: 39,
-            Timeframe.MIN65: 65,
-        }
-        return mapping.get(self)
+        return _TIMEFRAME_MINUTES.get(self)
 
 
-@dataclass(frozen=True)
+_TIMEFRAME_MINUTES: dict[Timeframe, int] = {
+    Timeframe.MIN1: 1,
+    Timeframe.MIN5: 5,
+    Timeframe.MIN15: 15,
+    Timeframe.MIN30: 30,
+    Timeframe.MIN39: 39,
+    Timeframe.MIN65: 65,
+}
+_INTRADAY_TIMEFRAMES: frozenset[Timeframe] = frozenset(_TIMEFRAME_MINUTES)
+CHART_TIMEFRAMES: tuple[Timeframe, ...] = (
+    Timeframe.MIN5,
+    Timeframe.MIN15,
+    Timeframe.MIN30,
+    Timeframe.MIN39,
+    Timeframe.MIN65,
+    Timeframe.DAILY,
+    Timeframe.WEEKLY,
+)
+
+
+@dataclass(frozen=True, slots=True)
 class Bar:
     """
     A single OHLCV bar.

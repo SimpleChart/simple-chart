@@ -8,7 +8,7 @@ import pytest
 import yfinance as yf
 from yfinance.data import YfData
 
-from app import controller
+from data import bar_sync
 from data.aggregator import Aggregator
 from data.cache import Cache
 from data.models import Bar, BarCorrection, Timeframe
@@ -363,7 +363,7 @@ def test_cached_friday_grid_weekly_history_replaced_once_preserving_other_data(
         cache.put_bar_correction(daily_correction)
         cache.put_bar_correction(weekly_correction)
 
-        first = controller._fetch_series(aggregator, cache, "yfinance", symbol, Timeframe.WEEKLY, now)
+        first = bar_sync.fetch_series(aggregator, cache, "yfinance", symbol, Timeframe.WEEKLY, now)
 
         assert [params["interval"] for _, params in weekly_transport.calls] == ["1d"]
         first_period1 = int(weekly_transport.calls[0][1]["period1"])
@@ -399,7 +399,7 @@ def test_cached_friday_grid_weekly_history_replaced_once_preserving_other_data(
         ]
 
         weekly_transport.calls.clear()
-        second = controller._fetch_series(aggregator, cache, "yfinance", symbol, Timeframe.WEEKLY, next_poll)
+        second = bar_sync.fetch_series(aggregator, cache, "yfinance", symbol, Timeframe.WEEKLY, next_poll)
         assert second.bars == first.bars
         assert [params["interval"] for _, params in weekly_transport.calls] == ["1d"]
         second_period1 = int(weekly_transport.calls[0][1]["period1"])
@@ -448,7 +448,7 @@ def test_cached_monday_grid_kept_and_basis_validation_passes_on_matching_built_w
             _ms(datetime(2016, 1, 1, tzinfo=UTC)), _ms(_at(mondays[5], time.min, _ET)),
         )
 
-        loaded = controller._fetch_series(aggregator, cache, "yfinance", symbol, Timeframe.WEEKLY, now)
+        loaded = bar_sync.fetch_series(aggregator, cache, "yfinance", symbol, Timeframe.WEEKLY, now)
 
         assert [params["interval"] for _, params in weekly_transport.calls] == ["1d"]
         period1 = int(weekly_transport.calls[0][1]["period1"])
@@ -484,7 +484,7 @@ def test_cached_tokyo_monday_grid_is_not_rewound(
             _ms(datetime(2016, 1, 1, tzinfo=UTC)), _ms(_at(mondays[1], time.min, _ET)),
         )
 
-        loaded = controller._fetch_series(aggregator, cache, "yfinance", symbol, Timeframe.WEEKLY, now)
+        loaded = bar_sync.fetch_series(aggregator, cache, "yfinance", symbol, Timeframe.WEEKLY, now)
 
         assert loaded.bars == cached
         assert [params["interval"] for _, params in weekly_transport.calls] == ["1d"]
@@ -539,7 +539,7 @@ def test_current_week_keeps_refreshing_in_every_time_zone(
         for step, price in enumerate((100.0, 105.0, 110.0)):
             source.price = price
             now = datetime(2026, 12, 1 + step, 8, tzinfo=UTC)
-            bars = controller._fetch_series(
+            bars = bar_sync.fetch_series(
                 aggregator, cache, "yfinance", symbol, Timeframe.WEEKLY, now,
             ).bars
             assert daily_bar_date(bars[-1].timestamp, hours) == monday
@@ -558,7 +558,7 @@ def test_new_futures_week_shows_on_sunday_evening(
     monday = date(2026, 12, 7)
     source = _WeeklySource(_ET, [monday - 14 * _DAY, monday - 7 * _DAY, monday])
     with Cache(str(tmp_path / "chart.db"), registry=provider_registry) as cache:
-        bars = controller._fetch_series(
+        bars = bar_sync.fetch_series(
             Aggregator(source, YAHOO.trading_hours), cache,  # type: ignore[arg-type]
             "yfinance", "GC=F", Timeframe.WEEKLY, _at(monday - _DAY, time(19), _ET),
         ).bars

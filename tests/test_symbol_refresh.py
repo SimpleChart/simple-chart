@@ -1,8 +1,6 @@
 """
 Refresh symbol from source, driven through MainWindow: the rewind boundaries,
-the load barrier and drain, and the refill through the normal load path
-(docs/agentic-projects/symbol-refresh-and-holiday-check.md, criteria 5, 5a,
-5b, 6, 6d, 6e, 6f, 7 and 10).
+the load barrier and drain, and the refill through the normal load path.
 
 The fake source serves 71 days of intraday history. With the clock frozen on
 Saturday 2026-10-24 10:30 ET, that limit falls inside the Friday 2026-08-14
@@ -17,15 +15,12 @@ import sqlite3
 import threading
 from collections.abc import Callable, Iterator
 from datetime import UTC, date, datetime, time, timedelta, tzinfo
-from functools import partial
 from pathlib import Path
 from typing import Any, ClassVar, Self
 from zoneinfo import ZoneInfo
 
-import finplot as fplt
 import pytest
-import yfinance as yf
-from PyQt6.QtCore import QDate, QPoint, Qt, QThread
+from PyQt6.QtCore import QDate, QPoint, Qt
 from PyQt6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -42,12 +37,15 @@ import app.controller as controller_module
 import app.data_quality as data_quality_module
 import app.extension_runtime as extension_runtime_module
 import app.market_status_bar as market_status_bar_module
+import app.provider_session as provider_session_module
+import app.quotes as quotes_module
 import app.symbol_details as symbol_details_module
 from app.application_settings import ApplicationSettingsDialog
 from app.controller import MainWindow
 from app.watchlist import SymbolListWidget
 from chart.window import ChartWidget
 from app.data_quality import DataQualityTab
+from data import history_policy
 from data.provider.registry import ProviderRegistry
 from data.aggregator import Aggregator
 from data.cache import Cache
@@ -182,13 +180,6 @@ class _SourceProvider(DataProvider):
 
     def native_timeframes(self) -> list[Timeframe]:
         return list(self._native)
-
-
-@pytest.fixture(autouse=True)
-def _isolated_finplot_windows() -> Iterator[None]:
-    fplt.windows.clear()
-    yield
-    fplt.windows.clear()
 
 
 # ----------------------------------------------------------------------
@@ -538,8 +529,8 @@ def _window(
         ),
     )
     monkeypatch.setattr(
-        controller_module,
-        "_provider_availability_by_name",
+        provider_session_module,
+        "provider_availability_by_name",
         lambda connections, _access, _registry: {
             connection.provider_name: ProviderAvailability(True, None)
             for connection in connections
@@ -554,7 +545,7 @@ def _window(
             return reference_provider
         return provider
 
-    monkeypatch.setattr(controller_module.ProviderRegistry, "create_provider", staticmethod(create_provider))
+    monkeypatch.setattr(ProviderRegistry, "create_provider", staticmethod(create_provider))
     monkeypatch.setattr(_FixedDateTime, "frozen", _NOW)
     monkeypatch.setattr(controller_module, "datetime", _FixedDateTime)
     monkeypatch.setattr(extension_runtime_module, "datetime", _FixedDateTime)
@@ -690,10 +681,10 @@ def test_rewind_boundaries_are_the_history_starts_and_remove_all_coverage(
     for timeframe, boundary in expected.items():
         if timeframe == Timeframe.WEEKLY:
             continue
-        history_start = controller_module._history_start(
+        history_start = history_policy.history_start(
             timeframe,
             aggregator,
-            controller_module._history_end(timeframe, aggregator, _NOW),
+            history_policy.history_end(timeframe, aggregator, _NOW),
             US_EQUITY,
         )
         assert boundary == _ms(history_start)
@@ -788,7 +779,7 @@ def test_refill_that_fails_partway_leaves_a_gap_the_next_load_fills(
     provider = _SourceProvider(base, paged=True)
     window, warnings = _window(provider_registry, qtbot, db_path, monkeypatch, provider)
     _show(qtbot, window, target)
-    recent_start = controller_module._recent_history_start(
+    recent_start = history_policy.recent_history_start(
         target, _HISTORY_START, _NOW, hours=US_EQUITY,
     )
     failed: list[Call] = []
@@ -979,7 +970,7 @@ def test_paged_refill_renders_the_recent_window_before_older_history(
     provider = _SourceProvider(Timeframe.MIN5, paged=True)
     window, warnings = _window(provider_registry, qtbot, db_path, monkeypatch, provider)
     _show(qtbot, window, timeframe)
-    recent_start = controller_module._recent_history_start(
+    recent_start = history_policy.recent_history_start(
         timeframe, _HISTORY_START, _NOW, hours=US_EQUITY,
     )
     release = threading.Event()
@@ -1796,7 +1787,7 @@ def _click_refresh(tab: DataQualityTab, monkeypatch: pytest.MonkeyPatch) -> None
 
 def _hold_older_history(provider: _SourceProvider) -> threading.Event:
     """Hold the reload's older 5m pages until the returned event is set."""
-    recent_start = controller_module._recent_history_start(
+    recent_start = history_policy.recent_history_start(
         Timeframe.MIN5, _HISTORY_START, _NOW, hours=US_EQUITY,
     )
     release = threading.Event()
@@ -2159,14 +2150,14 @@ def test_symbol_box_search_selects_a_listing_and_keeps_direct_ticker_entry(
         qtbot.keyClick(popup, Qt.Key.Key_Down)
         qtbot.keyClick(popup, Qt.Key.Key_Return)
         _wait_terminal(qtbot, window)
-        assert window._loaded_symbol == "9988.HK"
+        assert window._extensions.loaded_symbol == "9988.HK"
         assert window._chart_load_generation == generation + 1
         field.setFocus()
         field.selectAll()
         qtbot.keyClicks(field, "BABA")
         qtbot.keyClick(field, Qt.Key.Key_Return)
         _wait_terminal(qtbot, window)
-        assert window._loaded_symbol == "BABA"
+        assert window._extensions.loaded_symbol == "BABA"
         assert window._chart_load_generation == generation + 2
         assert queries == ["Ali", "Alibaba"]
         field.setFocus()
@@ -2176,7 +2167,7 @@ def test_symbol_box_search_selects_a_listing_and_keeps_direct_ticker_entry(
         result_rect = popup.visualRect(model.index(0, 0))
         qtbot.mouseClick(popup.viewport(), Qt.MouseButton.LeftButton, pos=result_rect.center())
         _wait_terminal(qtbot, window)
-        assert window._loaded_symbol == "BABA"
+        assert window._extensions.loaded_symbol == "BABA"
         assert window._chart_load_generation == generation + 3
         field.setFocus()
         field.selectAll()
@@ -2186,7 +2177,7 @@ def test_symbol_box_search_selects_a_listing_and_keeps_direct_ticker_entry(
         qtbot.keyClick(popup, Qt.Key.Key_Down)
         qtbot.keyClick(popup, Qt.Key.Key_Return)
         _wait_terminal(qtbot, window)
-        assert window._loaded_symbol == "9988.HK"
+        assert window._extensions.loaded_symbol == "9988.HK"
         assert window._chart_load_generation == generation + 4
         field.setFocus()
         field.selectAll()
@@ -2194,7 +2185,7 @@ def test_symbol_box_search_selects_a_listing_and_keeps_direct_ticker_entry(
         qtbot.waitUntil(popup.isVisible)
         qtbot.keyClick(popup, Qt.Key.Key_Return)
         _wait_terminal(qtbot, window)
-        assert window._loaded_symbol == "IBM"
+        assert window._extensions.loaded_symbol == "IBM"
         assert window._chart_load_generation == generation + 5
         first_started.clear()
         release_first.clear()
@@ -2294,7 +2285,7 @@ def test_typing_on_plot_reuses_symbol_field_and_loads_once(
     assert window._chart_load_generation == generation
     qtbot.keyClick(symbol_input, Qt.Key.Key_Return)
     _wait_terminal(qtbot, window)
-    assert window._loaded_symbol == "GOOG"
+    assert window._extensions.loaded_symbol == "GOOG"
     assert window._chart_load_generation == generation + 1
 
 
@@ -2313,15 +2304,15 @@ def test_watchlist_arrow_keys_load_the_selected_chart(
     symbols.setFocus()
 
     window._watchlist.set_active_symbol(_OTHER_SYMBOL)
-    assert window._loaded_symbol == _SYMBOL
+    assert window._extensions.loaded_symbol == _SYMBOL
     assert window._pending_chart_load is None
     window._watchlist.set_active_symbol(_SYMBOL)
     qtbot.keyClick(symbols, Qt.Key.Key_Down)
     _wait_terminal(qtbot, window)
-    assert window._loaded_symbol == _OTHER_SYMBOL
+    assert window._extensions.loaded_symbol == _OTHER_SYMBOL
     qtbot.keyClick(symbols, Qt.Key.Key_Up)
     _wait_terminal(qtbot, window)
-    assert window._loaded_symbol == _SYMBOL
+    assert window._extensions.loaded_symbol == _SYMBOL
 
 
 def test_symbol_details_retargets_without_showing_late_news(
@@ -2354,13 +2345,14 @@ def test_symbol_details_retargets_without_showing_late_news(
     _show(qtbot, window, Timeframe.DAILY)
     banner = window._app_header.findChild(QLabel, "level1Quote")
     assert banner is not None
-    request = controller_module._Level1Request(
-        _SYMBOL, window._level1_symbol_generation, window._quote_route_identity(_SYMBOL),
+    request = quotes_module.Level1Request(
+        _SYMBOL, window._quotes._level1_symbol_generation, window._quotes.route_identity(_SYMBOL),
     )
-    quote = controller_module.Level1Quote(
+    from data.models import Level1Quote
+    quote = Level1Quote(
         _SYMBOL, "Name & Co", 100, 1, 1, 99, 2, 101, 3, 100, 102, 98, 550, 99,
     )
-    window._on_level1(request, quote)
+    window._quotes.on_level1(request, quote)
     assert 'href="symbol-details"' in banner.text()
     assert "Name &amp; Co" in banner.text()
     try:
@@ -2583,7 +2575,7 @@ def test_late_historical_event_lookup_cannot_mark_new_symbol(
         _wait_terminal(qtbot, window)
         release.set()
         qtbot.waitUntil(lambda: not window._earnings.busy)
-        assert window._loaded_symbol == _OTHER_SYMBOL
+        assert window._extensions.loaded_symbol == _OTHER_SYMBOL
         assert window._chart.plot_manager.active_marker_keys() == []
     finally:
         release.set()
@@ -2812,7 +2804,7 @@ def test_blocked_earnings_history_does_not_delay_new_symbols_upcoming_date(
         qtbot.waitUntil(lambda: label.text().endswith(">Jan 2</span>"))
         window._on_symbol_changed(_OTHER_SYMBOL)
         _wait_terminal(qtbot, window)
-        assert window._loaded_symbol == _OTHER_SYMBOL
+        assert window._extensions.loaded_symbol == _OTHER_SYMBOL
         qtbot.waitUntil(lambda: label.text().endswith(">Jan 3</span>"))
         assert not new_history.entered.is_set()
         assert plot.active_marker_keys() == []
@@ -2879,231 +2871,3 @@ def test_chart_event_settings_make_no_upcoming_earnings_requests(
     finally:
         window.close()
         qtbot.waitUntil(lambda: window._close_finalized)
-
-
-def test_close_dismisses_search_popup_and_waits_for_all_five_jobs(
-    provider_registry: ProviderRegistry,
-    qtbot: QtBot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    provider = _SourceProvider(Timeframe.MIN5, paged=False)
-    gates = {name: _Gate() for name in ("upcoming", "history", "profile", "news", "search")}
-    threads: dict[str, QThread] = {}
-    finished: list[str] = []
-
-    def hold(name: str) -> None:
-        gate = gates[name]
-        thread = QThread.currentThread()
-        assert thread is not None
-        threads[name] = thread
-        gate.entered.set()
-        gate.release.wait(20)
-
-    def assert_all_started() -> None:
-        assert [name for name, gate in gates.items() if not gate.entered.is_set()] == []
-
-    def upcoming(_symbol: str) -> None:
-        hold("upcoming")
-
-    def history(_symbol: str) -> tuple[date, ...]:
-        hold("history")
-        return ()
-
-    def profile(_symbol: str) -> None:
-        hold("profile")
-
-    def news(_symbol: str) -> None:
-        hold("news")
-
-    def search(query: str) -> tuple[SymbolMatch, ...]:
-        if query == "Held":
-            hold("search")
-        return (SymbolMatch("TEST", "Test company", "NYSE"),)
-
-    monkeypatch.setattr(provider, "fetch_upcoming_earnings", upcoming)
-    monkeypatch.setattr(provider, "fetch_past_earnings", history)
-    monkeypatch.setattr(provider, "fetch_profile", profile)
-    monkeypatch.setattr(provider, "fetch_news", news)
-    monkeypatch.setattr(provider, "search_symbols", search)
-    window, _ = _window(provider_registry, qtbot, tmp_path / "all-jobs-close.db", monkeypatch, provider)
-    window._cache.set_chart_event_visibility(True, False)
-    window.show()
-    bar = window._symbol_bar
-    field = bar.findChild(QLineEdit, "symbolInput")
-    popup = bar._completer.popup()
-    assert field is not None and popup is not None
-    try:
-        _show(qtbot, window, Timeframe.DAILY)
-        dialog = _open_symbol_details(window)
-        window.activateWindow()
-        field.setFocus()
-        qtbot.waitUntil(field.hasSelectedText)
-        qtbot.keyClicks(field, "Test")  # type: ignore[no-untyped-call]
-        qtbot.waitUntil(popup.isVisible)
-        # A normal edit clears suggestions. Submit at the search component to keep
-        # the displayed popup open while its next real request is in flight.
-        bar._search.edit("Held")
-        qtbot.waitUntil(assert_all_started)
-
-        assert popup.isVisible() and dialog.isVisible()
-        window.close()
-        assert not popup.isVisible()
-        assert not dialog.isVisible()
-        assert not window._close_finalized
-        for name in ("upcoming", "profile", "news", "search"):
-            # waitSignal would disconnect from a thread the app deletes as it
-            # finishes, which can crash the process.
-            threads[name].finished.connect(partial(finished.append, name))
-            gates[name].release.set()
-            qtbot.waitUntil(lambda: name in finished)
-            qtbot.wait(0)
-            assert not window._close_finalized
-        gates["history"].release.set()
-        qtbot.waitUntil(lambda: window._close_finalized)
-    finally:
-        for gate in gates.values():
-            gate.release.set()
-        window.close()
-        qtbot.waitUntil(lambda: window._close_finalized)
-
-
-def test_main_window_has_no_earnings_worker_attributes(
-    provider_registry: ProviderRegistry,
-    qtbot: QtBot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    provider = _SourceProvider(Timeframe.MIN5, paged=False)
-    window, _ = _window(provider_registry, qtbot, tmp_path / "earnings-state.db", monkeypatch, provider)
-    try:
-        _show(qtbot, window, Timeframe.DAILY)
-        assert [name for name in vars(window) if name.startswith("_earnings_")] == []
-    finally:
-        window.close()
-        qtbot.waitUntil(lambda: window._close_finalized)
-
-
-class _ReferenceProvider(_SourceProvider):
-    def __init__(self) -> None:
-        super().__init__(Timeframe.MIN5, paged=False)
-        self.reference_calls: list[tuple[str, str]] = []
-
-    def search_symbols(self, query: str) -> tuple[SymbolMatch, ...]:
-        self.reference_calls.append(("search_symbols", query))
-        return (SymbolMatch("XBI", "Reference listing", "NYSE"),)
-
-    def fetch_profile(self, symbol: str) -> SymbolProfile:
-        self.reference_calls.append(("fetch_profile", symbol))
-        return SymbolProfile(description="Reference profile")
-
-    def fetch_news(self, symbol: str) -> tuple[NewsArticle, ...]:
-        self.reference_calls.append(("fetch_news", symbol))
-        return (
-            NewsArticle(
-                "Reference headline", "Publisher", datetime(2026, 8, 14, 1, 30, tzinfo=UTC), None,
-            ),
-            NewsArticle("Year-one headline", "Archive", datetime(1, 1, 1, tzinfo=UTC), None),
-        )
-
-    def fetch_upcoming_earnings(self, symbol: str) -> tuple[date, date]:
-        self.reference_calls.append(("fetch_upcoming_earnings", symbol))
-        return date(2026, 10, 26), date(2026, 10, 26)
-
-    def fetch_past_earnings(self, symbol: str) -> tuple[date, ...]:
-        self.reference_calls.append(("fetch_past_earnings", symbol))
-        return (_LAST_SESSION,)
-
-    def fetch_dividend_dates(self, symbol: str) -> tuple[date, ...]:
-        self.reference_calls.append(("fetch_dividend_dates", symbol))
-        return (_LAST_SESSION,)
-
-
-_REFERENCE_METHODS = (
-    "search_symbols", "fetch_profile", "fetch_news", "fetch_upcoming_earnings",
-    "fetch_past_earnings", "fetch_dividend_dates",
-)
-
-
-@pytest.fixture
-def reference_routes(
-    provider_registry: ProviderRegistry,
-    qtbot: QtBot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-) -> Iterator[tuple[MainWindow, _SourceProvider, _ReferenceProvider, list[str]]]:
-    market = _SourceProvider(Timeframe.MIN5, paged=False)
-    reference = _ReferenceProvider()
-    unexpected: list[str] = []
-
-    def reject_call(name: str) -> Callable[..., None]:
-        def reject(*args: object, **kwargs: object) -> None:
-            unexpected.append(name)
-            raise AssertionError(f"Unexpected reference call to {name}")
-
-        return reject
-
-    for method in _REFERENCE_METHODS:
-        monkeypatch.setattr(market, method, reject_call(f"market.{method}"), raising=False)
-    monkeypatch.setattr(yf, "Ticker", reject_call("yfinance.Ticker"))
-    monkeypatch.setattr(yf, "Search", reject_call("yfinance.Search"))
-
-    window, _ = _window(
-        provider_registry,
-        qtbot, tmp_path / "reference-routes.db", monkeypatch, market,
-        ALPACA_PAPER_CONNECTION_ID, reference_provider=reference,
-    )
-    window.show()
-    try:
-        yield window, market, reference, unexpected
-    finally:
-        window.close()
-        qtbot.waitUntil(lambda: window._close_finalized, timeout=5_000)
-
-
-def test_main_window_uses_reference_provider_for_all_six_capabilities(
-    qtbot: QtBot,
-    reference_routes: tuple[MainWindow, _SourceProvider, _ReferenceProvider, list[str]],
-) -> None:
-    window, market, reference, unexpected = reference_routes
-    window._cache.set_chart_event_visibility(True, True)
-    _show(qtbot, window, Timeframe.DAILY)
-
-    bar = window._symbol_bar
-    field = bar.findChild(QLineEdit, "symbolInput")
-    assert field is not None
-    field.setFocus()
-    qtbot.waitUntil(field.hasSelectedText)
-    with qtbot.waitSignal(bar.search_idle, timeout=5_000):
-        qtbot.keyClicks(field, "Biotech")
-    match = bar._result_model.index(0, 0)
-    suggestions = match.data()
-    bar.stop_search()
-
-    dialog = _open_symbol_details(window)
-    qtbot.waitUntil(lambda: not window._symbol_details.busy and not window._earnings.busy)
-
-    assert sorted(reference.reference_calls) == sorted(
-        (method, "Biotech" if method == "search_symbols" else _SYMBOL)
-        for method in _REFERENCE_METHODS
-    )
-    assert unexpected == []
-    assert market.calls and reference.calls == []
-    assert suggestions == "XBI  ·  Reference listing  ·  NYSE"
-    assert "Reference profile" in dialog._profile.toPlainText()
-    assert "Reference headline" in dialog._news.toPlainText()
-    banner = window._app_header.findChild(QLabel, "level1Quote")
-    assert banner is not None and ">Oct 26</span>" in banner.text()
-    plot = window._chart.plot_manager
-    marker_key, = plot.active_marker_keys()
-    assert plot._drawn[marker_key][MarkerRender].item.toPlainText() == "E D"
-
-
-def test_reference_provider_news_renders_utc_as_et_and_omits_year_one_time(
-    qtbot: QtBot,
-    reference_routes: tuple[MainWindow, _SourceProvider, _ReferenceProvider, list[str]],
-) -> None:
-    window, _, _, unexpected = reference_routes
-    _show(qtbot, window, Timeframe.DAILY)
-    dialog = _open_symbol_details(window)
-    qtbot.waitUntil(lambda: not window._symbol_details.busy and not window._earnings.busy)
-
-    assert dialog._news.toPlainText().splitlines() == [
-        "Reference headline", "Publisher · Aug 13, 2026 · 21:30 ET",
-        "Year-one headline", "Archive",
-    ]
-    assert unexpected == []

@@ -5,11 +5,8 @@ import numpy as np
 import pytest
 
 from data.models import Bar, OHLCVSeries, Timeframe
-from indicators.avwap import (
-    AVWAPIndicator,
-    avwap_anchor_for_key,
-    avwap_anchor_key,
-)
+from indicators.avwap import AVWAPIndicator, avwap_anchor_for_key
+from indicators.avwap.models import avwap_anchor_key
 from indicators.avwap.models import AnchorRecord
 from indicators.pivot_points import PivotPointsIndicator
 from indicators.rsi import RSIIndicator

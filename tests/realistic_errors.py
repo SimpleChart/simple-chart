@@ -244,7 +244,7 @@ def _curl_get(url: str, *, check_status: bool = False) -> None:
         curl_options={CurlOpt.NOPROXY: "*"},
     )
     if check_status:
-        response.raise_for_status()
+        response.raise_for_status()  # type: ignore[no-untyped-call]
 
 
 def invalid_header_values(secret: str = SECRET) -> dict[str, str | bytes]:

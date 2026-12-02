@@ -11,7 +11,10 @@ import pytest
 from pytestqt.qtbot import QtBot
 
 import app.controller as controller_module
+import app.provider_session as provider_session_module
 from app.controller import MainWindow
+from data import bar_sync, history_policy
+from data.session import first_session_open_at_or_after
 from app.theme import app_stylesheet, load_themes
 from chart.window import ChartWidget
 from data.aggregator import Aggregator, combine_bars
@@ -26,18 +29,16 @@ from provider_support import startup_registry
 from providers.yahoo import PROVIDER as YAHOO
 from test_basis_change import (
     _FixedDateTime,
-    _isolated_finplot_windows,  # noqa: F401
     _ms,
     _settled,
     _window,
 )
+from fixtures.providers.fakesource.implementation import TEST_TOKEN
 from test_data_provider_integration import (
-    TEST_TOKEN,
     ProviderWindow,
     _save_and_activate,
     provider_window,  # noqa: F401
 )
-from test_live_refresh import _production_refresh
 
 
 _ET = ZoneInfo("America/New_York")
@@ -353,8 +354,8 @@ def test_startup_with_futures_watchlist_disables_stock_timeframes(
         lambda *, registry: CredentialStoreAccess(UnavailableCredentialStore("test"), False, "test"),
     )
     monkeypatch.setattr(
-        controller_module,
-        "_provider_availability_by_name",
+        provider_session_module,
+        "provider_availability_by_name",
         lambda connections, _access, _registry: {
             connection.provider_name: ProviderAvailability(True, None)
             for connection in connections
@@ -403,7 +404,7 @@ def test_switching_source_updates_timeframe_buttons_when_hours_differ(
 
     # Switching back to Yahoo disables 39m/65m and moves the chart to 30m.
     window._commit_provider_route(window._router.fallback_route)
-    assert window._state.timeframe == Timeframe.MIN30
+    assert window._state.timeframe == Timeframe.MIN30  # type: ignore[comparison-overlap]
     assert btn30.isChecked()
     assert not btn39.isEnabled() and not btn65.isEnabled()
     qtbot.waitUntil(lambda: window._pending_chart_load is None and not window._data_workers_busy())
@@ -468,7 +469,7 @@ def test_foreign_stock_buckets_align_to_local_open_in_summer_and_winter(
 
     # Production cache/controller fetch path
     with Cache(str(tmp_path / "test.db"), registry=startup_registry()) as cache:
-        series = controller_module._fetch_series(
+        series = bar_sync.fetch_series(
             aggregator, cache, _YAHOO_NS, symbol, timeframe, now,
         )
     assert series.bars == expected
@@ -498,6 +499,7 @@ def test_foreign_stock_buckets_align_to_local_open_in_summer_and_winter(
         ),
     ],
 )
+@pytest.mark.live_polling
 def test_foreign_live_refresh_keeps_local_grid_with_no_eastern_stub(
     qtbot: QtBot,
     tmp_path: Path,
@@ -519,7 +521,6 @@ def test_foreign_live_refresh_keeps_local_grid_with_no_eastern_stub(
 
     provider = _RecordingProvider({symbol: {Timeframe.MIN5: raw}}, limit=timedelta(days=55))
     window = _window(qtbot, tmp_path / "chart.db", monkeypatch, provider)
-    monkeypatch.setattr(MainWindow, "_refresh_live_bars", _production_refresh)
     monkeypatch.setattr(_FixedDateTime, "frozen", first_now)
 
     window._symbol_bar.symbol_changed.emit(symbol)
@@ -594,7 +595,7 @@ def test_foreign_two_phase_backfill_matches_independent_grid(
     finished = window._current_series
     assert finished is not None
     assert recent_series, "expected two-phase recent render before backfill"
-    history_start = controller_module._history_start(
+    history_start = history_policy.history_start(
         timeframe, window._route_for_symbol(symbol).aggregator, now, YAHOO.trading_hours(symbol),
     )
     expected = _independent_stock_buckets(
@@ -652,11 +653,11 @@ def test_us_stock_buckets_and_requests_unchanged(
     aggregator = Aggregator(provider, YAHOO.trading_hours)
 
     with Cache(str(tmp_path / "test.db"), registry=startup_registry()) as cache:
-        series = controller_module._fetch_series(
+        series = bar_sync.fetch_series(
             aggregator, cache, _YAHOO_NS, "AAPL", timeframe, now,
         )
     assert series.bars == expected
-    expected_start = controller_module._first_session_open_at_or_after(
+    expected_start = first_session_open_at_or_after(
         now - timedelta(days=55), US_EQUITY,
     )
     assert provider.calls == [("AAPL", Timeframe.MIN5, expected_start, now)]

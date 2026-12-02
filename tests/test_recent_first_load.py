@@ -8,18 +8,23 @@ from typing import Any
 import pytest
 from PyQt6.QtCore import Qt
 
+import app.chart_workers as chart_workers_module
 import app.controller as controller_module
-from app.controller import (
-    _ChartLoadRequest,
-    _FetchWorker,
-    _history_end,
-    _history_start,
-    _recent_history_start,
+from app.chart_workers import (
+    ChartLoadRequest as _ChartLoadRequest,
+    FetchWorker as _FetchWorker,
 )
 from chart.window import INITIAL_VISIBLE_BARS
+from data import bar_sync
 from data.aggregator import Aggregator
 from data.cache import Cache
 from data.calendar import bars_for_n_days
+from data.history_policy import (
+    MAX_RECENT_WINDOW_DAYS,
+    history_end as _history_end,
+    history_start as _history_start,
+    recent_history_start as _recent_history_start,
+)
 from data.models import Bar, Level1Quote, MarketSnapshot, OHLCVSeries, Timeframe
 from data.provider.base import DataProvider, background_request_cancellation
 from data.provider.config import ProviderConnection
@@ -122,7 +127,7 @@ def test_recent_window_lookback_widening_is_capped(timeframe: Timeframe) -> None
     assert capped == min(
         view_only,
         exchange_day_start(
-            _NOW - timedelta(days=controller_module._MAX_RECENT_WINDOW_DAYS),
+            _NOW - timedelta(days=MAX_RECENT_WINDOW_DAYS),
             US_EQUITY,
         ),
     )
@@ -224,6 +229,7 @@ def _load(
         return provider
 
     monkeypatch.setattr(controller_module, "datetime", _FixedDateTime)
+    monkeypatch.setattr(chart_workers_module, "datetime", _FixedDateTime)
     request = _ChartLoadRequest(1, "XBI", timeframe, alpaca_paper_connection())
     worker = _FetchWorker(str(db_path), None, request, cancellation_event, provider_factory=create_test_provider, registry=startup_registry())  # type: ignore[arg-type]
     recent: list[OHLCVSeries] = []
@@ -534,6 +540,7 @@ def _start_worker(
 ) -> tuple[threading.Thread, list[str], list[int], list[str]]:
     """Run the production worker on a thread; returns delivery kinds, daily rows at delivery, errors."""
     monkeypatch.setattr(controller_module, "datetime", _FixedDateTime)
+    monkeypatch.setattr(chart_workers_module, "datetime", _FixedDateTime)
     request = _ChartLoadRequest(1, "XBI", Timeframe.MIN5, alpaca_paper_connection())
     worker = _FetchWorker(str(db_path), None, request, cancellation_event, provider_factory=lambda _connection, _store: provider, registry=startup_registry())  # type: ignore[arg-type]
     delivered: list[str] = []
@@ -549,9 +556,9 @@ def _start_worker(
     # Direct connections: the worker runs on a plain thread and these tests run
     # no Qt event loop, so queued delivery would never happen.
     direct = Qt.ConnectionType.DirectConnection
-    worker.recent_ready.connect(lambda _request, _series: on_delivery("recent"), direct)
-    worker.finished.connect(lambda _request, _series: on_delivery("finished"), direct)
-    worker.error.connect(lambda _request, message: errors.append(message), direct)
+    worker.recent_ready.connect(lambda _request, _series: on_delivery("recent"), direct)  # type: ignore[call-arg]
+    worker.finished.connect(lambda _request, _series: on_delivery("finished"), direct)  # type: ignore[call-arg]
+    worker.error.connect(lambda _request, message: errors.append(message), direct)  # type: ignore[call-arg]
     thread = threading.Thread(target=worker.run)
     thread.start()
     return thread, delivered, daily_rows, errors
@@ -570,8 +577,8 @@ def test_daily_references_overlap_intraday_and_commit_before_delivery(
     branch_done = {"daily": threading.Event(), "intraday": threading.Event()}
     completion_order: list[str] = []
     premature: list[str] = []
-    real_refresh = controller_module._refresh_daily_references
-    real_fetch_series = controller_module._fetch_series
+    real_refresh = bar_sync.refresh_daily_references
+    real_fetch_series = bar_sync.fetch_series
 
     def refresh(*args: Any, **kwargs: Any) -> None:
         real_refresh(*args, **kwargs)  # returns after the daily commit
@@ -585,8 +592,8 @@ def test_daily_references_overlap_intraday_and_commit_before_delivery(
             branch_done["intraday"].set()
         return series
 
-    monkeypatch.setattr(controller_module, "_refresh_daily_references", refresh)
-    monkeypatch.setattr(controller_module, "_fetch_series", fetch_series)
+    monkeypatch.setattr(bar_sync, "refresh_daily_references", refresh)
+    monkeypatch.setattr(bar_sync, "fetch_series", fetch_series)
     thread, delivered, daily_rows, errors = _start_worker(
         db_path, provider, monkeypatch,
         on_delivery_check=lambda: premature.extend(
@@ -635,7 +642,7 @@ def test_concurrent_reference_failure_reports_exactly_one_error(
     provider.release_daily.set()
     provider.release_intraday.set()
 
-    caplog.set_level(logging.ERROR, logger="app.controller")
+    caplog.set_level(logging.ERROR, logger="app.chart_workers")
     thread, delivered, _rows, errors = _start_worker(tmp_path / "test.db", provider, monkeypatch)
     thread.join(10)
 
@@ -645,7 +652,7 @@ def test_concurrent_reference_failure_reports_exactly_one_error(
     logged = [
         record.getMessage()
         for record in caplog.records
-        if record.name == "app.controller"
+        if record.name == "app.chart_workers"
     ]
     assert len(logged) == 1
     assert reported.__qualname__ in logged[0]

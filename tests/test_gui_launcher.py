@@ -50,8 +50,8 @@ class GuiLauncherTests(unittest.TestCase):
                 patch.dict("sys.modules", {"main": application}),
                 patch.object(gui_launcher, "install"),
                 patch.object(Path, "home", return_value=Path(directory)),
-                patch.object(gui_launcher.sys, "platform", "win32"),
-                patch.object(gui_launcher.ctypes, "windll", create=True) as native,
+                patch.object(getattr(gui_launcher, "sys"), "platform", "win32"),
+                patch.object(getattr(gui_launcher, "ctypes"), "windll", create=True) as native,
                 self.assertRaises(SystemExit) as caught,
             ):
                 gui_launcher.main()
@@ -83,8 +83,8 @@ class GuiLauncherTests(unittest.TestCase):
                 patch.dict("sys.modules", {"main": application}),
                 patch.object(gui_launcher, "install"),
                 patch.object(Path, "home", return_value=Path(directory)),
-                patch.object(gui_launcher.sys, "platform", "darwin"),
-                patch.object(gui_launcher.subprocess, "run") as dialog,
+                patch.object(getattr(gui_launcher, "sys"), "platform", "darwin"),
+                patch.object(getattr(gui_launcher, "subprocess"), "run") as dialog,
                 self.assertRaises(SystemExit) as caught,
             ):
                 gui_launcher.main()

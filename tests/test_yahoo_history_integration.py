@@ -10,7 +10,11 @@ import yfinance as yf
 from yfinance.data import YfData
 from yfinance.exceptions import YFPricesMissingError
 
-from app.controller import _ChartLoadRequest, _FetchWorker, _fetch_and_cache_bars
+from app.chart_workers import (
+    ChartLoadRequest as _ChartLoadRequest,
+    FetchWorker as _FetchWorker,
+)
+from data.bar_sync import fetch_and_cache_bars as _fetch_and_cache_bars
 from data.aggregator import Aggregator
 from data.cache import Cache
 from data.models import Bar, Timeframe

@@ -348,7 +348,7 @@ After all steps are complete:
 5. Switch timeframes and confirm the values remain correct
 6. If a kernel was added, optionally compile it: `python scripts/build_compiled.py`
 7. Run these checks:
-   `python -m compileall app chart data indicators simplechart tools tests`
+   `python -m compileall main.py app chart data indicators providers simplechart tools tests`
    `python -m pytest`
 8. If you need a focused mypy check, ask the user before choosing the target,
    then run:

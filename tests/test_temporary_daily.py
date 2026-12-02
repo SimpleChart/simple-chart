@@ -8,14 +8,19 @@ from typing import Any
 import numpy as np
 import pytest
 
-import app.controller as controller
 from app.controller import MainWindow
 from app.state import ChartExtensionState
+from data import bar_sync, history_policy
 from data.adjustment import BasisChange, detect_basis_change
 from data.aggregator import Aggregator
 from data.cache import Cache, TemporaryDailyBar
 from data.models import Bar, OHLCVSeries, Timeframe
-from data.provider.base import HistoryUnavailableError, RequestCancelledError
+from data.provider.base import (
+    HistoryUnavailableError,
+    RequestCancelledError,
+    background_request_cancellation,
+    background_requests,
+)
 from data.provider.registry import ProviderRegistry
 from indicators.pivot_points import PivotPointsIndicator
 from providers.yahoo import PROVIDER as YAHOO
@@ -24,14 +29,12 @@ from test_basis_change import (
     _YAHOO,
     _AdjustedSource,
     _FixedDateTime,
-    _isolated_finplot_windows,  # noqa: F401
     _ms,
     _scaled,
     _settled,
     _window,
 )
 from test_day_based_indicators_integration import _capture_plots, _configure, _indicator_values
-from test_live_refresh import _production_refresh
 
 
 _DAY = timedelta(days=1)
@@ -39,7 +42,7 @@ _SLOT = timedelta(minutes=5)
 _THURSDAY = date(2026, 11, 26)
 _FRIDAY = _THURSDAY + _DAY
 _MONDAY = _FRIDAY + 3 * _DAY
-_START = controller._DAILY_HISTORY_START
+_START = history_policy.DAILY_HISTORY_START
 
 
 def _et(day: date, hour: int = 0, minute: int = 0) -> datetime:
@@ -117,7 +120,7 @@ class _SessionSource(_AdjustedSource):
 def _fetch_daily(
     cache: Cache, source: _SessionSource, symbol: str, now: datetime, cancellation: Event | None = None,
 ) -> list[Bar]:
-    return controller._fetch_series(
+    return bar_sync.fetch_series(
         Aggregator(source, YAHOO.trading_hours), cache, _YAHOO, symbol, Timeframe.DAILY, now,
         cancellation_event=cancellation,
     ).bars
@@ -288,7 +291,7 @@ def test_cancelled_or_interrupted_five_minute_request_stores_no_bar_or_retry(
         if interrupt:
             assert _fetch_daily(cache, source, symbol, now, cancellation) == source.daily
         else:
-            with pytest.raises(controller._ChartLoadCancelled):
+            with pytest.raises(bar_sync.SyncCancelled):
                 _fetch_daily(cache, source, symbol, now, cancellation)
         assert cache.deferred_temporary_daily_dates(_YAHOO, symbol, _ms(now)) == set()
         source.before_five_minute = None
@@ -336,6 +339,7 @@ def test_no_extra_request_with_complete_or_absent_provider_daily_history(
 @pytest.mark.parametrize(("timeframe", "days_indicator"), [
     (Timeframe.DAILY, False), (Timeframe.MIN30, False), (Timeframe.MIN30, True),
 ])
+@pytest.mark.live_polling
 def test_temporary_to_provider_poll_redraws_with_identical_ohlcv(
     qtbot: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, timeframe: Timeframe, days_indicator: bool,
 ) -> None:
@@ -350,7 +354,6 @@ def test_temporary_to_provider_poll_redraws_with_identical_ohlcv(
     window._live_refresh_timer.stop()
     now = _et(_MONDAY, 19)
     monkeypatch.setattr(_FixedDateTime, "frozen", now)
-    monkeypatch.setattr(MainWindow, "_refresh_live_bars", _production_refresh)
     candles = _load(qtbot, window, symbol, timeframe)
     pivot = PivotPointsIndicator()
     window._state.extensions = [ChartExtensionState(pivot.name(), pivot.default_params())]
@@ -382,6 +385,7 @@ def test_temporary_to_provider_poll_redraws_with_identical_ohlcv(
     assert window._cache.deferred_temporary_daily_dates(_YAHOO, symbol, _ms(now)) == set()
 
 
+@pytest.mark.live_polling
 def test_thanksgiving_gap_does_not_request_five_minute_data_on_each_poll(
     qtbot: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -389,7 +393,6 @@ def test_thanksgiving_gap_does_not_request_five_minute_data_on_each_poll(
     source = _SessionSource(_daily_before(_THURSDAY), [])
     window = _window(qtbot, tmp_path / "chart.db", monkeypatch, source)
     window._live_refresh_timer.stop()
-    monkeypatch.setattr(MainWindow, "_refresh_live_bars", _production_refresh)
     now = _et(_THURSDAY, 16, 5)
     monkeypatch.setattr(_FixedDateTime, "frozen", now)
     assert _load(qtbot, window, symbol, Timeframe.DAILY) == source.daily
@@ -571,10 +574,11 @@ def test_rewind_and_basis_reset_remove_existing_temporary_bars_and_retries(
 
     if reset == "rewind":
         window.symbol_rewound.connect(observe_reset)
-        window._refresh_symbol(controller._SymbolRefresh(_YAHOO, symbol, Aggregator(source)))
+        from app.chart_workers import SymbolRefresh
+        window._refresh_symbol(SymbolRefresh(_YAHOO, symbol, Aggregator(source)))
         rebuilt = _settled(qtbot, window)
     else:
-        controller._reset_for_basis_change(
+        bar_sync.reset_for_basis_change(
             Aggregator(source), cache, _YAHOO, symbol, Timeframe.DAILY,
             BasisChange(0.5, 2, None), _START, now,
         )
@@ -604,3 +608,55 @@ def test_opening_pre_feature_database_preserves_history_and_creates_temporary_st
         daily = _fetch_daily(reopened, source, symbol, _et(_MONDAY, 19))
         assert daily[:-1] == source.daily
         assert isinstance(daily[-1], TemporaryDailyBar)
+
+
+def test_temporary_daily_inherits_caller_priority_instead_of_demoting_foreground(
+    tmp_path: Path, provider_registry: ProviderRegistry,
+) -> None:
+    symbol = "XBI"
+    day = _THURSDAY - 2 * _DAY
+    rows = _five_minutes(_et(day, 9, 30), _et(day, 16))
+    source = _SessionSource(_daily_before(day), rows)
+    seen_background: list[Event | None] = []
+    source.before_five_minute = lambda: seen_background.append(background_request_cancellation())
+    now = _et(day, 16, 10)
+    fg_cancel = Event()
+    bg_cancel = Event()
+
+    with Cache(str(tmp_path / "fg.db"), registry=provider_registry) as cache:
+        daily = _fetch_daily(cache, source, symbol, now, fg_cancel)
+        assert isinstance(_by_day(daily, day), TemporaryDailyBar)
+    with Cache(str(tmp_path / "bg.db"), registry=provider_registry) as cache:
+        with background_requests(bg_cancel):
+            daily = _fetch_daily(cache, source, symbol, now, bg_cancel)
+            assert isinstance(_by_day(daily, day), TemporaryDailyBar)
+
+    assert seen_background == [None, bg_cancel]
+
+
+@pytest.mark.parametrize("holiday", [False, True], ids=["session_cached", "holiday_cached"])
+def test_temporary_daily_uses_cached_five_minute_coverage_without_network_call(
+    tmp_path: Path, provider_registry: ProviderRegistry, holiday: bool,
+) -> None:
+    symbol = "XBI"
+    day = _THURSDAY
+    start = _et(day, 9, 30)
+    finish = _et(day, 16)
+    rows = [] if holiday else _five_minutes(start, finish)
+    source = _SessionSource(_daily_before(day), rows)
+    now = _et(day, 16, 10)
+    with Cache(str(tmp_path / "chart.db"), registry=provider_registry) as cache:
+        if rows:
+            cache.put_bars(_YAHOO, symbol, Timeframe.MIN5, rows)
+        cache.extend_bar_fetch_coverage(
+            _YAHOO, symbol, Timeframe.MIN5, _ms(start), _ms(now),
+        )
+        daily = _fetch_daily(cache, source, symbol, now)
+        assert [tf for tf, _, _ in source.calls] == [Timeframe.DAILY]
+        if holiday:
+            assert daily == source.daily
+            assert cache.deferred_temporary_daily_dates(_YAHOO, symbol, _ms(now)) == {day}
+        else:
+            temporary = _by_day(daily, day)
+            assert isinstance(temporary, TemporaryDailyBar)
+            assert _ohlcv(temporary) == _ohlcv(_independent_daily(_et(day), rows))

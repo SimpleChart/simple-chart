@@ -1,6 +1,6 @@
 """
 Live bar refresh: the displayed chart polls for its newest bars during the
-regular session (docs/agentic-projects/live-bar-refresh.md).
+regular session.
 
 Reuses the frozen clock and fake sources of test_basis_change.py, moved to
 a Monday session. _LiveSource returns the bar whose period contains the
@@ -16,7 +16,8 @@ from typing import Any
 import pytest
 
 import app.controller as controller_module
-from app.controller import MainWindow, _live_refresh_due
+from app.controller import MainWindow
+from data.history_policy import live_refresh_due as _live_refresh_due
 from data.cache import Cache
 from data.models import Bar, OHLCVSeries, Timeframe
 from providers.yahoo import PROVIDER as YAHOO
@@ -31,7 +32,6 @@ from test_basis_change import (  # noqa: F401  (fixture)
     _FixedDateTime,
     _bar,
     _bars,
-    _isolated_finplot_windows,
     _ms,
     _scaled,
     _seed,
@@ -41,7 +41,7 @@ from test_basis_change import (  # noqa: F401  (fixture)
 )
 from provider_support import startup_registry
 
-_production_refresh = MainWindow._refresh_live_bars
+pytestmark = pytest.mark.live_polling
 
 _MONDAY = date(2026, 10, 26)
 
@@ -113,12 +113,6 @@ class _LiveSource(_AdjustedSource):
                 for bar in bars
             ]
         return bars
-
-
-@pytest.fixture(autouse=True)
-def _live_polling(monkeypatch: pytest.MonkeyPatch) -> None:
-    # conftest turns polling off for every other test.
-    monkeypatch.setattr(MainWindow, "_refresh_live_bars", _production_refresh)
 
 
 @pytest.fixture

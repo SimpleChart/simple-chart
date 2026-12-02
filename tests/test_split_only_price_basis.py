@@ -9,7 +9,8 @@ import pandas as pd
 import pytest
 from pytestqt.qtbot import QtBot
 
-from app.controller import MainWindow, _basis_change_message
+from app.controller import MainWindow
+from data.history_policy import basis_change_message as _basis_change_message
 from data.adjustment import BasisChangeRecord
 from data.cache import Cache
 from data.models import Timeframe

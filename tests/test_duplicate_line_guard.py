@@ -21,7 +21,6 @@ from simplechart.extensions import _registry
 from test_basis_change import (
     _AdjustedSource,
     _SYMBOL,
-    _isolated_finplot_windows,  # noqa: F401 (fixture)
     _window,
 )
 from test_day_based_indicators_integration import _daily
@@ -78,7 +77,7 @@ def test_main_window_rejects_duplicate_add_even_with_smoothing_enabled(
         return QDialog.DialogCode.Accepted
 
     monkeypatch.setattr(ExtensionConfigDialog, "exec", accept)
-    window._on_add_extension()
+    window._extensions.on_add_extension()
     (existing,) = window._state.extensions
     key = f"{name}_{existing.params['days']}"
     label = f"Daily {name.upper()} {existing.params['days']}"
@@ -87,7 +86,7 @@ def test_main_window_rejects_duplicate_add_even_with_smoothing_enabled(
     plot = drawn[key][SeriesRender].item
     params = existing.params.copy()
 
-    window._on_add_extension()
+    window._extensions.on_add_extension()
 
     assert window._state.extensions == [existing]
     assert existing.params == params
@@ -114,14 +113,14 @@ def test_main_window_rejects_configure_collision_and_accepts_color_and_days_edit
         return QDialog.DialogCode.Accepted
 
     monkeypatch.setattr(ExtensionConfigDialog, "exec", change_days)
-    window._on_add_extension()
+    window._extensions.on_add_extension()
     days = 200
-    window._on_add_extension()
+    window._extensions.on_add_extension()
     first, second = window._state.extensions
     first_params, second_params = first.params.copy(), second.params.copy()
     labels = window._chart.legend._labels.copy()
 
-    window._on_extension_configure("sma_50")
+    window._extensions.on_extension_configure("sma_50")
 
     assert window._state.extensions == [first, second]
     assert first.params == first_params and second.params == second_params
@@ -139,7 +138,7 @@ def test_main_window_rejects_configure_collision_and_accepts_color_and_days_edit
 
     monkeypatch.setattr(QColorDialog, "getColor", pick_color)
     monkeypatch.setattr(ExtensionConfigDialog, "exec", change_color)
-    window._on_extension_configure("sma_50")
+    window._extensions.on_extension_configure("sma_50")
 
     assert first.params == first_params | {"color": "#123456"}
     assert second.params == second_params
@@ -148,7 +147,7 @@ def test_main_window_rejects_configure_collision_and_accepts_color_and_days_edit
 
     days = 75
     monkeypatch.setattr(ExtensionConfigDialog, "exec", change_days)
-    window._on_extension_configure("sma_50")
+    window._extensions.on_extension_configure("sma_50")
 
     assert first.params == first_params | {"color": "#123456", "days": 75}
     assert second.params == second_params
@@ -213,7 +212,7 @@ def test_main_window_checks_declared_identity_without_compute_render_or_chart_da
         return QDialog.DialogCode.Accepted
 
     monkeypatch.setattr(ExtensionConfigDialog, "exec", accept)
-    window._on_add_extension()
+    window._extensions.on_add_extension()
     (existing,) = window._state.extensions
     # Use the same values in the opposite wrapped/plain form from the dialog.
     existing.params = {"method": "first", "opacity": FloatParam(50.0, maximum=200.0)}
@@ -227,7 +226,7 @@ def test_main_window_checks_declared_identity_without_compute_render_or_chart_da
     monkeypatch.setattr(window._cache, "get_bars", fail)
     monkeypatch.setattr(BoundedIndicator, "compute", fail)
     monkeypatch.setattr(BoundedIndicator, "render", fail)
-    window._on_add_extension()
+    window._extensions.on_add_extension()
 
     assert window._state.extensions == [existing]
     assert existing.params == params
@@ -253,11 +252,11 @@ def test_main_window_rejects_second_pivot_points_with_different_method(
         return QDialog.DialogCode.Accepted
 
     monkeypatch.setattr(ExtensionConfigDialog, "exec", accept)
-    window._on_add_extension()
+    window._extensions.on_add_extension()
     (existing,) = window._state.extensions
     assert ("pivot_points" in window._chart.legend._labels) == drawn
     method = "fibonacci"
-    window._on_add_extension()
+    window._extensions.on_add_extension()
 
     assert window._state.extensions == [existing]
     assert existing.params["method"].value == "standard"
@@ -278,16 +277,16 @@ def test_main_window_rejects_same_days_when_hidden_or_before_chart_loads(
         return QDialog.DialogCode.Accepted
 
     monkeypatch.setattr(ExtensionConfigDialog, "exec", accept)
-    window._on_add_extension()
+    window._extensions.on_add_extension()
     (existing,) = window._state.extensions
     if drawn:
-        window._on_extension_toggled("sma_50")
+        window._extensions.on_extension_toggled("sma_50")
         assert not existing.visible
     else:
         assert window._current_series is None
         assert existing.series_keys == []
 
-    window._on_add_extension()
+    window._extensions.on_add_extension()
 
     assert window._state.extensions == [existing]
     label = "Daily SMA 50" if drawn else get_extension("sma").label()
@@ -312,14 +311,14 @@ def test_main_window_reopens_bounded_float_with_limits_and_plain_saved_values(
         return QDialog.DialogCode.Accepted
 
     monkeypatch.setattr(ExtensionConfigDialog, "exec", accept)
-    window._on_add_extension()
+    window._extensions.on_add_extension()
     (existing,) = window._state.extensions
     assert type(existing.params["opacity"]) is float and existing.params["opacity"] == selected
 
     for endpoint in (0.0, 100.0):
         previous, selected = selected, endpoint
         (key,) = window._chart.legend._labels
-        window._on_extension_configure(key)
+        window._extensions.on_extension_configure(key)
         assert type(existing.params["opacity"]) is float and existing.params["opacity"] == endpoint
 
 
@@ -333,7 +332,7 @@ def test_main_window_allows_add_with_no_series(
 
     monkeypatch.setattr(ExtensionConfigDialog, "exec", accept)
     assert window._current_series is None
-    window._on_add_extension()
+    window._extensions.on_add_extension()
 
     (added,) = window._state.extensions
     assert added.name == "sma"

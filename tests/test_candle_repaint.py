@@ -15,7 +15,7 @@ from PyQt6.QtGui import QColor
 from app.controller import MainWindow
 from chart.styles import CANDLE_DOWN, CANDLE_UP
 from data.models import Timeframe
-from test_basis_change import _isolated_finplot_windows, _show  # noqa: F401  (fixture)
+from test_basis_change import _show
 from test_older_history import (
     _FLOOR,
     _FlooredSource,

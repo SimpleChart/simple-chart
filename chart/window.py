@@ -212,8 +212,7 @@ class ChartWidget(QWidget):
         for slot in self._extension_slots:
             slot.panel.ax.hide()
 
-        all_axes = [price_ax, volume_ax] + [s.panel.ax for s in self._extension_slots]
-        sync_x_axis_labels(all_axes)
+        sync_x_axis_labels(self._all_axes())
 
     def _build_layout(self) -> None:
         """Assemble the legend strip above the finplot master widget."""

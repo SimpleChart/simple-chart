@@ -1,6 +1,5 @@
 """
-Wave 3: keeping cached history on the provider's adjustment basis
-(docs/agentic-projects/codebase-review-fixes-2026-11-10.md, "Wave 3").
+Keeping cached history on the provider's adjustment basis.
 
 The clock is frozen on Saturday 2026-10-24 10:30 ET, as in
 test_cached_history_display.py. The fake Yahoo source has a 55-day intraday
@@ -16,16 +15,18 @@ from pathlib import Path
 from typing import Any, ClassVar, Self
 from zoneinfo import ZoneInfo
 
-import finplot as fplt
 import pytest
 
+import app.chart_workers as chart_workers_module
 import app.controller as controller_module
 import app.extension_runtime as extension_runtime_module
+import app.provider_session as provider_session_module
 from app.controller import MainWindow
 from chart.window import ChartWidget
 from app.application_settings import ApplicationSettingsDialog
 from app.dialogs import BasisChangeDialog
 from provider_support import startup_registry
+from data import bar_sync, history_policy
 from data.adjustment import BasisChange, BasisChangeChoice, detect_basis_change
 from data.aggregator import Aggregator
 from data.cache import Cache
@@ -35,6 +36,7 @@ from data.trading_hours import US_EQUITY
 from data.provider import ProviderAvailability
 from data.provider.base import DataProvider
 from data.provider.config import ProviderConnection
+from data.provider.registry import ProviderRegistry
 from data.provider.registry import FALLBACK_PROVIDER as YFINANCE_CONNECTION_ID
 from providers.alpaca import ALPACA_PAPER_CONNECTION_ID
 from data.provider.credentials import (
@@ -297,13 +299,6 @@ class _AdjustedSource(DataProvider):
         ]
 
 
-@pytest.fixture(autouse=True)
-def _isolated_finplot_windows() -> Iterator[None]:
-    fplt.windows.clear()
-    yield
-    fplt.windows.clear()
-
-
 def _weekdays(first: date, last: date) -> Iterator[date]:
     day = first
     while day <= last:
@@ -426,7 +421,7 @@ def _window(
     qtbot: Any,
     db_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    provider: _AdjustedSource,
+    provider: DataProvider,
     active_connection_id: str = YFINANCE_CONNECTION_ID,
     prompts: _Prompts | None = None,
 ) -> MainWindow:
@@ -445,8 +440,8 @@ def _window(
         ),
     )
     monkeypatch.setattr(
-        controller_module,
-        "_provider_availability_by_name",
+        provider_session_module,
+        "provider_availability_by_name",
         lambda connections, _access, _registry: {
             connection.provider_name: ProviderAvailability(True, None)
             for connection in connections
@@ -459,7 +454,7 @@ def _window(
     ) -> DataProvider:
         return provider
 
-    monkeypatch.setattr(controller_module.ProviderRegistry, "create_provider", staticmethod(create_provider))
+    monkeypatch.setattr(ProviderRegistry, "create_provider", staticmethod(create_provider))
     monkeypatch.setattr(_FixedDateTime, "frozen", _NOW)
     monkeypatch.setattr(controller_module, "datetime", _FixedDateTime)
     monkeypatch.setattr(extension_runtime_module, "datetime", _FixedDateTime)
@@ -662,7 +657,7 @@ def test_daily_dividend_redownloads_daily_prices_and_resets_weekly(
     )
     provider = _AdjustedSource(None, ratio=0.99)
     window = _window(qtbot, db_path, monkeypatch, provider)
-    monkeypatch.setattr(controller_module, "_DAILY_HISTORY_START", daily_start.astimezone(UTC))
+    monkeypatch.setattr(history_policy, "DAILY_HISTORY_START", daily_start.astimezone(UTC))
 
     daily = _show(qtbot, window, Timeframe.DAILY)
 
@@ -1229,7 +1224,7 @@ def test_the_tail_request_never_starts_before_the_provider_window(tmp_path: Path
     now = datetime(2026, 10, 22, 12, 0, tzinfo=ET)
     provider = _AdjustedSource(_YAHOO_LIMIT)
     aggregator = Aggregator(provider)
-    window_start = controller_module._history_start(Timeframe.MIN5, aggregator, now, US_EQUITY)
+    window_start = history_policy.history_start(Timeframe.MIN5, aggregator, now, US_EQUITY)
     assert window_start == _FETCH_START
     with Cache(str(tmp_path / "test.db"), registry=startup_registry()) as cache:
         cache.put_bars(
@@ -1239,7 +1234,7 @@ def test_the_tail_request_never_starts_before_the_provider_window(tmp_path: Path
             _YAHOO, _SYMBOL, Timeframe.MIN5, _ms(_at(date(2026, 8, 27))), _ms(_FETCH_START),
         )
 
-        controller_module._fetch_and_cache_bars(
+        bar_sync.fetch_and_cache_bars(
             aggregator,
             cache,
             _YAHOO,
@@ -1378,11 +1373,12 @@ def test_a_reset_on_a_paged_source_renders_the_recent_window_first(
     monkeypatch.setattr(provider, "fetch_bars", fetch_bars)
     monkeypatch.setattr(_FixedDateTime, "frozen", _NOW)
     monkeypatch.setattr(controller_module, "datetime", _FixedDateTime)
+    monkeypatch.setattr(chart_workers_module, "datetime", _FixedDateTime)
     with Cache(str(db_path), registry=startup_registry()) as cache:
         connection = cache.get_provider_connection(ALPACA_PAPER_CONNECTION_ID)
     assert connection is not None
-    request = controller_module._ChartLoadRequest(1, _SYMBOL, timeframe, connection)
-    worker = controller_module._FetchWorker(str(db_path), None, request, provider_factory=lambda _connection, _store: provider, registry=startup_registry())  # type: ignore[arg-type]
+    request = chart_workers_module.ChartLoadRequest(1, _SYMBOL, timeframe, connection)
+    worker = chart_workers_module.FetchWorker(str(db_path), None, request, provider_factory=lambda _connection, _store: provider, registry=startup_registry())  # type: ignore[arg-type]
     recent: list[OHLCVSeries] = []
     finished: list[OHLCVSeries] = []
     errors: list[str] = []
@@ -1398,10 +1394,10 @@ def test_a_reset_on_a_paged_source_renders_the_recent_window_first(
 
     assert errors == []
     assert len(recent) == 1 and len(finished) == 1
-    end = controller_module._history_end(timeframe, Aggregator(provider), _NOW)
-    recent_start = controller_module._recent_history_start(
+    end = history_policy.history_end(timeframe, Aggregator(provider), _NOW)
+    recent_start = history_policy.recent_history_start(
         timeframe,
-        controller_module._history_start(timeframe, Aggregator(provider), end, US_EQUITY),
+        history_policy.history_start(timeframe, Aggregator(provider), end, US_EQUITY),
         end,
         hours=US_EQUITY,
     )
@@ -1474,7 +1470,7 @@ def test_a_daily_reset_redownloads_from_the_oldest_cached_day(
     )
     provider = _AdjustedSource(None, ratio=0.99)
     window = _window(qtbot, db_path, monkeypatch, provider)
-    monkeypatch.setattr(controller_module, "_DAILY_HISTORY_START", daily_start.astimezone(UTC))
+    monkeypatch.setattr(history_policy, "DAILY_HISTORY_START", daily_start.astimezone(UTC))
 
     _show(qtbot, window, Timeframe.DAILY)
 

@@ -193,9 +193,9 @@ def test_standalone_comparison_uses_registry_factory_and_only_configured_sources
 
     base_registry = startup_registry()
     fallback = ModuleType("comparison_fallback")
-    fallback.PROVIDER = replace(base_registry.fallback_provider, factory=factory)
+    setattr(fallback, "PROVIDER", replace(base_registry.fallback_provider, factory=factory))
     third = ModuleType("comparison_third")
-    third.PROVIDER = ProviderSpec(
+    setattr(third, "PROVIDER", ProviderSpec(
         name="third",
         display_name="Third Provider",
         connections=(ConnectionTemplate("third", "Third Connection"),),
@@ -203,7 +203,7 @@ def test_standalone_comparison_uses_registry_factory_and_only_configured_sources
         namespaces=(NamespaceSpec("third:quotes", "Third Bar Source", (), True),),
         factory=factory,
         credential_fields=(CredentialField("api_key_id", "Key"), CredentialField("api_secret", "Secret")),
-    )
+    ))
     registry = discover_providers((fallback, "providers.alpaca", third))
     store = _MemoryCredentialStore(connection_ids={"third"} if configured else set())
     service = BarComparisonService(

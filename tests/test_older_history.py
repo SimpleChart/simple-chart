@@ -1,6 +1,5 @@
 """
-History wave H-S3: older history loads when the view nears the oldest bar
-(docs/agentic-projects/codebase-review-fixes-2026-11-10.md, "History wave").
+Older history loads on demand when the view nears the oldest bar.
 
 Reuses the frozen Saturday 2026-10-24 clock and fake sources of
 test_basis_change.py. The Alpaca-like source pages intraday history in 30-day
@@ -16,7 +15,9 @@ from typing import Any
 import pytest
 
 import app.controller as controller_module
-from app.controller import MainWindow, _first_session_open_at_or_after
+from app.controller import MainWindow
+from data.history_policy import OLDEST_HISTORY_START
+from data.session import first_session_open_at_or_after as _first_session_open_at_or_after
 from chart.window import ChartWidget
 from data.aggregator import Aggregator
 from data.cache import Cache
@@ -49,7 +50,6 @@ from test_basis_change import (  # noqa: F401  (fixture)
     _adjusted,
     _at,
     _bars,
-    _isolated_finplot_windows,
     _ms,
     _seed,
     _settled,
@@ -455,7 +455,7 @@ def test_daily_and_weekly_load_back_to_the_listing_in_one_request(
     expected_first = _bars(timeframe, _LISTED, date(1962, 1, 31))[0]
     assert bars[0] == expected_first
     assert [(tf, start) for tf, start, _end in provider.calls if tf == timeframe and start.year < 2016] == [
-        (timeframe, controller_module._OLDEST_HISTORY_START),
+        (timeframe, OLDEST_HISTORY_START),
     ]
     assert len(bars) > len(initial)
 

@@ -22,7 +22,8 @@ from PyQt6.QtWidgets import (
 )
 from pytestqt.qtbot import QtBot
 
-import app.data_quality as data_quality_module
+import app.data_quality.comparison as comparison_module
+import app.data_quality.tab as data_quality_tab_module
 from app.application_settings import ApplicationSettingsDialog
 from app.bar_comparison import (
     BarComparisonResult,
@@ -77,11 +78,11 @@ def _never_cancel() -> bool:
 
 @pytest.fixture(autouse=True)
 def _no_detached_comparison_workers() -> Iterator[None]:
-    owner = data_quality_module._COMPARISON_THREAD_OWNER
+    owner = comparison_module.active_thread_owner()
     if owner is not None:
         assert owner.active_count() == 0
     yield
-    owner = data_quality_module._COMPARISON_THREAD_OWNER
+    owner = comparison_module.active_thread_owner()
     if owner is not None:
         assert owner.active_count() == 0
 
@@ -190,19 +191,19 @@ def test_main_window_data_quality_uses_registry_sources(
     third_namespace = "third:bars"
     third_label = "Independent Bar Source"
     fallback = ModuleType("quality_fallback")
-    fallback.PROVIDER = replace(
+    setattr(fallback, "PROVIDER", replace(
         original_fallback, factory=factory,
         namespaces=(replace(original_fallback.namespaces[0], label=fallback_label),),
-    )
+    ))
     third = ModuleType("quality_third")
-    third.PROVIDER = ProviderSpec(
+    setattr(third, "PROVIDER", ProviderSpec(
         name="third",
         display_name="Third Provider",
         connections=(ConnectionTemplate("third", "Third Connection"),),
         capabilities=frozenset({Capability.BARS}),
         namespaces=(NamespaceSpec(third_namespace, third_label, (), True),),
         factory=factory,
-    )
+    ))
     registry = discover_providers((fallback, third))
     db_path = str(tmp_path / "test.db")
     with Cache(db_path, registry=registry) as cache:
@@ -599,7 +600,7 @@ def test_invalid_editor_values_show_validation_message(
     ) -> None:
         warnings.append((title, message))
 
-    monkeypatch.setattr(data_quality_module, "show_warning", capture_warning)
+    monkeypatch.setattr(data_quality_tab_module, "show_warning", capture_warning)
     with Cache(str(tmp_path / "test.db"), registry=startup_registry()) as cache:
         cache.put_bars(
             "alpaca:delayed_sip",
@@ -949,7 +950,7 @@ def test_settings_detaches_running_comparison_until_application_shutdown(
 
         assert not service.finished.is_set()
         assert not tab.comparison_running()
-        owner = data_quality_module._comparison_thread_owner()
+        owner = comparison_module.comparison_thread_owner()
         assert owner.parent() is QApplication.instance()
         assert owner.active_count() == 1
 
@@ -1219,24 +1220,24 @@ def test_comparison_worker_failure_is_logged_without_exception_text(
         def compare(self, *_args: object, **_kwargs: object) -> object:
             raise RuntimeError("sentinel-text")
 
-    request = data_quality_module._ComparisonRequest(
-        data_quality_module._ComparisonKey(
+    request = comparison_module.ComparisonRequest(
+        comparison_module.ComparisonKey(
             "alpaca:delayed_sip", "SPY", Timeframe.DAILY, _bad_spy_bar().timestamp,
         ),
         _bad_spy_bar(),
     )
-    worker = data_quality_module._ComparisonWorker(
+    worker = comparison_module.ComparisonWorker(
         _FailingService(),  # type: ignore[arg-type]
         request,
     )
     failures: list[str] = []
     worker.failed.connect(lambda _request, message: failures.append(message))
-    caplog.set_level(logging.DEBUG, logger="app.data_quality")
+    caplog.set_level(logging.DEBUG, logger="app.data_quality.comparison")
 
     worker.run()
 
     assert failures == ["The source comparison failed."]
-    records = [r for r in caplog.records if r.name == "app.data_quality"]
+    records = [r for r in caplog.records if r.name == "app.data_quality.comparison"]
     assert [r.levelno for r in records] == [logging.WARNING]
     assert "RuntimeError" in records[0].getMessage()
     assert "sentinel-text" not in caplog.text

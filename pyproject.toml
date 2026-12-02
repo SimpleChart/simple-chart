@@ -108,3 +108,7 @@ reportIncompatibleMethodOverride = false
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = [
+    "live_polling: opt in to MainWindow live-bar polling during tests",
+    "real_credentials: opt out of automatic credential-store isolation",
+]

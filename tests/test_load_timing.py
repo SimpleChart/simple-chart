@@ -103,7 +103,7 @@ def test_write_failure_disables_log_silently(
     def failing_emit(_record: object) -> None:
         raise OSError("disk full")
 
-    log._handler.emit = failing_emit  # type: ignore[method-assign,assignment,union-attr]
+    log._handler.emit = failing_emit  # type: ignore[method-assign,union-attr]
     log.record(2, "XBI", "5m", "load requested", 0.0)
     log.record(3, "XBI", "5m", "load requested", 0.0)
 
@@ -132,7 +132,7 @@ def test_write_failure_on_one_thread_is_never_followed_by_a_write(
             raise OSError("disk full")
         written.append("later")
 
-    handler.emit = emit  # type: ignore[method-assign,assignment]
+    handler.emit = emit  # type: ignore[method-assign]
     first = threading.Thread(target=log.record, args=(1, "XBI", "5m", "a", 0.0))
     second = threading.Thread(target=log.record, args=(2, "XBI", "5m", "b", 0.0))
     first.start()

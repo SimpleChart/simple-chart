@@ -37,14 +37,13 @@ from data.session import (
     bucket_start as _bucket_start,
     completed_week_start,
     exchange_day_start,
+    is_regular_session_timestamp,
     session_period as _session_period,
 )
 from data.trading_hours import TradingHours, default_trading_hours
 
 # Ordered list of base timeframes to try for each non-native timeframe.
 # The aggregator picks the first one the active provider supports.
-# The base must divide evenly into the target period — only mathematically
-# valid options are listed.
 #
 # MIN65: prefer MIN5 (13 bars/period) over MIN1 (65 bars/period). Fewer
 #        base bars to fetch and process for the same output.
@@ -55,10 +54,13 @@ from data.trading_hours import TradingHours, default_trading_hours
 #        which is correct. MIN5 is preferred because yfinance supplies 60 days
 #        of 5m history vs only 7 days of 1m history — vastly more useful.
 #        MIN1 is kept as a fallback in case the provider doesn't support MIN5.
-_SYNTHESIS_BASES: dict[Timeframe, list[Timeframe]] = {
-    Timeframe.MIN39: [Timeframe.MIN5, Timeframe.MIN1],
-    Timeframe.MIN65: [Timeframe.MIN5, Timeframe.MIN1],
+SYNTHESIS_BASES: dict[Timeframe, tuple[Timeframe, ...]] = {
+    Timeframe.MIN39: (Timeframe.MIN5, Timeframe.MIN1),
+    Timeframe.MIN65: (Timeframe.MIN5, Timeframe.MIN1),
 }
+SYNTHESIZED_TIMEFRAMES: tuple[Timeframe, ...] = tuple(SYNTHESIS_BASES)
+SYNTHESIS_BASE_TIMEFRAMES: tuple[Timeframe, ...] = (Timeframe.MIN5, Timeframe.MIN1)
+_SYNTHESIS_BASES = SYNTHESIS_BASES
 
 
 class Aggregator:
@@ -248,17 +250,24 @@ def resample(
     if period_minutes is None:
         raise ValueError(f"Cannot resample into non-intraday timeframe {target!r}.")
 
-    # Group bars by (date, period_index). Using a list of (key, bar) pairs
-    # rather than a dict preserves insertion order (Python 3.7+ guarantee)
-    # and makes the reduce step straightforward.
+    # Group bars by (date, period_index), preserving insertion order.
     groups: dict[tuple[date, int], list[Bar]] = {}
     for bar in bars:
         key = _group_key(bar.timestamp, period_minutes, hours)
-        if key not in groups:
-            groups[key] = []
-        groups[key].append(bar)
+        groups.setdefault(key, []).append(bar)
 
     return [combine_bars(group_bars) for group_bars in groups.values()]
+
+
+def synthesize_bars(
+    bars: list[Bar],
+    target: Timeframe,
+    hours: TradingHours | None,
+) -> list[Bar]:
+    """Filter regular-session bars when declared, then resample into target."""
+    if hours is not None and hours.regular_session_only:
+        bars = [bar for bar in bars if is_regular_session_timestamp(bar.timestamp, hours)]
+    return resample(bars, target, hours)
 
 
 def _group_key(

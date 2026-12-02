@@ -20,7 +20,6 @@ from test_basis_change import (
     _SYMBOL,
     _YAHOO,
     _at,
-    _isolated_finplot_windows,  # noqa: F401 (fixture)
     _window,
 )
 from test_day_based_indicators_integration import (

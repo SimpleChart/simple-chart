@@ -1,13 +1,9 @@
 from abc import abstractmethod
-from bisect import bisect_right
 from dataclasses import replace
 from typing import Any
 
 import numpy as np
 
-from tools._polyline.base_store import polyline_record_for_key, polyline_series_key
-from tools._polyline.geometry import body_distance, nearest_vertex
-from tools._polyline.record import PolylineRecord
 from simplechart.api import (
     ChartEvent,
     ChartExtension,
@@ -19,7 +15,6 @@ from simplechart.api import (
     DragSession,
     DrawingSession,
     DrawingToolResult,
-    FloatParam,
     HitTestResult,
     LINE_STYLE_OPTIONS,
     MarkerRender,
@@ -27,8 +22,18 @@ from simplechart.api import (
     PolylineRender,
     series_arrays,
 )
+from tools._common import (
+    DEFAULT_COLOR,
+    age_off_param,
+    choice_value,
+    float_value,
+    index_to_timestamp,
+    timestamp_to_index,
+)
+from tools._polyline.base_store import polyline_record_for_key, polyline_series_key
+from tools._polyline.geometry import body_distance, nearest_vertex
+from tools._polyline.record import PolylineRecord
 
-_DEFAULT_COLOR = "#8b5a2b"
 _HANDLE_PIXELS = 9.0
 _LINE_PIXELS = 6.0
 _VERTEX_SUFFIX = "__vtx"
@@ -67,12 +72,12 @@ class PolylineTool(ChartExtension):
     def default_params(self) -> dict[str, Any]:
         return {
             "drawings": [],
-            "color": _DEFAULT_COLOR,
+            "color": DEFAULT_COLOR,
             "line_width": 1.0,
             "line_style": ChoiceParam("solid", LINE_STYLE_OPTIONS),
             "persist_across_timeframes": False,
             "persist_across_sessions": False,
-            "age_off_days": FloatParam(self.default_age_off_days(), minimum=0.0, maximum=3650.0, step=1.0, decimals=1),
+            "age_off_days": age_off_param(self.default_age_off_days()),
         }
 
     def add_mode(self) -> ChartExtensionAddMode:
@@ -81,21 +86,14 @@ class PolylineTool(ChartExtension):
     def preserve_ui_state_per_symbol(self) -> bool:
         return False
 
-    def compute(
-        self,
-        series: OHLCVSeries,
-        params: dict[str, Any],
-    ) -> dict[str, np.ndarray]:
-        return {}
-
     def render(
         self,
         series: OHLCVSeries,
         params: dict[str, Any],
     ) -> ChartExtensionRender:
         render = ChartExtensionRender()
-        timestamps = _series_timestamps(series)
-        if not timestamps:
+        timestamps = series_arrays(series).timestamps_ms
+        if not len(timestamps):
             return render
         for drawing in self._drawings_for_series(params, series):
             layout = self._layout(drawing, timestamps)
@@ -112,7 +110,7 @@ class PolylineTool(ChartExtension):
         params: dict[str, Any],
         event: ChartEvent,
     ) -> DrawingToolResult:
-        timestamp = self._event_timestamp(event, _series_timestamps(series))
+        timestamp = self._event_timestamp(event, series_arrays(series).timestamps_ms)
         if timestamp is None:
             return DrawingToolResult()
         return DrawingToolResult(
@@ -134,8 +132,8 @@ class PolylineTool(ChartExtension):
         event: ChartEvent,
     ) -> ChartExtensionRender | None:
         render = ChartExtensionRender()
-        timestamps = _series_timestamps(series)
-        if not timestamps:
+        timestamps = series_arrays(series).timestamps_ms
+        if not len(timestamps):
             return render
         placed = self._placed_layout(session, timestamps)
         path = placed + [(event.x, event.y)]
@@ -155,7 +153,7 @@ class PolylineTool(ChartExtension):
         session: DrawingSession,
         event: ChartEvent,
     ) -> DrawingToolResult:
-        timestamps = _series_timestamps(series)
+        timestamps = series_arrays(series).timestamps_ms
         timestamp = self._event_timestamp(event, timestamps)
         if timestamp is None:
             return DrawingToolResult(session=session)
@@ -204,8 +202,8 @@ class PolylineTool(ChartExtension):
         event: ChartEvent,
         visible_keys: set[str],
     ) -> HitTestResult | None:
-        timestamps = _series_timestamps(series)
-        if not timestamps:
+        timestamps = series_arrays(series).timestamps_ms
+        if not len(timestamps):
             return None
         for drawing in self._drawings_for_series(params, series):
             key = self._series_key(drawing)
@@ -256,7 +254,7 @@ class PolylineTool(ChartExtension):
         record: PolylineRecord | None = session.working_params["record"]
         if record is None:
             return None
-        timestamps = _series_timestamps(series)
+        timestamps = series_arrays(series).timestamps_ms
         updated: PolylineRecord | None
         if session.working_params["mode"] == "vertex":
             updated = self._move_vertex(record, int(session.working_params["index"]), event, timestamps)
@@ -296,7 +294,7 @@ class PolylineTool(ChartExtension):
         record: PolylineRecord,
         index: int,
         event: ChartEvent,
-        timestamps: list[int],
+        timestamps: np.ndarray,
     ) -> PolylineRecord | None:
         timestamp = self._event_timestamp(event, timestamps)
         if timestamp is None:
@@ -309,16 +307,16 @@ class PolylineTool(ChartExtension):
         self,
         session: DragSession,
         event: ChartEvent,
-        timestamps: list[int],
+        timestamps: np.ndarray,
     ) -> PolylineRecord | None:
         record: PolylineRecord = session.original_params["record"]
-        if not timestamps:
+        if not len(timestamps):
             return None
         if session.working_params["origin"] is None:
             session.working_params["origin"] = {
                 "grab_x": event.x,
                 "grab_price": event.y,
-                "indices": [_timestamp_to_index(ts, timestamps) for ts, _ in record.vertices],
+                "indices": [timestamp_to_index(ts, timestamps) for ts, _ in record.vertices],
                 "prices": [price for _, price in record.vertices],
             }
         origin: dict[str, Any] = session.working_params["origin"]
@@ -327,7 +325,7 @@ class PolylineTool(ChartExtension):
         vertices: list[tuple[int, float]] = []
         for base_index, base_price in zip(origin["indices"], origin["prices"]):
             shifted = float(base_index) + delta_index
-            vertices.append((_index_to_timestamp(shifted, timestamps), base_price + delta_price))
+            vertices.append((index_to_timestamp(shifted, timestamps), base_price + delta_price))
         return replace(record, vertices=tuple(vertices))
 
     # ------------------------------------------------------------------
@@ -350,7 +348,7 @@ class PolylineTool(ChartExtension):
                 "line_style": ChoiceParam(drawing.line_style, LINE_STYLE_OPTIONS),
                 "persist_across_timeframes": drawing.persist_across_timeframes,
                 "persist_across_sessions": drawing.persist_across_sessions,
-                "age_off_days": FloatParam(drawing.age_off_days, minimum=0.0, maximum=3650.0, step=1.0, decimals=1),
+                "age_off_days": age_off_param(drawing.age_off_days),
             },
         )
 
@@ -372,10 +370,10 @@ class PolylineTool(ChartExtension):
                     drawing,
                     color=str(edited_params["color"]),
                     line_width=float(edited_params["line_width"]),
-                    line_style=_choice_value(edited_params["line_style"]),
+                    line_style=choice_value(edited_params["line_style"]),
                     persist_across_timeframes=bool(edited_params["persist_across_timeframes"]),
                     persist_across_sessions=bool(edited_params["persist_across_sessions"]),
-                    age_off_days=_float_value(edited_params["age_off_days"]),
+                    age_off_days=float_value(edited_params["age_off_days"]),
                 )
             },
         )
@@ -414,34 +412,33 @@ class PolylineTool(ChartExtension):
     def _layout(
         self,
         drawing: PolylineRecord,
-        timestamps: list[int],
+        timestamps: np.ndarray,
     ) -> list[tuple[float, float]]:
-        return [(_timestamp_to_index(ts, timestamps), price) for ts, price in drawing.vertices]
+        return [(timestamp_to_index(ts, timestamps), price) for ts, price in drawing.vertices]
 
     def _placed_layout(
         self,
         session: DrawingSession,
-        timestamps: list[int],
+        timestamps: np.ndarray,
     ) -> list[tuple[float, float]]:
         return [
-            (_timestamp_to_index(ts, timestamps), price)
+            (timestamp_to_index(ts, timestamps), price)
             for ts, price in session.working_params["vertices"]
         ]
 
     def _event_timestamp(
         self,
         event: ChartEvent,
-        timestamps: list[int],
+        timestamps: np.ndarray,
     ) -> int | None:
         # In-range clicks carry a bar-snapped timestamp; clicks in the empty
         # space past the last bar carry none, so we extrapolate one from the
-        # fractional bar index. Either way the position is stored as a timestamp,
-        # which re-anchors to a real bar once that time becomes history.
+        # fractional bar index.
         if event.timestamp_ms is not None:
             return event.timestamp_ms
-        if not timestamps:
+        if not len(timestamps):
             return None
-        return _index_to_timestamp(event.x, timestamps)
+        return index_to_timestamp(event.x, timestamps)
 
     def _append_path(
         self,
@@ -482,12 +479,12 @@ class PolylineTool(ChartExtension):
 
     def _drawing_defaults(self, params: dict[str, Any]) -> dict[str, Any]:
         return {
-            "color": str(params.get("color", _DEFAULT_COLOR)),
+            "color": str(params.get("color", DEFAULT_COLOR)),
             "line_width": float(params.get("line_width", 1.0)),
-            "line_style": _choice_value(params.get("line_style", "solid")),
+            "line_style": choice_value(params.get("line_style", "solid")),
             "persist_across_timeframes": bool(params.get("persist_across_timeframes", False)),
             "persist_across_sessions": bool(params.get("persist_across_sessions", False)),
-            "age_off_days": _float_value(params.get("age_off_days", self.default_age_off_days())),
+            "age_off_days": float_value(params.get("age_off_days", self.default_age_off_days())),
         }
 
     def _record_from_session(
@@ -525,59 +522,3 @@ def _parse_handle(handle_key: str) -> tuple[str, str, int]:
     if handle_key.endswith(_BODY_SUFFIX):
         return handle_key.removesuffix(_BODY_SUFFIX), "body", 0
     return handle_key, "body", 0
-
-
-def _series_timestamps(series: OHLCVSeries) -> list[int]:
-    timestamps: list[int] = series_arrays(series).timestamps_ms.tolist()
-    return timestamps
-
-
-def _timestamp_to_index(timestamp_ms: int, timestamps: list[int]) -> float:
-    # Continuous inverse of _index_to_timestamp: a fractional bar index that
-    # interpolates between bars in range and extrapolates linearly beyond the
-    # first/last bar, so future positions keep going instead of snapping back.
-    n = len(timestamps)
-    if n <= 1:
-        return 0.0
-    if timestamp_ms <= timestamps[0]:
-        step = timestamps[1] - timestamps[0]
-        return (timestamp_ms - timestamps[0]) / step if step else 0.0
-    if timestamp_ms >= timestamps[-1]:
-        step = timestamps[-1] - timestamps[-2]
-        return (n - 1) + (timestamp_ms - timestamps[-1]) / step if step else float(n - 1)
-    idx = bisect_right(timestamps, timestamp_ms) - 1
-    span = timestamps[idx + 1] - timestamps[idx]
-    return idx + (timestamp_ms - timestamps[idx]) / span if span else float(idx)
-
-
-def _index_to_timestamp(x: float, timestamps: list[int]) -> int:
-    # Map a fractional bar index back to a timestamp, extrapolating with the
-    # edge bar spacing past either end so positions in the empty future space
-    # get a synthetic timestamp instead of being clamped to the last bar.
-    n = len(timestamps)
-    if n == 0:
-        return 0
-    if n == 1:
-        return timestamps[0]
-    if x <= 0.0:
-        step = timestamps[1] - timestamps[0]
-        return round(timestamps[0] + step * x)
-    if x >= n - 1:
-        step = timestamps[-1] - timestamps[-2]
-        return round(timestamps[-1] + step * (x - (n - 1)))
-    lower = int(x)
-    base = timestamps[lower]
-    step = timestamps[lower + 1] - base
-    return round(base + step * (x - lower))
-
-
-def _choice_value(value: Any) -> str:
-    if isinstance(value, ChoiceParam):
-        return value.value
-    return str(value)
-
-
-def _float_value(value: Any) -> float:
-    if isinstance(value, FloatParam):
-        return value.value
-    return float(value)

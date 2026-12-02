@@ -278,7 +278,7 @@ from data.models import (
 )
 from data.calendar import (
     bars_for_n_days,           # bars_for_n_days(days, timeframe, hours=None) -> int
-    timestamp_ms_to_bar_index, # timestamp_ms_to_bar_index(ts_ms, series) -> int
+    timestamp_ms_to_bar_index, # timestamp_ms_to_bar_index(ts_ms, bar_timestamps_ms) -> int
 )
 from data.session import daily_bar_date, daily_date_start, intraday_session_dates
 from data.trading_hours import US_EQUITY, TradingHours

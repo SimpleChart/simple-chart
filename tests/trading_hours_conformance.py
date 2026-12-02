@@ -118,7 +118,9 @@ def check_trading_hours(
                 problems.append(f"{label} timestamps not strictly increasing at {ts_utc.isoformat()}")
             prev = ts_utc
 
-    closed_set, daily_list, daily_dates = set(facts.closed_dates), list(daily), []
+    closed_set = set(facts.closed_dates)
+    daily_list = list(daily)
+    daily_dates: list[date] = []
     for bar in daily_list:
         day = daily_bar_date(bar.timestamp, hours)
         if not _is_valid_midnight(bar.timestamp, day, hours):

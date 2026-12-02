@@ -8,8 +8,11 @@ from typing import Any, cast
 
 import pytest
 
+import app.chart_workers as chart_workers_module
 import app.controller as controller_module
-from app.controller import MainWindow, _FetchWorker
+from app.chart_workers import FetchWorker as _FetchWorker
+from app.controller import MainWindow
+from data import bar_sync
 from data.provider.spec import CredentialField
 from data.provider.registry import ProviderRegistry
 from data.aggregator import Aggregator
@@ -24,7 +27,6 @@ from provider_support import alpaca_paper_connection, startup_registry
 from data.provider.credentials import CredentialStore, ProviderCredentials
 
 
-pytestmark = pytest.mark.usefixtures("isolated_credentials")
 
 def _window(
     provider_registry: ProviderRegistry,
@@ -380,7 +382,7 @@ def test_chart_worker_owns_resources_and_is_retained_until_thread_finishes(
         cache_thread_ids.append(threading.get_ident())
         return real_cache(db_path, registry=registry)
 
-    monkeypatch.setattr(controller_module.ProviderRegistry, "create_provider", staticmethod(create_test_provider))
+    monkeypatch.setattr(ProviderRegistry, "create_provider", staticmethod(create_test_provider))
     monkeypatch.setattr(controller_module, "Cache", create_test_cache)
     production_cleanup = window._on_chart_thread_finished
 
@@ -456,7 +458,7 @@ def test_cancelled_chart_worker_before_run_emits_only_completion(
         calls.append("create")
         raise AssertionError("cancelled worker created a provider")
 
-    monkeypatch.setattr(controller_module.ProviderRegistry, "create_provider", staticmethod(unexpected_provider))
+    monkeypatch.setattr(ProviderRegistry, "create_provider", staticmethod(unexpected_provider))
     worker = _FetchWorker(
         window._db_path,
         window._credential_store,
@@ -532,7 +534,7 @@ def test_cancel_during_provider_call_persists_range_then_skips_next_call(
             return [Timeframe.MIN5, Timeframe.DAILY]
 
     monkeypatch.setattr(
-        controller_module.ProviderRegistry,
+        ProviderRegistry,
         "create_provider",
         staticmethod(lambda _connection, _store: BlockingProvider()),
     )
@@ -632,8 +634,8 @@ def test_cancel_before_synthesized_materialization_keeps_native_cache_only(
     )
     namespace = "test-provider"
     with Cache(str(tmp_path / "cancel-synth.db"), registry=startup_registry()) as cache:
-        with pytest.raises(controller_module._ChartLoadCancelled):
-            controller_module._fetch_synthesized_series(
+        with pytest.raises(bar_sync.SyncCancelled):
+            bar_sync.fetch_synthesized_series(
                 aggregator,
                 cache,
                 namespace,
@@ -730,8 +732,8 @@ def test_cancel_after_synthesis_preserves_existing_materialized_cache(
             target_coverage_start,
             target_coverage_end,
         )
-        with pytest.raises(controller_module._ChartLoadCancelled):
-            controller_module._fetch_synthesized_series(
+        with pytest.raises(bar_sync.SyncCancelled):
+            bar_sync.fetch_synthesized_series(
                 aggregator,
                 cache,
                 namespace,
@@ -805,8 +807,8 @@ def test_cancel_between_tail_refresh_and_head_extension_skips_head(
             coverage_start_ms,
             coverage_end_ms,
         )
-        with pytest.raises(controller_module._ChartLoadCancelled):
-            controller_module._fetch_and_cache_bars(
+        with pytest.raises(bar_sync.SyncCancelled):
+            bar_sync.fetch_and_cache_bars(
                 aggregator,
                 cache,
                 namespace,
@@ -892,7 +894,8 @@ def test_fetch_worker_uses_completed_boundaries_for_repeat_load(
         return EmptyProvider()
 
     monkeypatch.setattr(controller_module, "datetime", FixedDateTime)
-    monkeypatch.setattr(controller_module.ProviderRegistry, "create_provider", staticmethod(create_test_provider))
+    monkeypatch.setattr(chart_workers_module, "datetime", FixedDateTime)
+    monkeypatch.setattr(ProviderRegistry, "create_provider", staticmethod(create_test_provider))
     request = window._make_chart_load_request(
         "AAPL",
         Timeframe.MIN5,
@@ -981,7 +984,8 @@ def test_fetch_worker_uses_complete_premarket_equity_cache(
         return NoCallProvider()
 
     monkeypatch.setattr(controller_module, "datetime", FixedDateTime)
-    monkeypatch.setattr(controller_module.ProviderRegistry, "create_provider", staticmethod(create_test_provider))
+    monkeypatch.setattr(chart_workers_module, "datetime", FixedDateTime)
+    monkeypatch.setattr(ProviderRegistry, "create_provider", staticmethod(create_test_provider))
     request = window._make_chart_load_request(
         "AAPL",
         Timeframe.MIN5,
@@ -1089,7 +1093,8 @@ def test_fetch_worker_repairs_stale_premarket_equity_cache(
         return RepairProvider()
 
     monkeypatch.setattr(controller_module, "datetime", FixedDateTime)
-    monkeypatch.setattr(controller_module.ProviderRegistry, "create_provider", staticmethod(create_test_provider))
+    monkeypatch.setattr(chart_workers_module, "datetime", FixedDateTime)
+    monkeypatch.setattr(ProviderRegistry, "create_provider", staticmethod(create_test_provider))
     request = window._make_chart_load_request(
         "AAPL",
         Timeframe.MIN5,
@@ -1197,6 +1202,7 @@ def test_real_alpaca_factory_worker_materializes_65m_from_cached_5m(
         raise AssertionError("complete native cache called Alpaca history")
 
     monkeypatch.setattr(controller_module, "datetime", FixedDateTime)
+    monkeypatch.setattr(chart_workers_module, "datetime", FixedDateTime)
     monkeypatch.setattr(AlpacaProvider, "fetch_bars", unexpected_fetch)
     connection = alpaca_paper_connection()
     request = window._make_chart_load_request(
@@ -1315,7 +1321,7 @@ def test_two_real_workers_do_not_block_latest_debounced_request(
     ) -> DataProvider:
         return CoordinatedProvider()
 
-    monkeypatch.setattr(controller_module.ProviderRegistry, "create_provider", staticmethod(create_test_provider))
+    monkeypatch.setattr(ProviderRegistry, "create_provider", staticmethod(create_test_provider))
     production_done = window._on_chart_fetch_done
     production_error = window._on_chart_fetch_error
 
@@ -1479,7 +1485,7 @@ def test_real_alpaca_factory_and_cache_support_two_chart_workers(
     monkeypatch.setattr(AlpacaProvider, "fetch_bars", fetch_test_bars)
     monkeypatch.setattr(window, "_on_chart_fetch_done", record_worker_success)
     monkeypatch.setattr(window, "_on_chart_fetch_error", record_worker_error)
-    window._credential_store = SyntheticCredentialStore()
+    window._provider_session.credential_store = SyntheticCredentialStore()
     connection = alpaca_paper_connection()
     window._router.selected_route = DataRoute(Aggregator(DataProvider()), connection, provider_registry)
     requests = [

@@ -14,6 +14,7 @@ from pytestqt.qtbot import QtBot
 
 from app import controller
 from app.controller import MainWindow
+from data import history_policy
 from app.extension_config import ExtensionConfigDialog
 from chart.window import INITIAL_VISIBLE_BARS
 from data.models import Bar, OHLCVSeries, Timeframe
@@ -21,7 +22,7 @@ from indicators.sma import BarsSMAIndicator
 from simplechart.api import HorizontalSegmentRender, SeriesRender
 from simplechart.extensions import _registry
 from test_basis_change import (
-    _AdjustedSource, _SYMBOL, _isolated_finplot_windows, _settled, _show, _window,  # noqa: F401
+    _AdjustedSource, _SYMBOL, _settled, _show, _window,
 )
 from test_day_based_indicators_integration import _capture_plots, _price_bar
 from test_duplicate_line_guard import messages as duplicate_messages  # noqa: F401 (fixture)
@@ -56,7 +57,7 @@ class _LowercaseLabel(BarsSMAIndicator):
 @pytest.fixture
 def window(qtbot: QtBot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> MainWindow:
     defaults = controller.INITIAL_EXTENSIONS
-    monkeypatch.setattr(controller, "_DEFAULT_LOOKBACK_DAYS", 65)
+    monkeypatch.setattr(history_policy, "DEFAULT_LOOKBACK_DAYS", 65)
     window = _window(qtbot, tmp_path / "chart.db", monkeypatch, _AdjustedSource(None))
     monkeypatch.setattr(controller, "INITIAL_EXTENSIONS", defaults)
     return window

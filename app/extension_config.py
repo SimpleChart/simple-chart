@@ -42,7 +42,7 @@ from PyQt6.QtWidgets import (
 )
 
 from app.dialogs import build_dialog_content
-from app.theme import active_colors
+from app.theme import active_colors, contrast_text
 from simplechart.api import ChoiceParam, FloatParam
 
 _SESSION_PERSISTENCE_KEY = "persist_across_sessions"
@@ -82,7 +82,7 @@ class ColorButton(QPushButton):
         self.setToolTip("Click to open color picker")
         self.setStyleSheet(
             f"background-color: {self._color}; "
-            f"color: {'#000000' if _is_light(self._color) else '#ffffff'}; "
+            f"color: {contrast_text(self._color)}; "
             f"border: 2px solid {active_colors()['swatch_border']}; "
             f"border-radius: 3px; "
             f"padding: 4px 10px; "
@@ -193,7 +193,7 @@ class ExtensionConfigDialog(QDialog):
             persist_widget.toggled.connect(self._sync_age_off_enabled)
         self._sync_age_off_enabled()
 
-    def _sync_age_off_enabled(self, checked: bool | None = None) -> None:
+    def _sync_age_off_enabled(self, _checked: bool | None = None) -> None:
         persist_widget = self._widgets.get(_SESSION_PERSISTENCE_KEY)
         age_off_widget = self._widgets.get(_AGE_OFF_KEY)
         if isinstance(persist_widget, QCheckBox) and age_off_widget is not None:
@@ -258,37 +258,13 @@ class ExtensionConfigDialog(QDialog):
             assert isinstance(original, ChoiceParam)
             return ChoiceParam(widget.currentText(), original.options)
         if isinstance(widget, QLineEdit):
-            text = widget.text()
-            # Preserve the original type if possible.
-            if isinstance(original, int):
-                try:
-                    return int(text)
-                except ValueError:
-                    return original
-            if isinstance(original, float):
-                try:
-                    return float(text)
-                except ValueError:
-                    return original
-            return text
+            return widget.text()
         return original
 
     @staticmethod
     def _format_label(key: str) -> str:
         """Convert a snake_case key to a Title Case label."""
         return key.replace("_", " ").title()
-
-
-def _is_light(hex_color: str) -> bool:
-    """
-    Return True if the color is light enough that black text is readable
-    on it. Used to choose button text color.
-    """
-    hex_color = hex_color.lstrip("#")
-    r, g, b = int(hex_color[0:2], 16), int(hex_color[2:4], 16), int(hex_color[4:6], 16)
-    # Standard relative luminance formula.
-    luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255
-    return luminance > 0.5
 
 
 def _has_session_lifecycle(params: dict[str, Any]) -> bool:

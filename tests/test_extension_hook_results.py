@@ -16,6 +16,7 @@ from pytestqt.qtbot import QtBot
 
 from app.controller import MainWindow
 from app.extension_config import ExtensionConfigDialog
+from app.extension_presenter import drawing_tool_entries
 from app.state import ChartExtensionState
 from chart.legend import DrawingToolPalette
 from data.models import Timeframe
@@ -82,12 +83,12 @@ from test_plugin_isolation_window import (
 def _add(scene: _Scene) -> None:
     _menu_picks(scene.monkeypatch, _FAULT_LABEL)
     _config_dialog_answers(scene.monkeypatch, ExtensionConfigDialog.DialogCode.Accepted)
-    scene.window._on_add_extension()
+    scene.window._extensions.on_add_extension()
 
 
 def _toolbar(scene: _Scene) -> None:
     # Build the real palette with the same entries MainWindow supplies at startup.
-    palette = DrawingToolPalette(scene.window._drawing_tool_entries(), lambda name: None, scene.window)
+    palette = DrawingToolPalette(drawing_tool_entries(), lambda name: None, scene.window)
     palette.deleteLater()
 
 
@@ -322,7 +323,7 @@ def _verify_case(app: QApplication, scene: _Scene, case: _ResultCase, patch: Mon
         assert window._extension_runtime.drag_active, case.key
     if window._extension_runtime.drag_active:
         assert window._extension_runtime._drag_state is window._state.get_extension(_HEALTHY)
-        _drive(app, window._on_drag_cancel)
+        _drive(app, window._extensions.on_drag_cancel)
     _assert_cleared(scene)
     if case.key in {
         "defaults_color", "defaults_float", "defaults_choice", "defaults_huge_int", "configure_color",
@@ -337,7 +338,7 @@ def _verify_case(app: QApplication, scene: _Scene, case: _ResultCase, patch: Mon
     _drive(app, lambda: case.trigger(scene))
     if window._extension_runtime.drag_active:
         assert window._extension_runtime._drag_state is window._state.get_extension(_HEALTHY)
-        _drive(app, window._on_drag_cancel)
+        _drive(app, window._extensions.on_drag_cancel)
     healthy_actions = scene.healthy.CALLS.count("apply_action")
     _drive(app, lambda: _healthy_context_action(scene))
     assert scene.healthy.CALLS.count("apply_action") == healthy_actions + 1, case.key
@@ -375,7 +376,7 @@ def _valid_results(app: QApplication, scene: _Scene, patch: MonkeyPatch) -> None
         ))
         _drive(app, lambda: _drag_start(scene))
         assert window._extension_runtime._drag_state is window._state.get_extension(_FAULT)
-        _drive(app, window._on_drag_cancel)
+        _drive(app, window._extensions.on_drag_cancel)
 
     patch.setattr(scene.fault.FaultExtension, "context_actions", lambda *args: iter([
         ChartExtensionAction(_Names.FAULT, "act", _FAULT_LABEL + " action"),
@@ -386,7 +387,7 @@ def _valid_results(app: QApplication, scene: _Scene, patch: MonkeyPatch) -> None
 
     patch.setattr(scene.fault.FaultExtension, "add_mode", lambda *args: "dialog")
     offered = _menu_picks(patch, None)
-    _drive(app, window._on_add_extension)
+    _drive(app, window._extensions.on_add_extension)
     assert _FAULT_LABEL in offered
     patch.setattr(scene.fault.FaultExtension, "toggles_series_independently", lambda *args: np.bool_(True))
     _drive(app, lambda: _toggle(scene))
@@ -397,7 +398,7 @@ def _valid_results(app: QApplication, scene: _Scene, patch: MonkeyPatch) -> None
     patch.setattr(scene.fault.FaultExtension, "toolbar_icon", lambda *args: ToolIconSpec(
         iter([line]),  # type: ignore[arg-type]
     ))
-    entries = window._drawing_tool_entries()
+    entries = drawing_tool_entries()
     assert (_FAULT, _FAULT_LABEL, ToolIconSpec((line,))) in entries
     _drive(app, lambda: _toolbar(scene))
     assert not _notice_dialogs(window)

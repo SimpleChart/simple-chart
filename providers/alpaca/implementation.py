@@ -25,9 +25,9 @@ from requests.exceptions import (  # type: ignore[import-untyped]
 from data.errors import http_status
 from data.models import Bar, Level1Quote, MarketSnapshot, Timeframe
 from data.provider.base import (
-    MissingMarketDataSnapshotError,
     DataProvider,
     MarketDataEntitlementError,
+    MissingMarketDataSnapshotError,
     ProviderCredentialsMalformedError,
     ProviderCredentialsRejectedError,
     ProviderRateLimitedError,
@@ -35,6 +35,8 @@ from data.provider.base import (
     RequestCancelledError,
     UnsupportedTimeframeError,
     background_request_cancellation,
+    price_change_fields as _change_fields,
+    unique_symbols as _unique_symbols,
 )
 from data.session import is_regular_session_timestamp as _is_regular_session
 from providers.alpaca import MarketDataFeed
@@ -445,17 +447,6 @@ def _entitlement_error(
     )
 
 
-def _unique_symbols(symbols: list[str]) -> list[str]:
-    seen: set[str] = set()
-    normalized: list[str] = []
-    for symbol in symbols:
-        value = symbol.strip().upper()
-        if value and value not in seen:
-            seen.add(value)
-            normalized.append(value)
-    return normalized
-
-
 def _to_bar(bar: _AlpacaBar) -> Bar:
     values = (bar.open, bar.high, bar.low, bar.close, bar.volume)
     if not all(math.isfinite(value) for value in values):
@@ -546,16 +537,3 @@ def _last_price_and_timestamp(
 
 def _bar_close(bar: _AlpacaBar | None) -> float | None:
     return None if bar is None else float(bar.close)
-
-
-def _change_fields(
-    last_price: float | None,
-    previous_close: float | None,
-) -> tuple[float | None, float | None]:
-    if last_price is None or previous_close is None:
-        return None, None
-    change = last_price - previous_close
-    change_percent = None
-    if previous_close != 0.0:
-        change_percent = change / previous_close * 100.0
-    return change, change_percent

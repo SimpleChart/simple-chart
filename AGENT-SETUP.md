@@ -69,9 +69,16 @@ The normal install is sufficient for plain `.py` user plugins dropped into
 - `docs/skills/interactive-indicator.md` — step-by-step skill file for
   interactive indicators (drag handles, context actions, persistent state)
 - `docs/skills/drawing-tool.md` — step-by-step skill file for toolbar drawing
-  tools such as vertical lines and Fibonacci retracements
+  tools (horizontal/vertical/trend lines, poly-line, Fibonacci retracement,
+  erase)
+- `docs/skills/data-provider.md` — step-by-step skill file for adding or
+  modifying project data providers
+- `scripts/build_compiled.py` — compiles mypyc indicator kernels listed in
+  `pyproject.toml`
 - `scripts/install_linux_desktop.py` — optional Linux desktop integration that
   writes the installed launcher with the active environment's `simplechart`
   path
+- `scripts/install_macos_app.py` — creates the macOS desktop `.app` launcher
+- `scripts/create_shortcut.ps1` — creates the Windows desktop shortcut
 - `io.simplechart.SimpleChart.desktop` — generic desktop entry used by the
   Linux install helper

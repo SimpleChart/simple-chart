@@ -1,3 +1,4 @@
+from dataclasses import replace
 from typing import Any
 
 from indicators.five_day_marker.models import FiveDayMarkerSettings
@@ -33,7 +34,7 @@ class FiveDayMarkerStore:
             STORE_KEY,
             symbol,
             _SORT_KEY,
-            _settings_payload(_default_settings(symbol)),
+            _params_from_settings(_default_settings(symbol)),
         )
         self._settings = _record_to_settings(record)
 
@@ -72,14 +73,14 @@ class FiveDayMarkerStore:
         if symbol is None:
             return
         current = self._settings or _default_settings(symbol)
-        updated = FiveDayMarkerSettings(
+        updated = replace(
+            current,
             symbol=symbol,
             enabled=True,
             color=str(payload["color"]),
             line_width=float(payload["line_width"]),
             line_style=str(payload["line_style"]),
             visible=bool(payload["visible"]),
-            record_id=current.record_id,
         )
         self._settings = self._persist(updated)
         self.prepare_active_extensions()
@@ -87,21 +88,13 @@ class FiveDayMarkerStore:
     def _disable(self) -> None:
         if self._settings is None:
             return
-        updated = FiveDayMarkerSettings(
-            symbol=self._settings.symbol,
-            enabled=False,
-            color=self._settings.color,
-            line_width=self._settings.line_width,
-            line_style=self._settings.line_style,
-            visible=False,
-            record_id=self._settings.record_id,
-        )
+        updated = replace(self._settings, enabled=False, visible=False)
         self._settings = self._persist(updated)
         self._context.remove_series_visibility(MARKER_KEY, MARKER_KEY)
         self._context.remove_extension_state(MARKER_KEY)
 
     def _persist(self, settings: FiveDayMarkerSettings) -> FiveDayMarkerSettings:
-        payload = _settings_payload(settings)
+        payload = _params_from_settings(settings)
         if settings.record_id is None:
             record = self._context.put_extension_record(
                 STORE_KEY,
@@ -126,16 +119,6 @@ def _default_settings(symbol: str) -> FiveDayMarkerSettings:
 
 
 def _params_from_settings(settings: FiveDayMarkerSettings) -> dict[str, Any]:
-    return {
-        "enabled": settings.enabled,
-        "color": settings.color,
-        "line_width": settings.line_width,
-        "line_style": settings.line_style,
-        "visible": settings.visible,
-    }
-
-
-def _settings_payload(settings: FiveDayMarkerSettings) -> dict[str, Any]:
     return {
         "enabled": settings.enabled,
         "color": settings.color,

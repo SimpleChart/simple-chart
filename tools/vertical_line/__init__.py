@@ -1,8 +1,3 @@
-from bisect import bisect_left
-
-from tools._line import LineTool
-from tools.vertical_line.models import VerticalLineRecord, VerticalLineShape
-from tools.vertical_line.session_store import VerticalLineStore
 from simplechart.api import (
     ChartEvent,
     ChartExtensionRender,
@@ -14,6 +9,10 @@ from simplechart.api import (
     register_store_handler,
     series_arrays,
 )
+from tools._common import nearest_timestamp_index
+from tools._line import LineTool
+from tools.vertical_line.models import VerticalLineRecord, VerticalLineShape
+from tools.vertical_line.session_store import VerticalLineStore
 
 _DEFAULT_AGE_OFF_DAYS = 60.0
 _HIT_BUFFER = 0.55
@@ -45,7 +44,7 @@ class VerticalLineIndicator(VerticalLineShape, LineTool[VerticalLineRecord]):
         record: VerticalLineRecord,
         series: OHLCVSeries,
     ) -> None:
-        x_index = _timestamp_to_nearest_index(record.timestamp_ms, _series_timestamps(series))
+        x_index = nearest_timestamp_index(record.timestamp_ms, series_arrays(series).timestamps_ms)
         if x_index is None:
             return
         render.vertical_lines.append(
@@ -60,32 +59,10 @@ class VerticalLineIndicator(VerticalLineShape, LineTool[VerticalLineRecord]):
         )
 
     def _hit(self, event: ChartEvent, record: VerticalLineRecord, series: OHLCVSeries) -> bool:
-        x_index = _timestamp_to_nearest_index(record.timestamp_ms, _series_timestamps(series))
+        x_index = nearest_timestamp_index(record.timestamp_ms, series_arrays(series).timestamps_ms)
         if x_index is None:
             return False
         return abs(event.x - float(x_index)) <= _HIT_BUFFER
-
-
-def _series_timestamps(series: OHLCVSeries) -> list[int]:
-    timestamps: list[int] = series_arrays(series).timestamps_ms.tolist()
-    return timestamps
-
-
-def _timestamp_to_nearest_index(
-    timestamp_ms: int,
-    timestamps: list[int],
-) -> int | None:
-    if not timestamps:
-        return None
-    idx = bisect_left(timestamps, timestamp_ms)
-    candidates: list[int] = []
-    if idx < len(timestamps):
-        candidates.append(idx)
-    if idx > 0:
-        candidates.append(idx - 1)
-    if not candidates:
-        return None
-    return min(candidates, key=lambda candidate: abs(timestamps[candidate] - timestamp_ms))
 
 
 register_extension(VerticalLineIndicator)

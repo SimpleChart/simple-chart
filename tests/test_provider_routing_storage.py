@@ -67,6 +67,9 @@ def test_dialog_retains_inputs_until_success_or_cancel(
     class Store:
         unavailable = True
 
+        def get(self, connection_id: str) -> ProviderCredentials | None:
+            return None
+
         def read(
             self, connection_id: str, fields: tuple[CredentialField, ...], display_name: str,
         ) -> ProviderCredentials | None:

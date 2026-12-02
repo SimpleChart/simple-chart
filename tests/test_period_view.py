@@ -15,7 +15,7 @@ def _bar(stamp: datetime, close: float) -> Bar:
 
 
 def _mean(rows: np.ndarray) -> np.ndarray:
-    return rows.mean(axis=1)
+    return np.asarray(rows.mean(axis=1), dtype=float)
 
 
 def test_empty_view_and_smoothing() -> None:
@@ -85,7 +85,7 @@ def test_rolling_preserves_order_across_chunk_boundaries() -> None:
     def mean(rows: np.ndarray) -> np.ndarray:
         assert rows.ndim == 2 and rows.shape[1] == 7
         chunks.append(len(rows))
-        return rows.mean(axis=1)
+        return np.asarray(rows.mean(axis=1), dtype=float)
 
     np.testing.assert_array_equal(
         view.rolling(7, mean), np.r_[np.full(6, np.nan), close[6:] - 3],

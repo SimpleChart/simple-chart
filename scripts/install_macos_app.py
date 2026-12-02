@@ -37,7 +37,7 @@ def _write_icon(source: Path, destination: Path) -> None:
         buffer.open(QIODevice.OpenModeFlag.WriteOnly)
         if not image.save(buffer, "PNG"):
             raise OSError("App icon could not be encoded.")
-        png = bytes(buffer.data())
+        png = buffer.data().data()
         chunks.extend(kind + struct.pack(">I", len(png) + 8) + png)
     _write_if_changed(destination, b"icns" + struct.pack(">I", len(chunks) + 8) + chunks)
 

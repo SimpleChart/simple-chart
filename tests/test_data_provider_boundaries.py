@@ -77,7 +77,7 @@ def test_discovered_provider_conformance(package: str, monkeypatch: pytest.Monke
                         {"content": {"title": "Naive", "pubDate": "2026-01-05T10:00:00"}},
                     ]
 
-                monkeypatch.setattr(implementation.yf.Ticker, "get_news", get_news)
+                monkeypatch.setattr(getattr(implementation, "yf").Ticker, "get_news", get_news)
             else:
                 pytest.fail(f"Missing offline news fixture for {package}")
             articles = provider.fetch_news("ACME")
@@ -167,7 +167,7 @@ def test_application_has_no_provider_imports_or_literals() -> None:
             elif isinstance(node, ast.ImportFrom) and node.module:
                 imports = (node.module,)
             if any(name.split(".")[0] in {"providers", "alpaca", "yfinance"} for name in imports):
-                violations.append(f"{relative}:{node.lineno}: provider import")
+                violations.append(f"{relative}:{getattr(node, 'lineno', 0)}: provider import")
             if isinstance(node, ast.Constant) and isinstance(node.value, str) and _SOURCE_NAME.search(node.value):
                 violations.append(f"{relative}:{node.lineno}: provider name in string")
 
