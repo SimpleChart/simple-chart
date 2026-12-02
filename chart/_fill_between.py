@@ -1,14 +1,14 @@
 from collections.abc import Iterator
 from math import ceil, floor
-from typing import cast
+from typing import Protocol, cast
 
-import finplot as fplt
 import numpy as np
 import pyqtgraph as pg
 from PyQt6.QtCore import QRectF, Qt
 from PyQt6.QtGui import QColor, QPainter, QPainterPath
 from PyQt6.QtWidgets import QGraphicsItem, QStyleOptionGraphicsItem, QWidget
 
+from chart._items import YScale
 from simplechart.api import FillBetweenRender
 
 # Limit Qt's raster work on paths with many disjoint subpaths. A contiguous
@@ -16,9 +16,17 @@ from simplechart.api import FillBetweenRender
 _RUNS_PER_PATH = 96
 
 
+class _FillViewBoxLike(Protocol):
+    sigRangeChanged: object
+    x_indexed: bool
+    yscale: YScale
+
+    def viewRect(self) -> QRectF: ...
+
+
 class FillBetweenItem(QGraphicsItem):
     def __init__(
-        self, viewbox: fplt.FinViewBox, fill: FillBetweenRender, times: np.ndarray | None,
+        self, viewbox: _FillViewBoxLike, fill: FillBetweenRender, times: np.ndarray | None,
     ) -> None:
         super().__init__()
         self._viewbox = viewbox
@@ -29,12 +37,12 @@ class FillBetweenItem(QGraphicsItem):
         self._paths: list[tuple[QColor, QPainterPath]] = []
         self.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
         self.set_fill(fill, times)
-        viewbox.sigRangeChanged.connect(self._view_changed)
+        viewbox.sigRangeChanged.connect(self._view_changed)  # type: ignore[attr-defined]
         self._view_changed()
 
     def disconnect_view(self) -> None:
         try:
-            self._viewbox.sigRangeChanged.disconnect(self._view_changed)
+            self._viewbox.sigRangeChanged.disconnect(self._view_changed)  # type: ignore[attr-defined]
         except (TypeError, RuntimeError):
             pass
 
@@ -112,7 +120,7 @@ class FillBetweenItem(QGraphicsItem):
         cache_key = (start, stop, times is None, scale.scaletype, scale.scalef)
         if cache_key != self._cache_key:
             xs = np.arange(start, stop, dtype=float) if times is None else times[start:stop]
-            # finplot's inverse transform can mutate the argument when scaling.
+            # Copy slices into float arrays before applying the y-scale transform.
             with np.errstate(divide="ignore", invalid="ignore"):
                 first = scale.invxform(np.array(fill.first[start:stop], dtype=float))
                 second = scale.invxform(np.array(fill.second[start:stop], dtype=float))

@@ -880,6 +880,21 @@ class MainWindow(QMainWindow):
         self._on_fetch_done(series, history_complete=False)
         self._record_render_steps(request)
 
+    def _price_view_exposes_left_gap(self) -> bool:
+        """
+        True when the user has panned or zoomed near/past the oldest loaded bar
+        (x = 0), so arriving backfill chunks should merge right away.
+        """
+        price_vb: Any = self._chart.plot_manager.price_viewbox()
+        rect = price_vb.viewRect()
+        if float(rect.width()) <= 0:
+            return False
+        left = float(rect.left())
+        if left < -1.0:
+            return True
+        init_x0 = float(getattr(price_vb, "init_x0", 0.0))
+        return init_x0 > 20.0 and left < 20.0
+
     def _on_chart_history_progress(
         self, request: ChartLoadRequest, earliest_ms: int,
     ) -> None:
@@ -890,7 +905,10 @@ class MainWindow(QMainWindow):
             return
         self._history_progress_ms = earliest_ms
         pending_ms = self._extension_runtime.pending_history_start_ms
-        if pending_ms is not None and earliest_ms <= pending_ms:
+        if (
+            (pending_ms is not None and earliest_ms <= pending_ms)
+            or self._price_view_exposes_left_gap()
+        ):
             self._schedule_history_refresh()
 
     def _schedule_history_refresh(self) -> None:
@@ -1128,6 +1146,14 @@ class MainWindow(QMainWindow):
             self._on_older_history_wanted(bars_wanted)
 
     def _on_older_history_wanted(self, bars_wanted: int) -> None:
+        if (
+            self._partial_history_request is not None
+            and self._partial_history_request == self._current_chart_request
+            and self._history_progress_ms is not None
+            and self._price_view_exposes_left_gap()
+        ):
+            self._schedule_history_refresh()
+            return
         settled = self._settled_chart()
         if settled is None or self._older_history_stopped == settled[0]:
             return

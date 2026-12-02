@@ -1,7 +1,7 @@
 """
 chart/window.py
 
-The chart widget — the finplot area plus the legend strip.
+The chart widget — the native pyqtgraph plot area plus the legend strip.
 
 This is a QWidget (not QMainWindow) containing everything visual that
 is specific to the chart: candlesticks, volume, extension lines, and
@@ -18,31 +18,31 @@ Layout:
     ├─────────────────────────────────────┤
     │  Volume panel                        │
     └─────────────────────────────────────┘
-
-finplot integration:
-    finplot.create_plot_widget(master, rows=N) requires a
-    pyqtgraph.GraphicsLayoutWidget as its master. finplot attaches all
-    axes directly to that widget. We create the GraphicsLayoutWidget,
-    pass it as master, and embed it in our QVBoxLayout. The price/volume
-    height ratio is set via pyqtgraph's row stretch factors.
 """
+
+from __future__ import annotations
 
 import math
 from collections.abc import Callable
-from typing import Any, cast
+from typing import Any
 
-import finplot as fplt
 import pyqtgraph as pg
 from PyQt6.QtCore import Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QKeyEvent, QKeySequence, QShortcut
 from PyQt6.QtWidgets import QVBoxLayout, QWidget
 
+from chart._crosshair import CrosshairCoordinator
 from chart.interactions import ChartInteractions
 from chart.legend import ChartLegend
-from chart.panel import ExtensionPanelSlot, Panel, PanelType
+from chart.panel import ChartPlotItem, ExtensionPanelSlot, Panel, PanelType
 from chart.plot_manager import PlotManager
 from chart.styles import ChartColors
-from chart.viewport import install_extension_panel_behavior, install_time_label_conversion, install_viewport_behavior, reset_viewports, sync_x_axis_labels
+from chart.viewport import (
+    install_extension_panel_behavior,
+    install_viewport_behavior,
+    reset_viewports,
+    sync_x_axis_labels,
+)
 from data.errors import UserFacingError
 from simplechart.api import ToolIconSpec
 
@@ -57,21 +57,22 @@ class ExtensionPanelLimitError(UserFacingError, RuntimeError):
     """Every extension panel slot is taken; the user must remove one."""
 
 
-class _FinplotMaster(pg.GraphicsLayoutWidget):  # type: ignore[misc]
+class _ChartMaster(pg.GraphicsLayoutWidget):  # type: ignore[misc]
     """
-    pg.GraphicsLayoutWidget with the .axs property that finplot expects.
+    pg.GraphicsLayoutWidget hosting all vertically stacked ChartPlotItems.
 
-    finplot's FinWindow (its normal standalone window class) defines:
-        @property
-        def axs(self): return [ax for ax in self.ci.items if isinstance(ax, pg.PlotItem)]
-
-    When we embed finplot in our own QWidget we use a plain
-    GraphicsLayoutWidget as the master, which lacks this property.
-    finplot's mouse-move handler accesses master.axs on every cursor
-    movement, so we must provide it.
+    Exposes `.axs` (ordered list of PlotItems) and `_isMouseLeftDrag` for
+    viewport, gesture, and crosshair coordination, plus ASCII symbol-entry
+    forwarding when the user types a ticker directly on the chart.
     """
 
     symbol_entry: Callable[[str], bool] | None = None
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._isMouseLeftDrag = False
+        self.ci.layout.setContentsMargins(0, 0, 0, 0)
+        self.ci.layout.setSpacing(0)
 
     def keyPressEvent(self, event: QKeyEvent | None) -> None:
         if event is not None and self.symbol_entry is not None:
@@ -96,13 +97,10 @@ class ChartWidget(QWidget):
     """
     Self-contained chart area widget.
 
-    The controller constructs this with the legend callbacks, then registers
-    chart-interaction handlers (bar_clicked, etc.) before showing the window.
-
     Public interface used by the controller:
         plot_manager   — draw/update/remove data and extensions
         legend         — add/remove/toggle extension labels
-        interactions   — register click handlers
+        interactions   — register click/drag/hover handlers
     """
 
     # Bars the view wants left of the oldest loaded bar (see
@@ -122,7 +120,7 @@ class ChartWidget(QWidget):
     ) -> None:
         super().__init__(parent)
         self._colors = colors
-        self._setup_finplot()
+        self._setup_plots()
         self._legend = ChartLegend(
             on_toggle=on_toggle,
             on_configure=on_configure,
@@ -136,86 +134,71 @@ class ChartWidget(QWidget):
         self._build_layout()
         self._install_shortcuts()
 
-    def _setup_finplot(self) -> None:
+    def _setup_plots(self) -> None:
         """
-        Initialize finplot and create all five panel axes.
-
-        A pg.GraphicsLayoutWidget is required as the finplot master —
-        it is the Qt widget that finplot attaches axes to. We create it
-        here and embed it in our layout in _build_layout().
-
-        create_plot_widget(master, rows=5) returns five axes:
-          axes[0] — price panel  (stretch 4)
-          axes[1] — volume panel (stretch 1)
-          axes[2–4] — extension panel slots (stretch 0 — invisible until assigned)
-
-        The three extension slots are pre-allocated so they live in the
-        same _FinplotMaster. finplot's x-axis linking discovers axes via
-        master.axs, which only covers axes in the same master widget. If
-        extension panels were created dynamically in a separate widget,
-        they would not be found and would fall out of x-sync after redraws.
+        Create the five vertically stacked native pyqtgraph panels:
+          row 0 — price panel  (stretch 4)
+          row 1 — volume panel (stretch 1)
+          rows 2–4 — extension panel slots (stretch 0, hidden until assigned)
         """
-        # Set finplot globals before create_plot_widget, which calls
-        # pg.setConfigOptions(foreground=..., background=...) internally.
         colors = self._colors
-        fplt.background = colors.background
-        fplt.foreground = colors.foreground  # axis text/ticks
-        fplt.odd_plot_background = colors.odd_plot_background
-        fplt.cross_hair_color = colors.crosshair
-
-        self._master = _FinplotMaster()
-        # Explicitly set master background — pg.setConfigOptions only affects
-        # widgets created after the call, but _master exists already.
+        self._master = _ChartMaster()
         self._master.setBackground(colors.background)
 
-        axes = fplt.create_plot_widget(self._master, rows=5, init_zoom_periods=INITIAL_VISIBLE_BARS)
+        price_ax = ChartPlotItem(
+            self._master,
+            PanelType.PRICE,
+            init_steps=INITIAL_VISIBLE_BARS,
+            colors=colors,
+        )
+        volume_ax = ChartPlotItem(
+            self._master,
+            PanelType.VOLUME,
+            init_steps=INITIAL_VISIBLE_BARS,
+            colors=colors,
+        )
+        extension_axes = [
+            ChartPlotItem(
+                self._master,
+                PanelType.EXTENSION,
+                init_steps=INITIAL_VISIBLE_BARS,
+                colors=colors,
+            )
+            for _ in range(3)
+        ]
 
-        # create_plot_widget returns axes but does NOT add them to the master —
-        # that step belongs to the caller (mirroring what create_plot() does).
+        axes = [price_ax, volume_ax, *extension_axes]
         for ax in axes:
-            self._master.addItem(ax, col=1)
+            self._master.addItem(ax, col=0)
             self._master.nextRow()
 
-        # Price: row 0 (stretch 4), Volume: row 1 (stretch 1).
-        # ChartExtension slots: rows 2–4: stretch 0 prevents proportional growth;
-        # maxHeight 0 enforces the hard cap (stretch alone still allows min-size).
         self._master.ci.layout.setRowStretchFactor(0, 4)
         self._master.ci.layout.setRowStretchFactor(1, 1)
         for row in range(2, 5):
             self._master.ci.layout.setRowStretchFactor(row, 0)
             self._master.ci.layout.setRowMaximumHeight(row, 0.0)
 
-        price_ax  = axes[0]
-        volume_ax = axes[1]
-
-        # Grid lines — very low alpha for a barely-visible reference grid.
         price_ax.showGrid(x=True, y=True, alpha=colors.grid_alpha)
 
-        price_ax.crosshair.infos.append(
-            lambda x, y, xtext, _ytext: (xtext, "%.2f" % y)
-        )
-
         install_viewport_behavior(price_ax, volume_ax)
-        install_time_label_conversion()
+        self._crosshair_coordinator = CrosshairCoordinator(self._master)
 
-        self._price_panel  = Panel(price_ax,  PanelType.PRICE,  ratio=4)
+        self._price_panel = Panel(price_ax, PanelType.PRICE, ratio=4)
         self._volume_panel = Panel(volume_ax, PanelType.VOLUME, ratio=1)
-
         self._extension_slots: list[ExtensionPanelSlot] = [
-            ExtensionPanelSlot(Panel(axes[i + 2], PanelType.EXTENSION, ratio=0))
-            for i in range(3)
+            ExtensionPanelSlot(Panel(ax, PanelType.EXTENSION, ratio=0))
+            for ax in extension_axes
         ]
         self._cancel_cb: Callable[[], None] | None = None
         self._commit_cb: Callable[[], None] | None = None
 
-        # Hide all extension slots — they become visible only when assigned.
         for slot in self._extension_slots:
             slot.panel.ax.hide()
 
         sync_x_axis_labels(self._all_axes())
 
     def _build_layout(self) -> None:
-        """Assemble the legend strip above the finplot master widget."""
+        """Assemble the legend strip above the pyqtgraph master widget."""
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
@@ -231,25 +214,13 @@ class ChartWidget(QWidget):
             self._colors,
         )
         self._interactions = ChartInteractions(self._price_panel.ax, self._master)
-        # Any change of the visible x-range (pan, zoom, wheel, gesture or a
-        # programmatic restore) is checked once it has settled.
-        self._price_viewbox = self._price_panel.ax.vb
+        self._price_viewbox: Any = self._price_panel.ax.vb
         self._older_history_timer = QTimer(self)
         self._older_history_timer.setSingleShot(True)
         self._older_history_timer.setInterval(_OLDER_HISTORY_SETTLE_MS)
         self._older_history_timer.timeout.connect(self._check_older_history)
         self._price_viewbox.sigXRangeChanged.connect(
             lambda *_args: self._older_history_timer.start()
-        )
-        # finplot redraws a candle or volume item's cached picture only while
-        # it overlaps the view; after a large jump (trackpad fling, a range
-        # set in code, an older-history merge) it must be redrawn here.
-        self._stale_picture_timer = QTimer(self)
-        self._stale_picture_timer.setSingleShot(True)
-        self._stale_picture_timer.setInterval(0)
-        self._stale_picture_timer.timeout.connect(self._repaint_stale_pictures)
-        self._price_viewbox.sigXRangeChanged.connect(
-            lambda *_args: self._stale_picture_timer.start()
         )
 
     def _install_shortcuts(self) -> None:
@@ -261,9 +232,6 @@ class ChartWidget(QWidget):
         cancel_drag_shortcut.activated.connect(self._cancel_drag)
         self._cancel_drag_shortcut = cancel_drag_shortcut
 
-        # Enter/Return finishes a multi-point drawing in progress (e.g. poly-line).
-        # Scoped to the chart subtree: a window-wide context would intercept
-        # Enter before focused inputs elsewhere (e.g. the symbol box) see it.
         self._commit_shortcuts = [
             QShortcut(QKeySequence(key), self) for key in ("Return", "Enter")
         ]
@@ -302,29 +270,6 @@ class ChartWidget(QWidget):
             return 0
         return math.ceil(max(0.0, -left) + width)
 
-    def _repaint_stale_pictures(self) -> None:
-        """
-        Redraw each finplot candle or volume item whose cached picture lies
-        entirely outside the visible x-range while bars exist there: Qt would
-        never call its paint() again (what Home/End otherwise repair).
-        """
-        view = self._price_viewbox.viewRect()
-        left, right = float(view.left()), float(view.right())
-        for ax in self._all_axes():
-            for item in list(cast(Any, ax).items):
-                if not isinstance(item, fplt.FinPlotItem) or not item.isVisible():
-                    continue
-                data_bars = item.datasrc.xlen
-                if right < 0 or left > data_bars:
-                    continue  # no bars in view: nothing to draw
-                drawn = item.boundingRect()
-                if item.cachedRect is not None and not (
-                    right < drawn.left() or left > drawn.right()
-                ):
-                    continue
-                fplt._start_visual_update(item)
-                fplt._end_visual_update(item)
-
     def _check_older_history(self) -> None:
         bars_wanted = self.older_history_bars_wanted()
         if bars_wanted > 0:
@@ -332,7 +277,6 @@ class ChartWidget(QWidget):
 
     def reset_viewport(self) -> None:
         reset_viewports(self._price_panel.ax, self._volume_panel.ax)
-        fplt.refresh()
 
     def _cancel_drag(self) -> None:
         if self._interactions.cancel_drag():
@@ -349,13 +293,6 @@ class ChartWidget(QWidget):
         """
         Return the Panel for the given render_target name, allocating a
         slot if needed.
-
-        If a slot is already assigned name, the existing panel is returned
-        unchanged — calling this multiple times for the same name is safe.
-        If no slot is assigned, the first free slot is claimed: its stretch
-        is set to 2 and viewport behavior is installed (once, on first use).
-
-        Raises RuntimeError if all three slots are occupied by other names.
         """
         for slot in self._extension_slots:
             if slot.name == name:
@@ -364,8 +301,6 @@ class ChartWidget(QWidget):
         for i, slot in enumerate(self._extension_slots):
             if slot.name is None:
                 slot.name = name
-                # Lift the hard height cap before setting stretch so the row
-                # can actually grow to its proportional share.
                 self._master.ci.layout.setRowMaximumHeight(i + 2, 10000.0)
                 self._master.ci.layout.setRowStretchFactor(i + 2, 2)
                 slot.panel.ax.show()
@@ -381,14 +316,7 @@ class ChartWidget(QWidget):
         )
 
     def release_extension_panel(self, name: str) -> None:
-        """
-        Release the slot assigned to name, hiding the panel.
-
-        Resets the axis data, collapses the row to zero height, and marks
-        the slot as unoccupied. The viewport behavior patch installed on
-        first use is left in place (it survives axis resets and will be
-        valid if the slot is reused).
-        """
+        """Release the slot assigned to name, hiding the panel."""
         for i, slot in enumerate(self._extension_slots):
             if slot.name == name:
                 slot.panel.ax.reset()
@@ -399,23 +327,6 @@ class ChartWidget(QWidget):
                 sync_x_axis_labels(self._all_axes())
                 return
 
-    def clear_all(self) -> None:
-        """
-        Remove all chart content and release all extension panel slots.
-
-        Called by the controller on symbol load to give a clean slate
-        before drawing new data. Equivalent to clearing price, volume, and
-        all extension panels simultaneously.
-        """
-        self._plot_manager.clear_all()
-        for slot in self._extension_slots:
-            if slot.name is not None:
-                self.release_extension_panel(slot.name)
-
-    def _commit_drawing(self) -> None:
-        if self._commit_cb is not None:
-            self._commit_cb()
-
     def on_cancel(self, callback: Callable[[], None]) -> None:
         self._cancel_cb = callback
 
@@ -424,3 +335,12 @@ class ChartWidget(QWidget):
 
     def on_symbol_entry(self, callback: Callable[[str], bool]) -> None:
         self._master.symbol_entry = callback
+
+    def _commit_drawing(self) -> None:
+        if self._commit_cb is not None:
+            self._commit_cb()
+
+    def clear_all(self) -> None:
+        """Clear all plot data and legend entries when switching symbols."""
+        self._plot_manager.clear_all()
+        self._legend.clear_all()

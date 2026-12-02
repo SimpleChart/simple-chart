@@ -3,7 +3,6 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
 
-import finplot as fplt
 import numpy as np
 import pytest
 from pytestqt.qtbot import QtBot
@@ -12,6 +11,7 @@ from app.controller import MainWindow
 from app.extension_presenter import ExtensionPresenter
 from app.extension_runtime import ChartExtensionRenderPass
 from app.state import ChartExtensionState
+from chart._items import CandlestickItem
 from chart.panel import Panel, PanelType
 from chart.plot_manager import PlotManager
 from data.models import Bar, OHLCVSeries, Timeframe
@@ -40,9 +40,6 @@ def test_main_window_renders_hollow_red_candle(
     def skip_startup_request(_window: MainWindow) -> None:
         pass
 
-    monkeypatch.setattr(fplt, "windows", [])
-    monkeypatch.setattr(fplt, "master_data", {})
-    monkeypatch.setattr(fplt, "last_ax", None)
     monkeypatch.setattr(MainWindow, "_load", skip_startup_request)
     monkeypatch.setattr(MainWindow, "_refresh_watchlist_snapshots", skip_startup_request)
     window = MainWindow(str(tmp_path / "test.db"), provider_registry=provider_registry)
@@ -56,20 +53,17 @@ def test_main_window_renders_hollow_red_candle(
 
     manager = window._chart.plot_manager
     item = manager._candle_plot
-    assert isinstance(item, fplt.CandlestickItem)
-    source = item.datasrc
-    rows, _ = source.rows(5, 1, 2, item.ax.vb.yscale, resamp=item.resamp)
-    color_groups = list(item.colorfunc(item, source, rows))
-    assert [
-        (frame, body)
-        for _, frame, body, candles in color_groups
-        if 1 in candles.index
-    ] == [(manager._colors.candle_down, manager._colors.hollow_body)]
-    assert [
-        (frame, body)
-        for _, frame, body, candles in color_groups
-        if 2 in candles.index
-    ] == [(manager._colors.candle_up, manager._colors.candle_up)]
+    assert isinstance(item, CandlestickItem)
+    assert item.candle_group(1) == "weak_bear"
+    assert (item.colors["weak_bear_frame"], item.colors["weak_bear_body"]) == (
+        manager._colors.candle_down,
+        manager._colors.hollow_body,
+    )
+    assert item.candle_group(2) == "weak_bull"
+    assert (item.colors["weak_bull_frame"], item.colors["weak_bull_body"]) == (
+        manager._colors.candle_up,
+        manager._colors.candle_up,
+    )
 
 
 def test_controller_adds_vertical_line_render_to_legend() -> None:
@@ -192,9 +186,6 @@ def render_window(
     def skip_earnings(_window: MainWindow, _symbol: str) -> None:
         pass
 
-    monkeypatch.setattr(fplt, "windows", [])
-    monkeypatch.setattr(fplt, "master_data", {})
-    monkeypatch.setattr(fplt, "last_ax", None)
     monkeypatch.setattr(MainWindow, "_refresh_watchlist_snapshots", skip_request)
     monkeypatch.setattr(MainWindow, "_refresh_level1", skip_request)
     monkeypatch.setattr(MainWindow, "_select_earnings_symbol", skip_earnings)

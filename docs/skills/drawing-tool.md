@@ -267,7 +267,7 @@ contract no longer exists.
 
 ## Anti-Patterns
 
-- Importing Qt, finplot, chart, controller, or runtime from a tool file.
+- Importing Qt, pyqtgraph, chart, controller, or runtime from a tool file.
 - Adding `if extension_name == ...` outside the tool package.
 - Adding `if series_key.startswith(...)` outside the tool package.
 - Persisting directly from a tool method instead of through the store.

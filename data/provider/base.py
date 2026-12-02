@@ -39,6 +39,13 @@ _BACKGROUND_CANCELLATION: ContextVar[threading.Event | None] = ContextVar(
     "background_request_cancellation",
     default=None,
 )
+# Optional integer priority order within a background chunked fetch (0 = newest
+# chunk closest to the displayed bars) so rate limiters admit chunks in commit
+# order instead of letting older chunks starve the newest one.
+_BACKGROUND_ORDER: ContextVar[int | None] = ContextVar(
+    "background_request_order",
+    default=None,
+)
 
 
 class RequestCancelledError(Exception):
@@ -63,6 +70,21 @@ def background_requests(cancellation_event: threading.Event) -> Iterator[None]:
 def background_request_cancellation() -> threading.Event | None:
     """Cancellation event of the current background context; None if foreground."""
     return _BACKGROUND_CANCELLATION.get()
+
+
+@contextmanager
+def background_request_order_scope(order: int) -> Iterator[None]:
+    """Tag background requests in this context with their commit-order index."""
+    token = _BACKGROUND_ORDER.set(order)
+    try:
+        yield
+    finally:
+        _BACKGROUND_ORDER.reset(token)
+
+
+def background_request_order() -> int | None:
+    """Commit-order index for the current background chunk, if any."""
+    return _BACKGROUND_ORDER.get()
 
 
 class UnsupportedTimeframeError(Exception):

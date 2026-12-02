@@ -8,15 +8,15 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 import numpy as np
-import pandas as pd
 import pytest
 
 import indicators.pivot_points as pivot_module
-from chart.plot_manager import _series_to_candle_df, _series_to_volume_df
+from chart.plot_manager import _bar_timestamps_ms
 from indicators.ema import EMAIndicator
 from indicators.sma import SMAIndicator
 from app.state import ChartExtensionState
 from data.models import Bar, OHLCVSeries, Timeframe
+from simplechart.api import series_arrays
 from test_basis_change import (  # noqa: F401  (fixture)
     _SYMBOL,
     _AdjustedSource,
@@ -71,66 +71,48 @@ def _weekdays(first: date, count: int) -> list[date]:
     return days
 
 
-def _expected_index(series: OHLCVSeries) -> pd.DatetimeIndex:
-    stamps = []
+def _expected_timestamps_ms(series: OHLCVSeries) -> np.ndarray:
+    epoch = datetime(1970, 1, 1, tzinfo=timezone.utc)
+    stamps: list[int] = []
     for bar in series.bars:
-        stamp = pd.Timestamp(bar.timestamp).tz_convert("UTC")
+        stamp = bar.timestamp.astimezone(timezone.utc)
         if series.timeframe in (Timeframe.DAILY, Timeframe.WEEKLY):
-            stamp = stamp.normalize() + pd.Timedelta(hours=12)
-        stamps.append(stamp)
-    return pd.DatetimeIndex(stamps, dtype="datetime64[ns, UTC]")
+            stamp = datetime(stamp.year, stamp.month, stamp.day, 12, 0, tzinfo=timezone.utc)
+        stamps.append(int((stamp - epoch).total_seconds() * 1000))
+    return np.array(stamps, dtype=np.int64)
 
 
-def _assert_frames(series: OHLCVSeries) -> None:
-    index = _expected_index(series)
-    candles = _series_to_candle_df(series)
-    volume = _series_to_volume_df(series)
-    pd.testing.assert_frame_equal(
-        candles,
-        pd.DataFrame(
-            {
-                "open": [bar.open for bar in series.bars],
-                "close": [bar.close for bar in series.bars],
-                "high": [bar.high for bar in series.bars],
-                "low": [bar.low for bar in series.bars],
-            },
-            index=index,
-        ),
-    )
-    pd.testing.assert_frame_equal(
-        volume,
-        pd.DataFrame(
-            {
-                "open": [bar.open for bar in series.bars],
-                "close": [bar.close for bar in series.bars],
-                "volume": [bar.volume for bar in series.bars],
-            },
-            index=index,
-        ),
-    )
+def _assert_plot_arrays(series: OHLCVSeries) -> None:
+    arrays = series_arrays(series)
+    timestamps_ms = _bar_timestamps_ms(series)
+    np.testing.assert_array_equal(timestamps_ms, _expected_timestamps_ms(series))
+    np.testing.assert_array_equal(arrays.open, [bar.open for bar in series.bars])
+    np.testing.assert_array_equal(arrays.close, [bar.close for bar in series.bars])
+    np.testing.assert_array_equal(arrays.high, [bar.high for bar in series.bars])
+    np.testing.assert_array_equal(arrays.low, [bar.low for bar in series.bars])
+    np.testing.assert_array_equal(arrays.volume, [bar.volume for bar in series.bars])
 
 
 def test_intraday_plot_frames_are_unchanged() -> None:
-    _assert_frames(OHLCVSeries("X", Timeframe.MIN5, _intraday(_weekdays(date(2026, 3, 5), 4))))
+    _assert_plot_arrays(OHLCVSeries("X", Timeframe.MIN5, _intraday(_weekdays(date(2026, 3, 5), 4))))
 
 
 def test_daily_and_weekly_plot_frames_are_unchanged() -> None:
     # Includes days either side of a daylight-saving change and before 1970.
     days = [date(1962, 1, 2), date(1969, 12, 31)] + _weekdays(date(2026, 3, 5), 6)
-    _assert_frames(OHLCVSeries("X", Timeframe.DAILY, _daily(days)))
+    _assert_plot_arrays(OHLCVSeries("X", Timeframe.DAILY, _daily(days)))
     mondays = [day for day in _weekdays(date(2025, 12, 29), 40) if day.weekday() == 0]
-    _assert_frames(OHLCVSeries("X", Timeframe.WEEKLY, _daily(mondays)))
+    _assert_plot_arrays(OHLCVSeries("X", Timeframe.WEEKLY, _daily(mondays)))
 
 
 def test_empty_plot_frames() -> None:
-    # The empty volume column is now int64 (it was pandas' float64 default
-    # for an empty list); nothing is drawn either way.
     series = OHLCVSeries("X", Timeframe.MIN5, [])
-    candles = _series_to_candle_df(series)
-    volume = _series_to_volume_df(series)
-    assert list(candles.columns) == ["open", "close", "high", "low"] and candles.empty
-    assert list(volume.columns) == ["open", "close", "volume"] and volume.empty
-    assert str(candles.index.dtype) == "datetime64[ns, UTC]"
+    arrays = series_arrays(series)
+    timestamps_ms = _bar_timestamps_ms(series)
+    assert timestamps_ms.size == 0 and timestamps_ms.dtype == np.int64
+    assert arrays.open.size == 0 and arrays.close.size == 0
+    assert arrays.high.size == 0 and arrays.low.size == 0
+    assert arrays.volume.size == 0 and arrays.volume.dtype == np.float64
 
 
 def test_moving_averages_use_the_daily_window_for_every_intraday_bar() -> None:

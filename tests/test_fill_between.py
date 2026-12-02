@@ -4,7 +4,6 @@ from pathlib import Path
 from shutil import copyfile
 from typing import Any, cast
 
-import finplot as fplt
 import numpy as np
 import pytest
 from pytestqt.qtbot import QtBot
@@ -16,6 +15,7 @@ import app.controller as controller
 from app.controller import MainWindow
 from app.extension_config import ColorButton, ExtensionConfigDialog
 from chart._fill_between import FillBetweenItem
+from chart._items import YScale
 from data.models import Bar, OHLCVSeries, Timeframe
 from plugin_faults import isolated_plugin_state
 from simplechart.api import (
@@ -317,7 +317,7 @@ def test_panel_fill_uses_target_transform_and_missing_target_raises(render_windo
         ChartExtensionRender(fills=[fill]), fill.key, target=target,
     ))
     ax = render_window._chart.ensure_extension_panel(target).ax
-    ax.vb.yscale = fplt.YScale("log", 10.0)
+    ax.vb.set_yscale(YScale("log", 10.0))
     ax.vb.setRange(QRectF(0, -1, 1, 4), padding=0)
     item = _fill_item(render_window, fill.key)
     _paint(item)
@@ -327,7 +327,7 @@ def test_panel_fill_uses_target_transform_and_missing_target_raises(render_windo
     assert np.all(fill.first == 1000.0) and np.all(fill.second == 10.0)
 
     assert pm._bar_index is not None
-    start, end = (float(t) for t in pm._bar_index.asi8)
+    start, end = (float(t) for t in pm._bar_index)
     ax.vb.x_indexed = False
     ax.vb.setRange(QRectF(start, -1, end - start, 4), padding=0)
     _paint(item)

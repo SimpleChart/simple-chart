@@ -1,16 +1,14 @@
 """
-Candles disappear while panning/zooming (plan file, "Reported 2026-11-10 —
-candles disappear"): finplot regenerates a candle item's cached picture only
-in paint(), and Qt paints the item only while that picture overlaps the view.
-A single large view move (a trackpad fling, a programmatic range, or an
-older-history merge that shifts the view) left the candles blank until
-Home/End. Candle pixels are counted in a grab of the chart.
+Candles must stay painted across large view moves (a trackpad fling, a
+programmatic range jump, or an older-history merge that shifts the view).
+Candle pixels are counted in a grab of the chart.
 """
 
 from typing import Any
 
 import pytest
 from PyQt6.QtGui import QColor
+from PyQt6.QtWidgets import QApplication
 
 from app.controller import MainWindow
 from chart.styles import CANDLE_DOWN, CANDLE_UP
@@ -26,7 +24,7 @@ from test_older_history import (
 
 
 def _candle_pixels(qtbot: Any, window: MainWindow) -> int:
-    qtbot.waitUntil(lambda: not window._chart._stale_picture_timer.isActive())
+    QApplication.processEvents()
     viewbox: Any = window._chart.plot_manager.price_viewbox()
     graphics_view = viewbox.scene().views()[0]
     region = graphics_view.mapFromScene(viewbox.sceneBoundingRect()).boundingRect()

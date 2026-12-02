@@ -36,21 +36,6 @@ def isolated_credentials(
     )
 
 
-@pytest.fixture(autouse=True)
-def _isolated_finplot_windows() -> Iterator[None]:
-    """Reset finplot's module-level window/axis caches around tests that import it."""
-    def _reset_finplot() -> None:
-        fplt = sys.modules.get("finplot")
-        if fplt is not None:
-            fplt.windows.clear()
-            fplt.master_data.clear()
-            setattr(fplt, "last_ax", None)
-
-    _reset_finplot()
-    yield
-    _reset_finplot()
-
-
 def _hook_identity(hook: object) -> object:
     # pytest-qt reinstalls its excepthook and Qt message capture for each
     # test phase as a new partial or bound method around the same function.

@@ -1,26 +1,50 @@
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from math import inf, nextafter
-from types import SimpleNamespace
 
-import finplot as fplt
 import numpy as np
-import pandas as pd
 import pytest
 from PyQt6.QtCore import QEvent, QPoint, QPointF, Qt
 from PyQt6.QtGui import QMouseEvent, QWheelEvent
 from PyQt6.QtWidgets import QApplication
 from pytestqt.qtbot import QtBot
 
-from chart.plot_manager import _bar_datetime_index, _hollow_candle_colorfilter, _x_value_for_index
+from chart._items import CandlestickItem, YScale, _downsample_ohlc, classify_candles
+from chart.plot_manager import _bar_timestamps_ms, _x_value_for_index
 from chart.window import ChartWidget
 from data.models import Bar, OHLCVSeries, Timeframe
+from data.timestamps import datetime_to_ms
 from simplechart.api import MarkerRender, SeriesRender
 
 
+def _ohlc_arrays(prices: list[tuple[float, float]]) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    opens = np.array([op for op, _ in prices], dtype=float)
+    closes = np.array([close for _, close in prices], dtype=float)
+    highs = np.maximum(opens, closes)
+    lows = np.minimum(opens, closes)
+    return opens, highs, lows, closes
+
+
+def _groups_map(
+    opens: np.ndarray,
+    closes: np.ndarray,
+    *,
+    offset: int = 0,
+    previous_close: float | None = None,
+) -> dict[int, str]:
+    bull, weak_bull, weak_bear, bear = classify_candles(
+        opens, closes, previous_close=previous_close,
+    )
+    result: dict[int, str] = {}
+    for name, mask in (("bull", bull), ("weak_bull", weak_bull), ("weak_bear", weak_bear), ("bear", bear)):
+        for i in np.flatnonzero(mask).tolist():
+            result[offset + i] = name
+    return result
+
+
 @pytest.fixture
-def candle_source() -> fplt.PandasDataSource:
-    return _candle_source([
+def candle_prices() -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    return _ohlc_arrays([
         (391.0, 384.96),
         (370.51, 380.20),  # TSLA 11/25
         (395.0, 390.0),
@@ -30,33 +54,11 @@ def candle_source() -> fplt.PandasDataSource:
     ])
 
 
-def _candle_source(prices: list[tuple[float, float]]) -> fplt.PandasDataSource:
-    df = pd.DataFrame({
-        "open": [op for op, _ in prices],
-        "close": [close for _, close in prices],
-        "high": [max(op, close) for op, close in prices],
-        "low": [min(op, close) for op, close in prices],
-    }, index=pd.date_range("2026-11-01", periods=len(prices), tz="UTC"))
-    return fplt.PandasDataSource(df)
-
-
-def _group_colors(group: str) -> tuple[str, str, str]:
-    return group, group, group
-
-
-def _groups_by_label(datasrc: fplt.PandasDataSource, rows: pd.DataFrame) -> dict[int, str]:
-    item = SimpleNamespace(rowcolors=_group_colors)
-    return {
-        label: group
-        for _, group, _, candles in _hollow_candle_colorfilter(item, datasrc, rows)
-        for label in candles.index
-    }
-
-
 def test_hollow_candle_groups_include_ties_and_first_loaded_bar(
-    candle_source: fplt.PandasDataSource,
+    candle_prices: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray],
 ) -> None:
-    assert _groups_by_label(candle_source, candle_source.df) == {
+    opens, _, _, closes = candle_prices
+    assert _groups_map(opens, closes) == {
         0: "bear",       # First loaded bar falls back to open.
         1: "weak_bear",  # Hollow red.
         2: "weak_bull",  # Filled green.
@@ -66,62 +68,69 @@ def test_hollow_candle_groups_include_ties_and_first_loaded_bar(
     }
 
 
-def test_hollow_candles_use_close_before_visible_slice(candle_source: fplt.PandasDataSource) -> None:
-    rows = candle_source.df.loc[2:3]
-
-    assert _groups_by_label(candle_source, rows) == {2: "weak_bull", 3: "bull"}
+def test_hollow_candles_use_close_before_visible_slice(
+    candle_prices: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray],
+) -> None:
+    opens, _, _, closes = candle_prices
+    assert _groups_map(opens[2:4], closes[2:4], offset=2, previous_close=float(closes[1])) == {
+        2: "weak_bull",
+        3: "bull",
+    }
 
 
 def test_hollow_candles_classify_from_raw_prices_on_log_scale() -> None:
-    source = _candle_source([(98.0, 99.0), (nextafter(100.0, inf), 100.0)])
-    rows, _ = source.rows(5, 1, 1, fplt.YScale("log", 1), resamp="hilo")
+    opens, _, _, closes = _ohlc_arrays([(98.0, 99.0), (nextafter(100.0, inf), 100.0)])
+    scale = YScale("log", 1.0)
+    # Log-transformed values collide within float64 precision, while raw classification
+    # preserves open > close (filled green, weak_bull).
+    assert scale.invxform(float(opens[1])) == scale.invxform(float(closes[1]))
+    assert _groups_map(opens[1:2], closes[1:2], offset=1, previous_close=float(closes[0])) == {
+        1: "weak_bull",
+    }
 
-    assert rows.loc[1, "open"] == rows.loc[1, "close"]
-    assert _groups_by_label(source, rows) == {1: "weak_bull"}
 
-
-def test_hollow_candles_classify_from_aggregates_at_lod(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(fplt, "lod_candles", 11)
-    source = _candle_source(
+def test_hollow_candles_classify_from_aggregates_at_lod() -> None:
+    opens, highs, lows, closes = _ohlc_arrays(
         [(30.0, 30.0)] * 2
         + [(10.0, 9.0)] * 4 + [(10.0, 11.0)]
         + [(9.0, 8.0)] * 4 + [(9.0, 10.0)]
     )
-    rows, _ = source.rows(5, 0, 11, fplt.YScale("linear", 1), resamp="hilo")
-
-    assert _groups_by_label(source, rows) == {2: "bull", 7: "weak_bear"}
+    _, b_open, _, _, b_close = _downsample_ohlc(opens, highs, lows, closes, 2, 12, stride=5)
+    assert _groups_map(b_open, b_close) == {0: "bull", 1: "weak_bear"}
 
 
 def test_x_value_for_index_keeps_index_coordinates_in_x_indexed_mode() -> None:
-    index = pd.DatetimeIndex(
+    timestamps_ns = np.array(
         [
-            pd.Timestamp("2026-01-02T14:30:00Z"),
-            pd.Timestamp("2026-01-02T14:45:00Z"),
-        ]
+            datetime_to_ms(datetime(2026, 1, 2, 14, 30, tzinfo=timezone.utc)) * 1_000_000,
+            datetime_to_ms(datetime(2026, 1, 2, 14, 45, tzinfo=timezone.utc)) * 1_000_000,
+        ],
+        dtype=np.int64,
     )
 
-    assert _x_value_for_index(1.25, index, True) == 1.25
+    assert _x_value_for_index(1.25, timestamps_ns, True) == 1.25
 
 
-def test_x_value_for_index_uses_finplot_nanosecond_time_coordinates() -> None:
-    index = pd.DatetimeIndex(
+def test_x_value_for_index_uses_nanosecond_time_coordinates() -> None:
+    timestamps_ns = np.array(
         [
-            pd.Timestamp("2026-01-02T14:30:00Z"),
-            pd.Timestamp("2026-01-02T14:45:00Z"),
-            pd.Timestamp("2026-01-02T15:00:00Z"),
-        ]
+            datetime_to_ms(datetime(2026, 1, 2, 14, 30, tzinfo=timezone.utc)) * 1_000_000,
+            datetime_to_ms(datetime(2026, 1, 2, 14, 45, tzinfo=timezone.utc)) * 1_000_000,
+            datetime_to_ms(datetime(2026, 1, 2, 15, 0, tzinfo=timezone.utc)) * 1_000_000,
+        ],
+        dtype=np.int64,
     )
 
-    assert _x_value_for_index(1.0, index, False) == float(index[1].value)
-    assert _x_value_for_index(1.5, index, False) == (
-        float(index[1].value) + ((float(index[2].value) - float(index[1].value)) * 0.5)
+    assert _x_value_for_index(1.0, timestamps_ns, False) == float(timestamps_ns[1])
+    assert _x_value_for_index(1.5, timestamps_ns, False) == (
+        float(timestamps_ns[1]) + ((float(timestamps_ns[2]) - float(timestamps_ns[1])) * 0.5)
     )
-    assert _x_value_for_index(3.0, index, False) == (
-        float(index[2].value) + (float(index[2].value) - float(index[1].value))
+    assert _x_value_for_index(3.0, timestamps_ns, False) == (
+        float(timestamps_ns[2]) + (float(timestamps_ns[2]) - float(timestamps_ns[1]))
     )
 
 
-def test_bar_datetime_index_shifts_daily_bars_to_noon_utc_for_display() -> None:
+def test_bar_timestamps_shifts_daily_bars_to_noon_utc_for_display() -> None:
     series = OHLCVSeries(
         symbol="SPY",
         timeframe=Timeframe.DAILY,
@@ -137,12 +146,12 @@ def test_bar_datetime_index_shifts_daily_bars_to_noon_utc_for_display() -> None:
         ],
     )
 
-    index = _bar_datetime_index(series)
+    ts_ms = _bar_timestamps_ms(series)
 
-    assert index[0] == pd.Timestamp("2026-05-29T12:00:00Z")
+    assert int(ts_ms[0]) == datetime_to_ms(datetime(2026, 5, 29, 12, 0, tzinfo=timezone.utc))
 
 
-def test_bar_datetime_index_preserves_intraday_bar_time() -> None:
+def test_bar_timestamps_preserves_intraday_bar_time() -> None:
     timestamp = datetime(2026, 5, 29, 14, 30, tzinfo=timezone.utc)
     series = OHLCVSeries(
         symbol="SPY",
@@ -159,9 +168,9 @@ def test_bar_datetime_index_preserves_intraday_bar_time() -> None:
         ],
     )
 
-    index = _bar_datetime_index(series)
+    ts_ms = _bar_timestamps_ms(series)
 
-    assert index[0] == pd.Timestamp("2026-05-29T14:30:00Z")
+    assert int(ts_ms[0]) == datetime_to_ms(timestamp)
 
 
 def test_clear_all_removes_marker_items_from_price_axis(qtbot: object) -> None:
@@ -288,11 +297,8 @@ def _minute_series(count: int, first: datetime) -> OHLCVSeries:
 
 
 def test_updating_the_previous_bar_recolors_the_next_candle(
-    qtbot: QtBot, monkeypatch: pytest.MonkeyPatch,
+    qtbot: QtBot,
 ) -> None:
-    monkeypatch.setattr(fplt, "windows", [])
-    monkeypatch.setattr(fplt, "master_data", {})
-    monkeypatch.setattr(fplt, "last_ax", None)
     widget = ChartWidget(
         on_toggle=lambda _key: None,
         on_configure=lambda _key: None,
@@ -306,20 +312,18 @@ def test_updating_the_previous_bar_recolors_the_next_candle(
     series = _minute_series(3, datetime(2026, 6, 1, 13, 30, tzinfo=timezone.utc))
     manager.draw_candles(series)
     item = manager._candle_plot
-    assert isinstance(item, fplt.CandlestickItem)
+    assert isinstance(item, CandlestickItem)
 
-    def next_candle_frames() -> list[str]:
-        source = item.datasrc
-        rows, _ = source.rows(5, 1, 1, item.ax.vb.yscale, resamp=item.resamp)
-        return [frame for _, frame, _, candles in item.colorfunc(item, source, rows) if 1 in candles.index]
+    def next_candle_frame() -> str:
+        return item.colors[f"{item.candle_group(1)}_frame"]
 
-    assert next_candle_frames() == [manager._colors.candle_up]
+    assert next_candle_frame() == manager._colors.candle_up
 
     revised = replace(series.bars[0], high=104.0, close=103.0)
     manager.draw_candles(replace(series, bars=[revised, *series.bars[1:]]))
 
     assert manager._candle_plot is item
-    assert next_candle_frames() == [manager._colors.candle_down]
+    assert next_candle_frame() == manager._colors.candle_down
 
 
 def test_preserving_viewport_shift_keeps_view_on_same_bars_after_prepend(
@@ -382,7 +386,7 @@ def test_price_axis_drag_rescales_progressively(
     )
     qtbot.addWidget(chart)
     price_ax = chart._price_panel.ax
-    fplt.set_y_scale(scaletype, ax=price_ax)
+    price_ax.set_y_scale(scaletype)
     first = datetime(2026, 6, 1, 13, 30, tzinfo=timezone.utc)
     series = OHLCVSeries("XBI", Timeframe.MIN5, [
         Bar(first + timedelta(minutes=5 * i), price, price * 1.02, price * 0.98, price, 1_000)
@@ -522,3 +526,57 @@ def test_wheel_zoom_out_works_immediately_after_overlay_load_without_pan(qtbot: 
     assert after.left() < before.left() - 10.0
     assert after.right() > before.right() + 10.0
     assert wanted[-1] > len(bars)
+
+
+def test_price_axis_formats_currency_to_at_least_two_decimals(qtbot: QtBot) -> None:
+    from chart.axis_format import PriceAxisItem
+
+    _ = qtbot
+    axis = PriceAxisItem(orientation="right")
+    assert axis.tickStrings([5.0, 6.0, 10.0], 1.0, 1.0) == ["5.00", "6.00", "10.00"]
+    assert axis.tickStrings([9.0, 9.5, 10.0], 1.0, 0.5) == ["9.00", "9.50", "10.00"]
+    assert axis.tickStrings([0.500, 0.505], 1.0, 0.005) == ["0.500", "0.505"]
+
+    axis.set_yscale(YScale("log", 1.0))
+    assert axis.tickStrings([1.0, 2.0], 1.0, 1.0) == ["10.00", "100.00"]
+
+
+def test_crosshair_places_date_and_price_labels_at_reticle(qtbot: QtBot) -> None:
+    chart = ChartWidget(
+        on_toggle=lambda _key: None,
+        on_configure=lambda _key: None,
+        on_remove=lambda _key: None,
+        on_add=lambda: None,
+        on_drawing_tool=lambda _name: None,
+        drawing_tools=[],
+    )
+    qtbot.addWidget(chart)
+    chart.resize(800, 500)
+    chart.show()
+    qtbot.waitExposed(chart)
+
+    t0 = datetime(2026, 11, 16, 15, 0, tzinfo=timezone.utc)
+    bars = [
+        Bar(t0 + timedelta(minutes=15 * i), 100.0 + i * 0.1, 101.0 + i * 0.1, 99.0 + i * 0.1, 100.5 + i * 0.1, 1000)
+        for i in range(40)
+    ]
+    series = OHLCVSeries(symbol="CSCO", timeframe=Timeframe.MIN15, bars=bars)
+    chart.plot_manager.draw_candles(series)
+    chart.plot_manager.draw_volume(series)
+    chart.plot_manager.refresh()
+
+    crosshair = chart._price_panel.ax.crosshair
+    crosshair.update(QPointF(10.0, 100.25), show_hline=True)
+    assert crosshair.xtext.isVisible()
+    assert crosshair.ytext.isVisible()
+    assert crosshair.xtext.pos() == QPointF(10.0, 100.25)
+    assert crosshair.ytext.pos() == QPointF(10.0, 100.25)
+    assert "2026-11-16" in crosshair.xtext.toPlainText()
+    assert crosshair.ytext.toPlainText().strip() == "100.25"
+
+    # Non-hovered sibling mode keeps vertical hairline only and hides labels.
+    crosshair.update(QPointF(10.0, 0.0), show_hline=False)
+    assert crosshair.vline.isVisible()
+    assert not crosshair.hline.isVisible()
+    assert not crosshair.xtext.isVisible()
+    assert not crosshair.ytext.isVisible()

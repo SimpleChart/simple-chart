@@ -1,6 +1,7 @@
 import json
 import logging
 import threading
+import time
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
@@ -475,8 +476,10 @@ def _snapshot() -> _FakeSnapshot:
 def test_history_page_span_chunks_intraday_history_only() -> None:
     provider = AlpacaProvider("key", "secret", MarketDataFeed.IEX, _FakeClient())
 
-    for timeframe in (Timeframe.MIN1, Timeframe.MIN5, Timeframe.MIN15, Timeframe.MIN30):
-        assert provider.history_page_span(timeframe) == timedelta(days=30)
+    assert provider.history_page_span(Timeframe.MIN1) == timedelta(days=30)
+    assert provider.history_page_span(Timeframe.MIN5) == timedelta(days=30)
+    assert provider.history_page_span(Timeframe.MIN15) == timedelta(days=90)
+    assert provider.history_page_span(Timeframe.MIN30) == timedelta(days=180)
     assert provider.history_page_span(Timeframe.DAILY) is None
     assert provider.history_page_span(Timeframe.WEEKLY) is None
 
@@ -926,6 +929,56 @@ def test_real_waiting_foreground_caller_blocks_background_admission() -> None:
 
     assert background_blocked and background_blocked[0] >= 0.0
     assert limiter._foreground_waiting == 0
+
+
+def test_background_waiters_are_admitted_in_chunk_order() -> None:
+    clock_lock = threading.Lock()
+    now = [1000.0]
+    entered = threading.Barrier(4)
+
+    def clock() -> float:
+        with clock_lock:
+            return now[0]
+
+    def sync_sleep(_seconds: float) -> None:
+        if not getattr(threading.current_thread(), "_synced", False):
+            setattr(threading.current_thread(), "_synced", True)
+            entered.wait(timeout=2.0)
+        threading.Event().wait(0.005)
+
+    limiter = alpaca_provider._RequestRateLimiter(2.0, 6, 3, clock, sync_sleep)
+    for _ in range(3):
+        limiter.wait()  # 3 tokens left == reserve; background needs 4
+
+    admitted: list[int] = []
+    admitted_lock = threading.Lock()
+
+    def worker(order: int) -> None:
+        limiter.wait(threading.Event(), order=order)
+        with admitted_lock:
+            admitted.append(order)
+
+    threads = [threading.Thread(target=worker, args=(order,)) for order in (2, 1, 0)]
+    for t in threads:
+        t.start()
+    entered.wait(timeout=2.0)
+
+    # Release one token at a time; order 0 must always be admitted first, then 1, then 2.
+    for expected_count in (1, 2, 3):
+        with clock_lock:
+            now[0] += 0.5
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            with admitted_lock:
+                if len(admitted) >= expected_count:
+                    break
+            threading.Event().wait(0.005)
+
+    for t in threads:
+        t.join(timeout=2.0)
+        assert not t.is_alive()
+
+    assert admitted == [0, 1, 2]
 
 
 def test_saturating_foreground_traffic_never_exceeds_the_minute_bound() -> None:

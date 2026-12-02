@@ -8,7 +8,6 @@ window harness.
 from pathlib import Path
 from typing import Any
 
-import finplot as fplt
 import pytest
 from PyQt6.QtGui import QColor, QPalette
 from PyQt6.QtWidgets import QApplication, QComboBox
@@ -96,7 +95,7 @@ def test_saved_dark_theme_reaches_the_stylesheet_palette_and_chart(
     )
     chart: Any = window._chart
     assert chart.plot_manager._colors.background == "#16181d"
-    assert fplt.background == "#16181d"
+    assert chart._master.backgroundBrush().color().name() == "#16181d"
     assert chart.plot_manager._last_price_line.opts["pen"].color().name() == "#2962ff"
     assert chart.plot_manager._candle_plot.colors["bear_body"] == "#f23645"
     assert chart.plot_manager._candle_plot.colors["bull_body"] == "#16181d"

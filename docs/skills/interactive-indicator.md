@@ -210,7 +210,7 @@ or what decision was made, and wait for explicit user approval before continuing
 
 ## Anti-Patterns
 
-- Importing Qt, finplot, chart, controller, or runtime from an indicator behavior file.
+- Importing Qt, pyqtgraph, chart, controller, or runtime from an indicator behavior file.
 - Adding `if extension_name == ...` outside the extension package.
 - Adding `if series_key.startswith(...)` outside the indicator package.
 - Persisting directly from an indicator behavior method.

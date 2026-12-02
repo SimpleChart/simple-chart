@@ -1,7 +1,7 @@
 """
 chart/panel.py
 
-A Panel wraps one finplot axis — one horizontal region of the chart.
+Panel wrappers and `ChartPlotItem` — one horizontal region of the chart.
 
 A typical SimpleChart layout has two always-visible panels:
   - Price panel  (candlesticks + chart extensions like MA and AVWAP)
@@ -9,20 +9,28 @@ A typical SimpleChart layout has two always-visible panels:
 
 Up to three extension panels sit below volume. They are pre-allocated at
 startup with zero height and revealed when a panel extension is added.
-See chart/window.py for slot management and chart/viewport.py for the
-viewport behavior that is installed on first use.
-
-finplot creates panels by specifying the number of rows when the plot
-window is initialized. Each row is an axis that shares the same x-axis
-(time) as the others. This module wraps that concept so the rest of the
-chart layer works with Panel objects rather than raw finplot axes.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import Enum, auto
-from typing import Any
+from typing import Any, Literal
+
+import pyqtgraph as pg
+
+from chart._crosshair import PanelCrosshair
+from chart.axis_format import (
+    ExtensionAxisItem,
+    PriceAxisItem,
+    TimeAxisItem,
+    VolumeAxisItem,
+    fmt_volume,
+)
+from chart.styles import ChartColors
+from chart.viewport import ChartViewBox, set_y_scale
+
+_RIGHT_AXIS_WIDTH = 76
 
 
 class PanelType(Enum):
@@ -31,17 +39,87 @@ class PanelType(Enum):
     EXTENSION = auto()
 
 
+class ChartPlotItem(pg.PlotItem):  # type: ignore[misc]
+    """Native pyqtgraph PlotItem configured for one horizontal chart panel."""
+
+    def __init__(
+        self,
+        win: Any,
+        panel_type: PanelType,
+        *,
+        init_steps: int = 200,
+        colors: ChartColors = ChartColors(),
+    ) -> None:
+        allow_vertical_pan = panel_type == PanelType.PRICE
+        y_pad = 0.03
+        viewbox = ChartViewBox(
+            win,
+            init_steps=init_steps,
+            allow_vertical_pan=allow_vertical_pan,
+            y_pad=y_pad,
+        )
+        bottom_axis = TimeAxisItem(orientation="bottom")
+        right_axis: pg.AxisItem
+        if panel_type == PanelType.PRICE:
+            right_axis = PriceAxisItem(orientation="right")
+        elif panel_type == PanelType.VOLUME:
+            right_axis = VolumeAxisItem(orientation="right")
+        else:
+            right_axis = ExtensionAxisItem(orientation="right")
+
+        super().__init__(
+            viewBox=viewbox,
+            axisItems={"bottom": bottom_axis, "right": right_axis},
+        )
+        self.panel_type = panel_type
+        self.showAxis("left", False)
+        self.showAxis("top", False)
+        self.showAxis("right", True)
+        self.showAxis("bottom", False)
+        self.hideButtons()
+        self.setMenuEnabled(False)
+
+        axis_pen = pg.mkPen(colors.foreground)
+        for name in ("bottom", "right"):
+            axis = self.getAxis(name)
+            axis.setPen(axis_pen)
+            axis.setTextPen(axis_pen)
+        self.getAxis("right").setWidth(_RIGHT_AXIS_WIDTH)
+
+        format_y = fmt_volume if panel_type == PanelType.VOLUME else (lambda y: f"{y:.2f}")
+        self.crosshair = PanelCrosshair(
+            self,
+            colors.crosshair,
+            text_color=colors.foreground,
+            format_y=format_y,
+        )
+
+    def set_visible(self, *, xaxis: bool) -> None:
+        self.showAxis("bottom", xaxis)
+
+    def set_y_scale(self, scaletype: Literal["linear", "log"]) -> None:
+        set_y_scale(scaletype, self)
+
+    def reset(self) -> None:
+        """Clear all plotted items and reset viewbox/axis state, keeping crosshair ready."""
+        crosshair_items = self.crosshair.graphics_items
+        for item in list(self.items):
+            if item in crosshair_items:
+                continue
+            self.removeItem(item)
+        self.vb.reset()
+        bottom = self.getAxis("bottom")
+        if isinstance(bottom, TimeAxisItem):
+            bottom.clear_timestamps()
+        self.crosshair.reattach_after_reset()
+
+
 class Panel:
     """
     Represents one horizontal region of the chart.
 
-    The `ax` attribute is the raw finplot axis object. The chart layer
-    passes ax directly to finplot draw calls (candlestick_ochl, plot, etc.)
-    to target the correct panel.
-
-    ratio controls the relative height of this panel compared to others.
-    A price panel with ratio=4 and a volume panel with ratio=1 means the
-    price panel gets 80% of the vertical space.
+    The `ax` attribute is the panel's `ChartPlotItem` (a `pg.PlotItem`).
+    `ratio` controls relative vertical height (e.g. price=4, volume=1).
     """
 
     def __init__(
@@ -62,10 +140,6 @@ class ExtensionPanelSlot:
 
     name is the render_target() string of the extension currently
     occupying this slot, or None if the slot is unoccupied.
-
-    behavior_installed tracks whether viewport behavior (y-autoscale patch,
-    drag forwarding to the price viewbox) has been installed on this slot's
-    viewbox. Done once on first assignment; survives axis resets.
     """
 
     panel: Panel

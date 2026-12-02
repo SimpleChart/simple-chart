@@ -8,7 +8,7 @@ requests and has no history limit; FLOOR is the oldest bar it serves.
 
 import threading
 from collections.abc import Iterator
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -797,52 +797,25 @@ def test_saved_visibility_of_removed_series_is_pruned(
 
 
 def test_time_labels_before_1970_use_a_platform_safe_conversion() -> None:
-    # HF-6: finplot formats local times with datetime.fromtimestamp, which
-    # rejects times before 1970 on Windows; the chart installs a pandas one.
+    # HF-6: formatting local times with datetime.fromtimestamp rejects times
+    # before 1970 on Windows; format_timestamp_ms uses epoch-delta arithmetic.
     from zoneinfo import ZoneInfo
 
-    import finplot as fplt
-    import pandas as pd
+    from chart.axis_format import format_timestamp_ms
 
-    import chart.viewport as viewport_module
-
-    viewport_module.install_time_label_conversion()
-    assert fplt._x2local_t is viewport_module._x2local_t
-
-    class _Source:
-        def __init__(self, ns: int) -> None:
-            self.ns = ns
-
-        def hilo(self, x0: float, x1: float) -> tuple[int, int, float, float, int]:
-            return self.ns, self.ns, 0.0, 0.0, 1
-
-        def timebased(self) -> bool:
-            return True
-
-    saved = fplt.display_timezone
     zone = ZoneInfo("America/New_York")
-    fplt.display_timezone = zone
+    for stamp in (
+        datetime(2026, 3, 9, 14, 35, tzinfo=UTC),
+        datetime(2026, 11, 2, 21, 0, tzinfo=UTC),
+        datetime(1970, 1, 1, 0, 0, tzinfo=UTC),
+    ):
+        ts_ms = int(stamp.timestamp() * 1000)
+        expected = stamp.astimezone(zone).strftime("%Y-%m-%d %H:%M")
+        assert format_timestamp_ms(ts_ms, tz=zone) == expected
 
-    def finplot_original(ns: int) -> tuple[str, bool]:
-        # finplot's own conversion; works here (Linux), not on Windows < 1970.
-        return fplt._x2t(  # type: ignore[no-any-return]
-            _Source(ns),
-            0.0,
-            lambda t: fplt._millisecond_tz_wrap(
-                datetime.fromtimestamp(t / 1e9, tz=zone).strftime(fplt.timestamp_format)
-            ),
-        )
-
-    try:
-        for stamp in ("2026-03-09 14:35", "2026-11-02 21:00", "1970-01-01 00:00"):
-            ns = int(pd.Timestamp(stamp, tz="UTC").value)
-            assert fplt._x2local_t(_Source(ns), 0.0) == finplot_original(ns)
-        # Before 1970 (daily and weekly bars at 12:00 UTC) the UTC date is
-        # shown; see test_time_labels_before_1970_avoid_the_local_zone_lookup.
-        old = int(pd.Timestamp("1962-01-02 12:00", tz="UTC").value)
-        assert fplt._x2local_t(_Source(old), 0.0)[0].startswith("1962-01-02")
-    finally:
-        fplt.display_timezone = saved
+    # Before 1970 (daily and weekly bars at 12:00 UTC) the UTC date is shown.
+    old_ms = int((datetime(1962, 1, 2, 12, 0, tzinfo=UTC) - datetime(1970, 1, 1, tzinfo=UTC)).total_seconds() * 1000)
+    assert format_timestamp_ms(old_ms, tz=zone).startswith("1962-01-02")
 
 
 @pytest.mark.usefixtures("_anchor_probe")
@@ -881,16 +854,11 @@ def test_time_labels_before_1970_avoid_the_local_zone_lookup(
     monkeypatch: pytest.MonkeyPatch,
     capfd: pytest.CaptureFixture[str],
 ) -> None:
-    # HF2-1: dateutil's tzlocal() calls time.localtime, which rejects negative
-    # times on Windows. Bars before 1970 are daily or weekly (12:00 UTC), so
-    # their labels use the UTC date.
+    # HF2-1: time.localtime rejects negative times on Windows. Bars before 1970
+    # are daily or weekly (12:00 UTC), so their labels use the UTC date directly.
     import time as time_module
 
-    import finplot as fplt
-    import pandas as pd
-    from dateutil.tz import tzlocal  # type: ignore[import-untyped]
-
-    import chart.viewport as viewport_module
+    from chart.axis_format import format_timestamp_ms
 
     production_localtime = time_module.localtime
 
@@ -899,29 +867,17 @@ def test_time_labels_before_1970_avoid_the_local_zone_lookup(
             raise OSError(22, "Invalid argument")
         return production_localtime(seconds)
 
-    class _Source:
-        def __init__(self, ns: int) -> None:
-            self.ns = ns
-
-        def hilo(self, x0: float, x1: float) -> tuple[int, int, float, float, int]:
-            return self.ns, self.ns, 0.0, 0.0, 1
-
-        def timebased(self) -> bool:
-            return True
-
     monkeypatch.setenv("TZ", "America/New_York")
     time_module.tzset()
     monkeypatch.setattr(time_module, "localtime", windows_localtime)
-    monkeypatch.setattr(fplt, "display_timezone", tzlocal())
-    monkeypatch.setattr(fplt, "truncate_timestamp", False)
     try:
-        ns = int(pd.Timestamp("1962-01-02 12:00", tz="UTC").value)
-        label, timebased = viewport_module._x2local_t(_Source(ns), 0.0)
+        old_ms = int((datetime(1962, 1, 2, 12, 0, tzinfo=UTC) - datetime(1970, 1, 1, tzinfo=UTC)).total_seconds() * 1000)
+        label = format_timestamp_ms(old_ms)
     finally:
         monkeypatch.undo()
         time_module.tzset()
 
-    assert timebased and label.startswith("1962-01-02")
+    assert label.startswith("1962-01-02")
     assert capfd.readouterr().err == ""
 
 

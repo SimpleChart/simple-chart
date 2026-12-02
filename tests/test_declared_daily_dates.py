@@ -12,7 +12,7 @@ from app.chart_events import CHART_EVENT_PREFIX
 from data.history_policy import live_refresh_due as _live_refresh_due
 from app.data_quality import DataQualityTab
 from app.state import ChartExtensionState
-from chart.plot_manager import _bar_datetime_index
+from chart.plot_manager import _bar_timestamps_ms
 from data.cache import Cache, TemporaryDailyBar
 from data.calendar import bar_session_key
 from data.models import BarCorrection, OHLCVSeries, Timeframe
@@ -44,6 +44,11 @@ def _at(day: date, clock: time, zone: tzinfo) -> datetime:
     return datetime.combine(day, clock, zone).astimezone(UTC)
 
 
+def _bar_dates(series: OHLCVSeries) -> list[date]:
+    epoch = datetime(1970, 1, 1, tzinfo=UTC)
+    return [(epoch + timedelta(milliseconds=int(ms))).date() for ms in _bar_timestamps_ms(series)]
+
+
 @pytest.mark.parametrize(("symbol", "zone"), [
     ("7203.T", _TOKYO),
     ("VOD.L", _LONDON),
@@ -70,7 +75,7 @@ def test_daily_and_weekly_dates_for_both_midnight_styles_and_dst(
             assert bar_session_key(stamp, Timeframe.WEEKLY, hours) == day - timedelta(days=day.weekday())
             assert daily_date_start(day, hours) <= stamp < daily_date_start(day + _DAY, hours)
         for frame in (Timeframe.DAILY, Timeframe.WEEKLY):
-            assert _bar_datetime_index(OHLCVSeries(symbol, frame, bars, hours)).date.tolist() == days
+            assert _bar_dates(OHLCVSeries(symbol, frame, bars, hours)) == days
 
 
 @pytest.mark.parametrize("day", [date(2026, 10, 23), date(2026, 10, 26)])
@@ -271,7 +276,7 @@ def test_tokyo_mainwindow_daily_weekly_intraday_and_persisted_instants(
     assert weekly == source.weekly
     np.testing.assert_allclose(_indicator_values(values, 3)[:, -1], expected_daily)
     current = window._current_series
-    assert current is not None and _bar_datetime_index(current).date.tolist() == [prior_week, monday]
+    assert current is not None and _bar_dates(current) == [prior_week, monday]
 
     values.clear()
     intraday = _load(qtbot, window, symbol, Timeframe.MIN30)

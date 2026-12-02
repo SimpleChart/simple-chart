@@ -10,14 +10,14 @@ Desktop stock charting application. Swing trading focus; no transaction manageme
 ## Stack
 
 - Python 3.14+
-- finplot (pyqtgraph) for charting
+- pyqtgraph for charting
 - yfinance for development data, Alpaca API for production
 - SQLite for the local cache
 - mypyc for hot numeric paths
 
 ## Layers
 
-Data → Indicator engine → Charting (finplot) → Glue/orchestration
+Data → Indicator engine → Charting (pyqtgraph) → Glue/orchestration
 
 ## Timeframes
 

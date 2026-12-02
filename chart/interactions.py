@@ -3,7 +3,7 @@ chart/interactions.py
 
 Mouse event handling for the chart.
 
-Translates raw finplot/Qt scene clicks, pointer moves, and extension-item
+Translates raw pyqtgraph/Qt scene clicks, pointer moves, and extension-item
 drags into chart-coordinate callbacks for the controller. The chart layer
 never imports the controller.
 """
@@ -24,12 +24,11 @@ type DragStartCallback = Callable[[float, float, float, float], bool]
 
 class ChartInteractions:
     """
-    Connects finplot mouse events to application-level callbacks.
+    Connects chart mouse events to application-level callbacks.
 
     Callbacks receive chart coordinates (bar index, price) and view pixel
     sizes (data units per pixel x/y). Extension drags plug into the price
-    viewbox through viewport.set_drag_delegate rather than double-patching
-    mouseDragEvent.
+    viewbox through viewport.set_drag_delegate.
     """
 
     def __init__(self, price_ax: Any, master: Any) -> None:

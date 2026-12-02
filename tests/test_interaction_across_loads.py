@@ -2,7 +2,6 @@ from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-import finplot as fplt
 import pytest
 from PyQt6.QtCore import QPointF, Qt
 from PyQt6.QtGui import QAction
@@ -110,11 +109,9 @@ def _isolated_state() -> Iterator[None]:
     # register it only for these tests.
     saved = _registry.snapshot()
     register_extension(_CrossLoadTool)
-    fplt.windows.clear()
     _EVENTS.clear()
     _ACTION_EVENT_MATCHES_SERIES.clear()
     yield
-    fplt.windows.clear()
     _EVENTS.clear()
     _ACTION_EVENT_MATCHES_SERIES.clear()
     _registry.restore(saved)

@@ -724,6 +724,72 @@ def test_stale_history_progress_is_ignored(
     assert window._history_progress_ms is None
 
 
+def test_history_progress_fills_exposed_left_gap_without_pending_anchor(
+    provider_registry: ProviderRegistry,
+    qtbot: Any, tmp_path: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    window = _window(provider_registry, qtbot, tmp_path, monkeypatch)
+    full = _series(500)
+    request = _current_request(window)
+    namespace = window._selected_route.cache_namespace
+    window._cache.put_bars(namespace, "XBI", Timeframe.MIN5, full.bars)
+    window._on_chart_recent_ready(
+        request, OHLCVSeries("XBI", Timeframe.MIN5, full.bars[200:]),
+    )
+    assert window._extension_runtime.pending_history_start_ms is None
+
+    # Zoom/pan left past bar 0 so empty space is visible on the left.
+    price_vb: Any = window._chart.plot_manager.price_viewbox()
+    price_vb.setXRange(-80.0, 150.0, padding=0)
+    before = _view(window)
+
+    window._on_chart_history_progress(request, _ms(full.bars[100]))
+    qtbot.waitUntil(
+        lambda: (
+            window._current_series is not None
+            and window._current_series.bars[0].timestamp == full.bars[100].timestamp
+        ),
+        timeout=5_000,
+    )
+
+    assert window._partial_history_request == request
+    assert window._displayed_history_complete is False
+    assert _view(window) == [(left + 100.0, right + 100.0) for left, right in before]
+
+
+def test_scrolling_left_during_backfill_merges_already_committed_chunks(
+    provider_registry: ProviderRegistry,
+    qtbot: Any, tmp_path: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    window = _window(provider_registry, qtbot, tmp_path, monkeypatch)
+    full = _series(500)
+    request = _current_request(window)
+    namespace = window._selected_route.cache_namespace
+    window._cache.put_bars(namespace, "XBI", Timeframe.MIN5, full.bars)
+    window._on_chart_recent_ready(
+        request, OHLCVSeries("XBI", Timeframe.MIN5, full.bars[200:]),
+    )
+
+    # Chunk arrives while the initial view is full (no blank left gap yet).
+    window._on_chart_history_progress(request, _ms(full.bars[100]))
+    assert not window._history_refresh_timer.isActive()
+    assert window._current_series is not None
+    assert len(window._current_series.bars) == 300
+
+    # User scrolls/zooms near bar 0 (before exposing blank space); already-committed chunk merges.
+    price_vb: Any = window._chart.plot_manager.price_viewbox()
+    price_vb.setXRange(10.0, 210.0, padding=0)
+    window._on_older_history_wanted(200)
+    qtbot.waitUntil(
+        lambda: (
+            window._current_series is not None
+            and window._current_series.bars[0].timestamp == full.bars[100].timestamp
+        ),
+        timeout=5_000,
+    )
+    assert window._displayed_history_complete is False
+
+
 class _CutGatedPagedProvider(_GatedPagedProvider):
     """Backfill chunks reaching before `cut` wait on the gate."""
 

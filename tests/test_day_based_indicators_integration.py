@@ -17,7 +17,6 @@ from data import history_policy
 from data.aggregator import Aggregator
 from data.models import Bar, OHLCVSeries, Timeframe
 from data.trading_hours import US_EQUITY
-from data.provider.base import HistoryUnavailableError
 from simplechart.api import ChartExtensionMutation, get_extension
 from test_basis_change import (  # noqa: F401  (fixture)
     ET,
@@ -260,9 +259,12 @@ class _LateDailySource(_AdjustedSource):
     def fetch_bars(
         self, symbol: str, timeframe: Timeframe, start: datetime, end: datetime,
     ) -> list[Bar]:
-        if timeframe == Timeframe.MIN5 and start == _at(self.missing_day):
-            raise HistoryUnavailableError(symbol, timeframe)
         bars = super().fetch_bars(symbol, timeframe, start, end)
+        if timeframe == Timeframe.MIN5:
+            # Leave the session incomplete so temporary-daily synthesis cannot
+            # stand in for the delayed official daily bar.
+            closing_slot = _at(self.missing_day, 15, 55)
+            return [bar for bar in bars if bar.timestamp != closing_slot]
         if timeframe == Timeframe.DAILY and not self.include_missing_day:
             return [bar for bar in bars if bar.timestamp.date() != self.missing_day]
         return bars

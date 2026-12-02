@@ -26,7 +26,11 @@ from data.aggregator import Aggregator
 from data.cache import Cache
 from data.errors import describe
 from data.models import Bar, OHLCVSeries, Timeframe
-from data.provider.base import HistoryUnavailableError, RequestCancelledError
+from data.provider.base import (
+    HistoryUnavailableError,
+    RequestCancelledError,
+    background_request_order_scope,
+)
 from data.session import (
     daily_bar_date,
     daily_date_start,
@@ -1163,15 +1167,18 @@ def fetch_bar_range_chunked(
                 and next_chunk - committed < HISTORY_FETCH_WORKERS
             ):
                 chunk_start, chunk_end = chunks[next_chunk]
-                # Preserve the caller's request priority (foreground/background).
-                future = executor.submit(
-                    contextvars.copy_context().run,
-                    aggregator.fetch_bars,
-                    symbol,
-                    timeframe,
-                    chunk_start,
-                    chunk_end,
-                )
+                # Preserve the caller's request priority (foreground/background)
+                # and tag each chunk with its commit index so rate limiters admit
+                # newest chunks first rather than starving commit_contiguous().
+                with background_request_order_scope(next_chunk):
+                    future = executor.submit(
+                        contextvars.copy_context().run,
+                        aggregator.fetch_bars,
+                        symbol,
+                        timeframe,
+                        chunk_start,
+                        chunk_end,
+                    )
                 in_flight[future] = next_chunk
                 next_chunk += 1
             done, _ = wait(in_flight, return_when=FIRST_COMPLETED)

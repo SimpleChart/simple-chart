@@ -35,6 +35,7 @@ from data.provider.base import (
     RequestCancelledError,
     UnsupportedTimeframeError,
     background_request_cancellation,
+    background_request_order,
     price_change_fields as _change_fields,
     unique_symbols as _unique_symbols,
 )
@@ -49,13 +50,21 @@ _ALPACA_REQUEST_TIMEOUT = (5.0, 15.0)
 # to 10, so the 3-5 requests of a new chart (quote, daily, history chunks) go out
 # together, even for two quick clicks. Any 60 s window admits at most
 # 10 + 120 = 130 requests, well under Alpaca's 200/minute account limit.
-# Background history keeps 7 tokens in reserve for the next user action(s).
+# Background history keeps 5 tokens in reserve for the next foreground symbol
+# click (quote + daily + recent + headroom), while letting chunk 0 of a fresh
+# load start immediately instead of sleeping behind unused burst tokens.
 _REQUEST_RATE_PER_SECOND = 2.0
 _REQUEST_BURST = 10
-_BACKGROUND_RESERVE = 7
-# One history request returns about 40 calendar days of intraday bars; 30-day
-# chunks keep each chunk to a single page.
-_INTRADAY_HISTORY_PAGE_SPAN = timedelta(days=30)
+_BACKGROUND_RESERVE = 5
+# Alpaca serves up to 10,000 bars per response page. Size intraday chunks so
+# each stays comfortably within one page (even with extended hours) while
+# avoiding unnecessary round trips on coarser timeframes.
+_INTRADAY_HISTORY_PAGE_SPANS: dict[Timeframe, timedelta] = {
+    Timeframe.MIN1: timedelta(days=30),
+    Timeframe.MIN5: timedelta(days=30),
+    Timeframe.MIN15: timedelta(days=90),
+    Timeframe.MIN30: timedelta(days=180),
+}
 # Longest a background caller sleeps before re-checking cancellation and
 # waiting foreground callers.
 _BACKGROUND_POLL_SECONDS = 0.05
@@ -153,13 +162,29 @@ class _RequestRateLimiter:
         self._tokens = float(capacity)
         self._refilled_at = clock()
         self._foreground_waiting = 0
+        self._next_waiter_seq = 0
+        self._background_waiters: dict[int, tuple[int, int]] = {}
 
-    def wait(self, cancellation: threading.Event | None = None) -> None:
+    def wait(
+        self,
+        cancellation: threading.Event | None = None,
+        order: int | None = None,
+    ) -> None:
         background = cancellation is not None
         needed = 1.0 + (self._background_reserve if background else 0)
+        waiter_id: int | None = None
         if not background:
             with self._lock:
                 self._foreground_waiting += 1
+        else:
+            with self._lock:
+                waiter_id = self._next_waiter_seq
+                self._next_waiter_seq += 1
+                effective_order = (
+                    order if order is not None else background_request_order()
+                )
+                priority = effective_order if effective_order is not None else 1_000_000
+                self._background_waiters[waiter_id] = (priority, waiter_id)
         try:
             while True:
                 with self._lock:
@@ -172,8 +197,16 @@ class _RequestRateLimiter:
                         + (now - self._refilled_at) * self._rate_per_second,
                     )
                     self._refilled_at = now
-                    if self._tokens >= needed and (
-                        not background or self._foreground_waiting == 0
+                    is_next_bg = (
+                        not background
+                        or waiter_id is None
+                        or self._background_waiters.get(waiter_id)
+                        == min(self._background_waiters.values())
+                    )
+                    if (
+                        self._tokens >= needed
+                        and is_next_bg
+                        and (not background or self._foreground_waiting == 0)
                     ):
                         self._tokens -= 1.0
                         return
@@ -190,6 +223,9 @@ class _RequestRateLimiter:
             if not background:
                 with self._lock:
                     self._foreground_waiting -= 1
+            elif waiter_id is not None:
+                with self._lock:
+                    self._background_waiters.pop(waiter_id, None)
 
 
 class _RetryStatusCounter:
@@ -370,7 +406,7 @@ class AlpacaProvider(DataProvider):
         return end
 
     def history_page_span(self, timeframe: Timeframe) -> timedelta | None:
-        return _INTRADAY_HISTORY_PAGE_SPAN if timeframe.is_intraday else None
+        return _INTRADAY_HISTORY_PAGE_SPANS.get(timeframe)
 
     def native_timeframes(self) -> list[Timeframe]:
         return [
