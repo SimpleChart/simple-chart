@@ -364,8 +364,8 @@ def test_settings_theme_switch_updates_chart_colors_and_preserves_viewport(
 
     _choose_theme_in_settings(window, monkeypatch, "Dark", accepted=True)
 
-    assert not window._chart_load_pending
-    assert window._pending_chart_load is None
+    assert not window._load_state.awaiting_first_draw
+    assert window._load_state.pending_request is None
     assert not window._chart_load_timer.isActive()
     assert len(source.calls) == fetches_before
     after_rect = price_vb.viewRect()

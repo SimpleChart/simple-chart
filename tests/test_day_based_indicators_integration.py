@@ -173,7 +173,7 @@ def test_daily_prefix_and_values_survive_intraday_backfill_and_pan(
         for day, bar in zip(recent_dates, daily[-55:], strict=True)
     ]
     one_day = OHLCVSeries(_SYMBOL, Timeframe.MIN5, intraday[-1:])
-    window._current_series = one_day
+    window._load_state.replace_displayed_series(one_day)
     window._render(one_day)
     first = _indicator_values(plots, 14)[:, -1]
     np.testing.assert_allclose(first, expected, rtol=1e-13)
@@ -217,7 +217,7 @@ def test_sma_200_renders_on_view_only_request_and_avwap_still_loads_older_histor
 
     monkeypatch.setattr(window, "_render", capture_recent)
     _show(qtbot, window, timeframe)
-    request = window._current_chart_request
+    request = window._load_state.current_request
     assert request is not None
     now = _FixedDateTime.now(tz=UTC)
     floor = history_policy.history_start(timeframe, window._selected_route.aggregator, now, US_EQUITY)
@@ -411,7 +411,7 @@ def test_weekly_load_fetches_daily_floor_without_requesting_indicator_history(
 
     now = _FixedDateTime.now(tz=UTC)
     assert (Timeframe.DAILY, source.floor, now) in source.calls
-    request = window._current_chart_request
+    request = window._load_state.current_request
     assert request is not None and request.lookback_bars == 0
     assert np.isfinite(_indicator_values(plots, 200)[:, -1]).all()
 

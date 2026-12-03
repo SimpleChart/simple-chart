@@ -1,5 +1,5 @@
 from collections.abc import Iterator
-from datetime import datetime
+from datetime import UTC, datetime, time, timedelta
 from pathlib import Path
 import threading
 from typing import Any
@@ -9,7 +9,9 @@ import pytest
 from PyQt6.QtCore import QTimer
 
 import app.controller as controller_module
+import app.provider_session as provider_session_module
 from app.controller import MainWindow
+from chart.window import ChartWidget
 from data.provider.routing import DataRoute as _DataRoute
 from data.provider.registry import ProviderRegistry
 from data.aggregator import Aggregator
@@ -19,8 +21,12 @@ from data.provider import ProviderAvailability
 from data.provider.base import DataProvider
 from data.provider.config import ProviderConnection
 from provider_support import alpaca_paper_connection, yfinance_connection
-from data.provider.credentials import CredentialStore
-from providers.alpaca import MarketDataFeed
+from data.provider.credentials import (
+    CredentialStore,
+    CredentialStoreAccess,
+    UnavailableCredentialStore,
+)
+from providers.alpaca import ALPACA_PAPER_CONNECTION_ID, MarketDataFeed
 from providers.alpaca.implementation import AlpacaProvider
 
 
@@ -412,7 +418,6 @@ def test_close_drains_chart_quotes_and_validation_while_gui_stays_responsive(
     heartbeat: list[bool] = []
     cache_closes: list[bool] = []
     warnings: list[str] = []
-    main_thread = threading.get_ident()
     original_close = window._cache.close
 
     def close_cache() -> None:
@@ -482,17 +487,14 @@ def test_close_drains_chart_quotes_and_validation_while_gui_stays_responsive(
 
     chart_provider = ChartProvider()
     validation_provider = ValidationProvider("test-key", "test-secret", MarketDataFeed.IEX, client=Mock())
+    monkeypatch.setattr(market, "fetch_bars", chart_provider.fetch_bars)
 
     def create_test_provider(
         connection: ProviderConnection,
         _credential_store: CredentialStore,
     ) -> DataProvider:
         provider_factory_calls.append(connection.connection_id)
-        return (
-            validation_provider
-            if threading.get_ident() == main_thread
-            else chart_provider
-        )
+        return validation_provider
 
     monkeypatch.setattr(ProviderRegistry, "create_provider", staticmethod(create_test_provider))
     monkeypatch.setattr(
@@ -520,7 +522,8 @@ def test_close_drains_chart_quotes_and_validation_while_gui_stays_responsive(
         Timeframe.DAILY,
         window._selected_route.connection,
     )
-    window._current_chart_request = chart_request
+    window._load_state.requested(chart_request)
+    window._load_state.dispatched()
     window._state.symbol = chart_request.symbol
     window._state.timeframe = chart_request.timeframe
     window._start_chart_load(chart_request)
@@ -568,10 +571,7 @@ def test_close_drains_chart_quotes_and_validation_while_gui_stays_responsive(
         assert not window._chart.isEnabled()
         assert cache_closes == []
         window._request_provider_activation(connection.connection_id)
-        assert provider_factory_calls == [
-            connection.connection_id,
-            chart_request.connection.connection_id,
-        ]
+        assert provider_factory_calls == [connection.connection_id]
         callback_delivered = threading.Event()
 
         def deliver_queued_validation_callbacks() -> None:
@@ -876,3 +876,267 @@ def test_level1_futures_identity_stays_valid_when_selected_equity_route_changes(
     qtbot.waitUntil(lambda: window._quotes._level1_thread is None)
     assert [quote.symbol for quote in received] == ["ES=F"]
     assert yahoo.quote_calls == ["ES=F"]
+
+
+class _ReuseTestProvider(DataProvider):
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.calls: list[tuple[str, Timeframe, datetime, datetime]] = []
+
+    def check_connection(self) -> None:
+        return None
+
+    def fetch_bars(
+        self, symbol: str, timeframe: Timeframe, start: datetime, end: datetime,
+    ) -> list[Bar]:
+        with self._lock:
+            self.calls.append((symbol, timeframe, start, end))
+        if timeframe == Timeframe.DAILY:
+            day = start.date()
+            end_day = end.date()
+            bars: list[Bar] = []
+            while day <= end_day:
+                if day.weekday() < 5:
+                    stamp = datetime.combine(day, time(5, 0), tzinfo=UTC)
+                    if start <= stamp <= end:
+                        bars.append(Bar(stamp, 100.0, 101.0, 99.0, 100.5, 1_000))
+                day += timedelta(days=1)
+            return bars[-10:]
+        first = start.replace(second=0, microsecond=0)
+        while first.weekday() >= 5:
+            first += timedelta(days=1)
+        if first.hour < 14 or first.hour >= 20:
+            first = first.replace(hour=14, minute=30)
+        last = end.replace(second=0, microsecond=0)
+        last -= timedelta(minutes=last.minute % 5)
+        while last.weekday() >= 5:
+            last -= timedelta(days=1)
+        if last.hour < 14 or last.hour >= 20:
+            last = last.replace(hour=19, minute=55)
+        stamps = sorted({
+            ts
+            for ts in (
+                first,
+                first + timedelta(minutes=5),
+                last - timedelta(minutes=5),
+                last,
+            )
+            if start <= ts <= end
+        })
+        return [
+            Bar(ts, 100.0, 101.0, 99.0, 100.5 + ts.minute / 100.0, 1_000)
+            for ts in stamps
+        ]
+
+    def native_timeframes(self) -> list[Timeframe]:
+        return [Timeframe.MIN5, Timeframe.DAILY]
+
+
+def _setup_reuse_window(
+    provider_registry: ProviderRegistry,
+    qtbot: Any,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    frozen_now: list[datetime],
+) -> tuple[MainWindow, list[str], list[_ReuseTestProvider]]:
+    class _FixedDateTime(datetime):
+        @classmethod
+        def now(cls, tz: Any = None) -> "_FixedDateTime":
+            current = frozen_now[0]
+            return cls.fromtimestamp(current.timestamp(), tz=tz or UTC)
+
+    factory_calls: list[str] = []
+    created_providers: list[_ReuseTestProvider] = []
+
+    def create_provider(
+        connection: ProviderConnection,
+        _credential_store: CredentialStore,
+    ) -> DataProvider:
+        factory_calls.append(connection.connection_id)
+        provider = _ReuseTestProvider()
+        created_providers.append(provider)
+        return provider
+
+    monkeypatch.setattr(
+        controller_module,
+        "initialize_keyring_credential_store",
+        lambda *, registry: CredentialStoreAccess(
+            UnavailableCredentialStore("test"), False, "test",
+        ),
+    )
+    monkeypatch.setattr(
+        provider_session_module,
+        "provider_availability_by_name",
+        lambda connections, _access, _registry: {
+            connection.provider_name: ProviderAvailability(True, None)
+            for connection in connections
+        },
+    )
+    monkeypatch.setattr(
+        ProviderRegistry,
+        "create_provider",
+        staticmethod(create_provider),
+    )
+    monkeypatch.setattr(controller_module, "datetime", _FixedDateTime)
+    monkeypatch.setattr(controller_module, "INITIAL_EXTENSIONS", [])
+    monkeypatch.setattr(
+        controller_module,
+        "show_warning",
+        lambda _parent, title, message: pytest.fail(f"{title}: {message}"),
+    )
+    monkeypatch.setattr(ChartWidget, "older_history_bars_wanted", lambda _chart: 0)
+    production_load = MainWindow._load
+    monkeypatch.setattr(MainWindow, "_load", lambda window, **_kwargs: None)
+    monkeypatch.setattr(MainWindow, "_refresh_watchlist_snapshots", lambda window: None)
+    monkeypatch.setattr(MainWindow, "_refresh_level1", lambda window: None)
+    window = MainWindow(str(tmp_path / "reuse.db"), provider_registry=provider_registry)
+    qtbot.addWidget(window)
+    window._quotes._timer.stop()
+    window._live_refresh_timer.stop()
+    monkeypatch.setattr(MainWindow, "_load", production_load)
+    return window, factory_calls, created_providers
+
+
+@pytest.mark.live_polling
+def test_route_provider_reused_across_loads_live_refresh_and_older_history(
+    provider_registry: ProviderRegistry,
+    qtbot: Any,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Monday 2026-10-26 11:00 ET (15:00 UTC): regular US equity session.
+    frozen_now = [datetime(2026, 10, 26, 15, 0, tzinfo=UTC)]
+    window, factory_calls, created_providers = _setup_reuse_window(
+        provider_registry, qtbot, tmp_path, monkeypatch, frozen_now,
+    )
+
+    window._request_provider_activation(ALPACA_PAPER_CONNECTION_ID)
+    qtbot.waitUntil(
+        lambda: (
+            window._selected_route.connection.connection_id == ALPACA_PAPER_CONNECTION_ID
+            and not window._provider_session.busy
+            and not window._chart_load_tasks
+            and not window._chart_load_timer.isActive()
+        ),
+        timeout=5000,
+    )
+    active_provider = created_providers[-1]
+    factory_calls.clear()
+
+    # Two chart loads on the active route.
+    for symbol in ("XBI", "NVDA"):
+        window._state.symbol = symbol
+        window._state.timeframe = Timeframe.MIN5
+        window._load()
+        qtbot.waitUntil(
+            lambda sym=symbol: (
+                window._current_series is not None
+                and window._current_series.symbol == sym
+                and window._load_state.displayed_history_complete
+                and not window._chart_load_tasks
+                and window._load_state.pending_request is None
+                and not window._chart_load_timer.isActive()
+            ),
+            timeout=5000,
+        )
+
+    assert factory_calls == []
+    assert any(symbol == "XBI" for symbol, *_ in active_provider.calls)
+    assert any(symbol == "NVDA" for symbol, *_ in active_provider.calls)
+
+    # Live refresh on the active route.
+    assert window._settled_chart() is not None
+    calls_before_live = len(active_provider.calls)
+    frozen_now[0] = datetime(2026, 10, 26, 15, 5, tzinfo=UTC)
+    window._refresh_live_bars()
+    assert window._chart_load_tasks
+    qtbot.waitUntil(
+        lambda: len(active_provider.calls) > calls_before_live and not window._chart_load_tasks,
+        timeout=5000,
+    )
+    assert factory_calls == []
+
+    # Older-history page on the active route.
+    assert window._current_series is not None
+    oldest_before = window._current_series.bars[0].timestamp
+    calls_before_older = len(active_provider.calls)
+    window._on_older_history_wanted(50)
+    qtbot.waitUntil(
+        lambda: len(active_provider.calls) > calls_before_older and not window._chart_load_tasks,
+        timeout=5000,
+    )
+    assert window._current_series.bars[0].timestamp < oldest_before
+    assert factory_calls == []
+
+
+def test_reactivating_connection_uses_new_routes_provider_for_next_load(
+    provider_registry: ProviderRegistry,
+    qtbot: Any,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    frozen_now = [datetime(2026, 10, 26, 15, 0, tzinfo=UTC)]
+    window, factory_calls, created_providers = _setup_reuse_window(
+        provider_registry, qtbot, tmp_path, monkeypatch, frozen_now,
+    )
+
+    window._request_provider_activation(ALPACA_PAPER_CONNECTION_ID)
+    qtbot.waitUntil(
+        lambda: (
+            window._selected_route.connection.connection_id == ALPACA_PAPER_CONNECTION_ID
+            and not window._provider_session.busy
+            and not window._chart_load_tasks
+            and not window._chart_load_timer.isActive()
+        ),
+        timeout=5000,
+    )
+    first_provider = created_providers[-1]
+
+    window._state.symbol = "XBI"
+    window._state.timeframe = Timeframe.DAILY
+    window._load()
+    qtbot.waitUntil(
+        lambda: (
+            window._current_series is not None
+            and window._current_series.symbol == "XBI"
+            and not window._chart_load_tasks
+            and not window._chart_load_timer.isActive()
+        ),
+        timeout=5000,
+    )
+    assert any(symbol == "XBI" for symbol, *_ in first_provider.calls)
+    first_calls_before_reactivation = len(first_provider.calls)
+    factory_calls.clear()
+
+    # Reactivating the same connection builds a new route and provider.
+    window._request_provider_activation(ALPACA_PAPER_CONNECTION_ID)
+    qtbot.waitUntil(
+        lambda: (
+            len(created_providers) > 0
+            and created_providers[-1] is not first_provider
+            and window._selected_route.aggregator._provider is created_providers[-1]
+            and not window._provider_session.busy
+            and not window._chart_load_tasks
+            and not window._chart_load_timer.isActive()
+        ),
+        timeout=5000,
+    )
+    second_provider = created_providers[-1]
+    assert factory_calls == [ALPACA_PAPER_CONNECTION_ID]
+
+    window._state.symbol = "NVDA"
+    window._state.timeframe = Timeframe.DAILY
+    window._load()
+    qtbot.waitUntil(
+        lambda: (
+            window._current_series is not None
+            and window._current_series.symbol == "NVDA"
+            and not window._chart_load_tasks
+            and not window._chart_load_timer.isActive()
+        ),
+        timeout=5000,
+    )
+
+    assert len(first_provider.calls) == first_calls_before_reactivation
+    assert any(symbol == "NVDA" for symbol, *_ in second_provider.calls)
+    assert factory_calls == [ALPACA_PAPER_CONNECTION_ID]

@@ -201,7 +201,7 @@ def render_window(
         Bar(datetime(2026, 11, 25, tzinfo=timezone.utc), 101.0, 103.0, 99.0, 102.0, 1_000),
     ])
     window._state.extensions.clear()
-    window._current_series = series
+    window._load_state.replace_displayed_series(series)
     window._render(series)
     return window
 

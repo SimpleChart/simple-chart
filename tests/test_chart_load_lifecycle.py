@@ -22,7 +22,6 @@ from data.trading_hours import TradingHours
 from data.provider.base import DataProvider
 from data.provider.routing import DataRoute
 from providers.alpaca.implementation import AlpacaProvider
-from data.provider.config import ProviderConnection
 from provider_support import alpaca_paper_connection, startup_registry
 from data.provider.credentials import CredentialStore, ProviderCredentials
 
@@ -46,6 +45,18 @@ def _window(
     qtbot.addWidget(window)
     monkeypatch.setattr(MainWindow, "_load", production_load)
     return window, production_load
+
+
+def _set_route_provider(window: MainWindow, provider: DataProvider) -> None:
+    route = window._selected_route
+    replacement = DataRoute(
+        route.registry.aggregator(route.connection, provider),
+        route.connection,
+        route.registry,
+    )
+    if window._router.fallback_route is route:
+        window._router.fallback_route = replacement
+    window._router.selected_route = replacement
 
 
 class _FinishedThreadStub:
@@ -102,20 +113,20 @@ def test_load_never_waits_for_running_fetch(
         cancellation_event=threading.Event(),
         older=False,
     )
-    generation_before_load = window._chart_load_generation
+    generation_before_load = window._load_state.generation
 
     try:
         production_load(window)
 
-        assert window._chart_load_generation == generation_before_load + 1
-        assert window._current_chart_request is not None
-        assert window._current_chart_request.symbol == symbol
-        assert window._pending_chart_load == window._current_chart_request
+        assert window._load_state.generation == generation_before_load + 1
+        assert window._load_state.current_request is not None
+        assert window._load_state.current_request.symbol == symbol
+        assert window._load_state.pending_request == window._load_state.current_request
         assert window._chart_load_timer.isActive()
         assert tasks[active_request.generation].cancellation_event.is_set()
     finally:
         window._chart_load_timer.stop()
-        window._pending_chart_load = None
+        window._load_state.dispatched()
         tasks.clear()
 
 
@@ -143,7 +154,7 @@ def test_stopping_data_workers_marks_every_chart_task_cancelled(
             cancellation_event=cancellation_event,
             older=False,
         )
-    window._pending_chart_load = requests[0]
+    window._load_state.requested(requests[0])
     started: list[Any] = []
     monkeypatch.setattr(window, "_start_chart_load", started.append)
 
@@ -151,7 +162,7 @@ def test_stopping_data_workers_marks_every_chart_task_cancelled(
     window._on_chart_thread_finished(0)
 
     assert all(event.is_set() for event in events)
-    assert window._pending_chart_load is None
+    assert window._load_state.pending_request is None
     assert not window._chart_load_timer.isActive()
     assert started == []
     tasks.clear()
@@ -191,7 +202,7 @@ def test_stale_chart_success_and_error_do_not_reach_current_ui_handlers(
         Timeframe.DAILY,
         connection,
     )
-    window._current_chart_request = current_request
+    window._load_state.requested(current_request)
     window._state.symbol = "NVDA"
     window._state.timeframe = Timeframe.DAILY
     accepted: list[str] = []
@@ -229,7 +240,7 @@ def test_terminal_chart_request_rejects_duplicate_delivery(
         Timeframe.DAILY,
         window._selected_route.connection,
     )
-    window._current_chart_request = request
+    window._load_state.requested(request)
     window._state.symbol = request.symbol
     window._state.timeframe = request.timeframe
     accepted: list[str] = []
@@ -262,7 +273,7 @@ def test_finished_task_promotes_latest_pending_request(
     tasks = cast(dict[int, Any], window._chart_load_tasks)
     tasks[1] = _finished_task_stub(request)
     tasks[2] = _finished_task_stub(request)
-    window._pending_chart_load = request
+    window._load_state.requested(request)
     started: list[Any] = []
     monkeypatch.setattr(window, "_start_chart_load", started.append)
 
@@ -272,7 +283,7 @@ def test_finished_task_promotes_latest_pending_request(
     window._on_chart_thread_finished(1)
 
     assert started == [request]
-    assert window._pending_chart_load is None
+    assert window._load_state.pending_request is None
     window._on_chart_thread_finished(2)
     assert started == [request]
     assert tasks == {}
@@ -317,7 +328,8 @@ def test_route_change_before_start_terminates_current_request(
         Timeframe.DAILY,
         alpaca_paper_connection(),
     )
-    window._current_chart_request = request
+    window._load_state.requested(request)
+    window._load_state.dispatched()
     window._state.symbol = request.symbol
     window._state.timeframe = request.timeframe
     errors: list[str] = []
@@ -326,7 +338,7 @@ def test_route_change_before_start_terminates_current_request(
     window._start_chart_load(request)
 
     assert errors == ["The data source changed before the chart load started."]
-    assert window._terminal_chart_generation == request.generation
+    assert window._load_state.is_terminal(request)
     assert window._chart_load_tasks == {}
 
 
@@ -352,6 +364,7 @@ def test_chart_worker_owns_resources_and_is_retained_until_thread_finishes(
             start: datetime,
             end: datetime,
         ) -> list[Bar]:
+            provider_thread_ids.append(threading.get_ident())
             started.set()
             if not release.wait(timeout=2):
                 raise RuntimeError("test provider was not released")
@@ -369,20 +382,13 @@ def test_chart_worker_owns_resources_and_is_retained_until_thread_finishes(
         def native_timeframes(self) -> list[Timeframe]:
             return [Timeframe.DAILY]
 
-    def create_test_provider(
-        connection: ProviderConnection,
-        _credential_store: CredentialStore,
-    ) -> DataProvider:
-        provider_thread_ids.append(threading.get_ident())
-        return BlockingProvider()
-
     real_cache = Cache
 
     def create_test_cache(db_path: str, *, registry: ProviderRegistry) -> Cache:
         cache_thread_ids.append(threading.get_ident())
         return real_cache(db_path, registry=registry)
 
-    monkeypatch.setattr(ProviderRegistry, "create_provider", staticmethod(create_test_provider))
+    _set_route_provider(window, BlockingProvider())
     monkeypatch.setattr(controller_module, "Cache", create_test_cache)
     production_cleanup = window._on_chart_thread_finished
 
@@ -396,7 +402,8 @@ def test_chart_worker_owns_resources_and_is_retained_until_thread_finishes(
         Timeframe.DAILY,
         window._selected_route.connection,
     )
-    window._current_chart_request = request
+    window._load_state.requested(request)
+    window._load_state.dispatched()
     window._state.symbol = request.symbol
     window._state.timeframe = request.timeframe
     accepted: list[str] = []
@@ -451,20 +458,25 @@ def test_cancelled_chart_worker_before_run_emits_only_completion(
     cancelled.set()
     calls: list[str] = []
 
-    def unexpected_provider(
-        connection: ProviderConnection,
-        credential_store: CredentialStore,
-    ) -> DataProvider:
-        calls.append("create")
-        raise AssertionError("cancelled worker created a provider")
+    class UnexpectedProvider(DataProvider):
+        def fetch_bars(
+            self,
+            symbol: str,
+            timeframe: Timeframe,
+            start: datetime,
+            end: datetime,
+        ) -> list[Bar]:
+            calls.append("fetch")
+            raise AssertionError("cancelled worker called provider")
 
-    monkeypatch.setattr(ProviderRegistry, "create_provider", staticmethod(unexpected_provider))
+        def native_timeframes(self) -> list[Timeframe]:
+            return [Timeframe.DAILY]
+
     worker = _FetchWorker(
         window._db_path,
-        window._credential_store,
+        provider_registry.aggregator(request.connection, UnexpectedProvider()),
         request,
         cancelled,
-        provider_factory=window._provider_registry.create_provider,
         registry=provider_registry,
     )
     finished: list[object] = []
@@ -533,17 +545,11 @@ def test_cancel_during_provider_call_persists_range_then_skips_next_call(
         def native_timeframes(self) -> list[Timeframe]:
             return [Timeframe.MIN5, Timeframe.DAILY]
 
-    monkeypatch.setattr(
-        ProviderRegistry,
-        "create_provider",
-        staticmethod(lambda _connection, _store: BlockingProvider()),
-    )
     worker = _FetchWorker(
         window._db_path,
-        window._credential_store,
+        provider_registry.aggregator(request.connection, BlockingProvider()),
         request,
         cancelled,
-        provider_factory=window._provider_registry.create_provider,
         registry=provider_registry,
     )
     finished: list[object] = []
@@ -887,29 +893,22 @@ def test_fetch_worker_uses_completed_boundaries_for_repeat_load(
         def native_timeframes(self) -> list[Timeframe]:
             return [Timeframe.MIN5, Timeframe.DAILY]
 
-    def create_test_provider(
-        connection: ProviderConnection,
-        _credential_store: CredentialStore,
-    ) -> DataProvider:
-        return EmptyProvider()
-
     monkeypatch.setattr(controller_module, "datetime", FixedDateTime)
     monkeypatch.setattr(chart_workers_module, "datetime", FixedDateTime)
-    monkeypatch.setattr(ProviderRegistry, "create_provider", staticmethod(create_test_provider))
     request = window._make_chart_load_request(
         "AAPL",
         Timeframe.MIN5,
         window._selected_route.connection,
     )
+    aggregator = provider_registry.aggregator(request.connection, EmptyProvider())
     results: list[OHLCVSeries] = []
     errors: list[str] = []
 
     for _ in range(2):
         worker = _FetchWorker(
             window._db_path,
-            window._credential_store,
+            aggregator,
             request,
-            provider_factory=window._provider_registry.create_provider,
             registry=provider_registry,
         )
         worker.finished.connect(lambda _request, series: results.append(series))
@@ -977,15 +976,8 @@ def test_fetch_worker_uses_complete_premarket_equity_cache(
         def native_timeframes(self) -> list[Timeframe]:
             return [Timeframe.MIN5, Timeframe.DAILY]
 
-    def create_test_provider(
-        connection: ProviderConnection,
-        _credential_store: CredentialStore,
-    ) -> DataProvider:
-        return NoCallProvider()
-
     monkeypatch.setattr(controller_module, "datetime", FixedDateTime)
     monkeypatch.setattr(chart_workers_module, "datetime", FixedDateTime)
-    monkeypatch.setattr(ProviderRegistry, "create_provider", staticmethod(create_test_provider))
     request = window._make_chart_load_request(
         "AAPL",
         Timeframe.MIN5,
@@ -1023,9 +1015,8 @@ def test_fetch_worker_uses_complete_premarket_equity_cache(
     errors: list[str] = []
     worker = _FetchWorker(
         window._db_path,
-        window._credential_store,
+        provider_registry.aggregator(request.connection, NoCallProvider()),
         request,
-        provider_factory=window._provider_registry.create_provider,
         registry=provider_registry,
     )
     worker.finished.connect(lambda _request, series: results.append(series))
@@ -1086,15 +1077,8 @@ def test_fetch_worker_repairs_stale_premarket_equity_cache(
         def native_timeframes(self) -> list[Timeframe]:
             return [Timeframe.MIN5, Timeframe.DAILY]
 
-    def create_test_provider(
-        connection: ProviderConnection,
-        _credential_store: CredentialStore,
-    ) -> DataProvider:
-        return RepairProvider()
-
     monkeypatch.setattr(controller_module, "datetime", FixedDateTime)
     monkeypatch.setattr(chart_workers_module, "datetime", FixedDateTime)
-    monkeypatch.setattr(ProviderRegistry, "create_provider", staticmethod(create_test_provider))
     request = window._make_chart_load_request(
         "AAPL",
         Timeframe.MIN5,
@@ -1132,9 +1116,8 @@ def test_fetch_worker_repairs_stale_premarket_equity_cache(
     errors: list[str] = []
     worker = _FetchWorker(
         window._db_path,
-        window._credential_store,
+        provider_registry.aggregator(request.connection, RepairProvider()),
         request,
-        provider_factory=window._provider_registry.create_provider,
         registry=provider_registry,
     )
     worker.finished.connect(lambda _request, series: results.append(series))
@@ -1245,11 +1228,14 @@ def test_real_alpaca_factory_worker_materializes_65m_from_cached_5m(
 
     results: list[OHLCVSeries] = []
     errors: list[str] = []
+    provider = window._provider_registry.create_provider(
+        connection,
+        cast(CredentialStore, SyntheticCredentialStore()),
+    )
     worker = _FetchWorker(
         window._db_path,
-        cast(CredentialStore, SyntheticCredentialStore()),
+        provider_registry.aggregator(connection, provider),
         request,
-        provider_factory=window._provider_registry.create_provider,
         registry=provider_registry,
     )
     worker.finished.connect(lambda _request, series: results.append(series))
@@ -1315,13 +1301,7 @@ def test_two_real_workers_do_not_block_latest_debounced_request(
         def native_timeframes(self) -> list[Timeframe]:
             return [Timeframe.DAILY]
 
-    def create_test_provider(
-        connection: ProviderConnection,
-        _credential_store: CredentialStore,
-    ) -> DataProvider:
-        return CoordinatedProvider()
-
-    monkeypatch.setattr(ProviderRegistry, "create_provider", staticmethod(create_test_provider))
+    _set_route_provider(window, CoordinatedProvider())
     production_done = window._on_chart_fetch_done
     production_error = window._on_chart_fetch_error
 
@@ -1364,8 +1344,8 @@ def test_two_real_workers_do_not_block_latest_debounced_request(
     production_load(window)
 
     assert len(window._chart_load_tasks) == 2
-    assert window._pending_chart_load is not None
-    assert window._pending_chart_load.symbol == "NVDA"
+    assert window._load_state.pending_request is not None
+    assert window._load_state.pending_request.symbol == "NVDA"
     assert window._chart_load_timer.isActive()
     assert "NVDA" not in fetch_calls
 
@@ -1378,8 +1358,8 @@ def test_two_real_workers_do_not_block_latest_debounced_request(
         timeout=1000,
     )
 
-    assert window._pending_chart_load is not None
-    assert window._pending_chart_load.symbol == "NVDA"
+    assert window._load_state.pending_request is not None
+    assert window._load_state.pending_request.symbol == "NVDA"
     assert "NVDA" not in fetch_calls
     assert accepted == []
     assert current_errors == []
@@ -1429,18 +1409,17 @@ def test_real_alpaca_factory_and_cache_support_two_chart_workers(
 ) -> None:
     window, _ = _window(provider_registry, qtbot, tmp_path, monkeypatch)
     main_thread_id = threading.get_ident()
-    credential_barrier = threading.Barrier(2)
     fetch_barrier = threading.Barrier(2)
-    credential_thread_ids: list[int] = []
-    credential_thread_lock = threading.Lock()
+    credential_reads = 0
+    fetch_thread_ids: list[int] = []
+    fetch_thread_lock = threading.Lock()
     worker_successes: list[str] = []
     worker_errors: list[str] = []
 
     class SyntheticCredentialStore:
         def get(self, _connection_id: str) -> ProviderCredentials | None:
-            with credential_thread_lock:
-                credential_thread_ids.append(threading.get_ident())
-            credential_barrier.wait(timeout=2)
+            nonlocal credential_reads
+            credential_reads += 1
             return ProviderCredentials({"api_key_id": "synthetic-id", "api_secret": "synthetic-secret"})
 
         def read(
@@ -1468,7 +1447,10 @@ def test_real_alpaca_factory_and_cache_support_two_chart_workers(
         start: datetime,
         end: datetime,
     ) -> list[Bar]:
-        fetch_barrier.wait(timeout=2)
+        if timeframe is Timeframe.DAILY:
+            with fetch_thread_lock:
+                fetch_thread_ids.append(threading.get_ident())
+            fetch_barrier.wait(timeout=2)
         return [Bar(start, 10.0, 11.0, 9.0, 10.5, 100)]
 
     production_done = window._on_chart_fetch_done
@@ -1485,9 +1467,17 @@ def test_real_alpaca_factory_and_cache_support_two_chart_workers(
     monkeypatch.setattr(AlpacaProvider, "fetch_bars", fetch_test_bars)
     monkeypatch.setattr(window, "_on_chart_fetch_done", record_worker_success)
     monkeypatch.setattr(window, "_on_chart_fetch_error", record_worker_error)
-    window._provider_session.credential_store = SyntheticCredentialStore()
+    store = SyntheticCredentialStore()
+    window._provider_session.credential_store = store
     connection = alpaca_paper_connection()
-    window._router.selected_route = DataRoute(Aggregator(DataProvider()), connection, provider_registry)
+    provider = provider_registry.create_provider(
+        connection, cast(CredentialStore, store),
+    )
+    window._router.selected_route = DataRoute(
+        provider_registry.aggregator(connection, provider),
+        connection,
+        provider_registry,
+    )
     requests = [
         window._make_chart_load_request(symbol, Timeframe.DAILY, connection)
         for symbol in ("XLE", "TSLA")
@@ -1500,6 +1490,7 @@ def test_real_alpaca_factory_and_cache_support_two_chart_workers(
 
     assert sorted(worker_successes) == ["TSLA", "XLE"]
     assert worker_errors == []
-    assert len(credential_thread_ids) == 2
-    assert len(set(credential_thread_ids)) == 2
-    assert main_thread_id not in credential_thread_ids
+    assert credential_reads == 1
+    assert len(fetch_thread_ids) == 2
+    assert len(set(fetch_thread_ids)) == 2
+    assert main_thread_id not in fetch_thread_ids

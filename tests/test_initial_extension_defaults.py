@@ -107,13 +107,13 @@ def test_daily_average_defaults_and_per_line_config_survive_chart_loads(
     open_window, source = open_chart
     window = open_window()
     plots = _capture_plots(window, monkeypatch)
-    request = window._current_chart_request
+    request = window._load_state.current_request
     assert request is not None and request.lookback_bars == 50
     assert [state.params["smooth_intraday"] for state in window._state.extensions] == [True] * 3
 
     window._on_timeframe_changed(Timeframe.MIN30)
     _settled(qtbot, window)
-    request = window._current_chart_request
+    request = window._load_state.current_request
     assert request is not None and request.lookback_bars == 0
     first_start, end = next((start, end) for tf, start, end in source.calls if tf == Timeframe.MIN30)
     floor = history_policy.history_start(Timeframe.MIN30, window._selected_route.aggregator, end, US_EQUITY)
@@ -219,7 +219,7 @@ def test_initial_probe_uses_same_defaults_in_fetch_render_and_configure(
     assert is_disabled(invalid_name)
     startup = [state for state in window._state.extensions if state.name == name]
     assert [state.params["level"] for state in startup] == [17, 17]
-    request = window._current_chart_request
+    request = window._load_state.current_request
     assert request is not None and request.lookback_bars == 17
     plots = _capture_plots(window, monkeypatch)
     _settled(qtbot, window)

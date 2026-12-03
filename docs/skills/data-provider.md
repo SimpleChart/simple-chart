@@ -72,7 +72,10 @@ trusted in-process code. The plugin folder is only for chart extensions.
 Return the models from `data/models.py`. Return bars oldest-first with
 UTC-aware timestamps. Return news timestamps normalized to aware UTC, or
 `None` for missing timestamps. Keep symbol and timeframe context in method
-arguments. The aggregator synthesizes only 39m and 65m, from 5m or 1m bars.
+arguments. One provider instance is created per route activation and shared
+concurrently across worker threads (chart loads, live refreshes, older-history
+paging, and quotes), so any mutable client or transport state must be
+thread-safe. The aggregator synthesizes only 39m and 65m, from 5m or 1m bars.
 Temporary daily bars need native 5m bars.
 
 Translate SDK failures using the error types in `data/provider/base.py`.

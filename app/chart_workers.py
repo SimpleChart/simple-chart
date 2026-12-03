@@ -10,22 +10,20 @@ from __future__ import annotations
 import logging
 import threading
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime, timezone
 
 from PyQt6.QtCore import QObject, QThread, pyqtSignal
 
-from app.bar_comparison import ProviderFactory
+from app.chart_load_state import ChartLoadRequest
 from app.errors import ErrorContext, report_error
 from app.load_timing import LoadTimingLog
 from data import bar_sync, history_policy
 from data.aggregator import Aggregator
 from data.bar_sync import BasisReset, SyncCancelled, check_cancelled
 from data.cache import Cache
-from data.models import OHLCVSeries, Timeframe
+from data.models import OHLCVSeries
 from data.provider.base import background_requests
-from data.provider.config import ProviderConnection
-from data.provider.credentials import CredentialStore
 from data.provider.registry import ProviderRegistry
 from data.session import daily_read_end
 from data.timestamps import datetime_to_ms
@@ -36,26 +34,6 @@ _LOGGER = logging.getLogger(__name__)
 
 def _utc_now() -> datetime:
     return datetime.now(tz=timezone.utc)
-
-
-@dataclass(frozen=True)
-class ChartLoadRequest:
-    generation: int
-    symbol: str
-    timeframe: Timeframe
-    connection: ProviderConnection
-    # time.monotonic() at the user action; only for the opt-in timing log.
-    requested_at: float = field(default=0.0, compare=False)
-    # Longest history lookback (chart bars) among the chart's extensions;
-    # widens the first fetch of a two-phase load.
-    lookback_bars: int = field(default=0, compare=False)
-    # History start a symbol refresh rewound this chart's timeframe to; None
-    # reads the clock.
-    history_start: datetime | None = None
-
-    @property
-    def cache_namespace(self) -> str:
-        return self.connection.cache_namespace
 
 
 @dataclass(frozen=True)
@@ -102,12 +80,11 @@ class FetchWorker(QObject):
     def __init__(
         self,
         db_path: str,
-        credential_store: CredentialStore,
+        aggregator: Aggregator,
         request: ChartLoadRequest,
         cancellation_event: threading.Event | None = None,
         load_timing: LoadTimingLog | None = None,
         *,
-        provider_factory: ProviderFactory,
         registry: ProviderRegistry,
         clock: Callable[[], datetime] = _utc_now,
         cache_factory: Callable[..., Cache] = Cache,
@@ -115,8 +92,7 @@ class FetchWorker(QObject):
         super().__init__()
         self._db_path = db_path
         self._registry = registry
-        self._credential_store = credential_store
-        self._provider_factory = provider_factory
+        self._aggregator = aggregator
         self._request = request
         self._cancellation_event = cancellation_event or threading.Event()
         self._load_timing = load_timing or LoadTimingLog(None)
@@ -143,19 +119,14 @@ class FetchWorker(QObject):
         try:
             self._record_step("worker started")
             check_cancelled(self._cancellation_event)
-            provider = self._provider_factory(
-                self._request.connection,
-                self._credential_store,
-            )
             self._record_step("provider ready")
-            aggregator = self._registry.aggregator(self._request.connection, provider)
             now = self._clock()
             with self._cache_factory(self._db_path, registry=self._registry) as cache:
                 try:
-                    series = self._fetch_chart_series(aggregator, cache, now)
+                    series = self._fetch_chart_series(self._aggregator, cache, now)
                 except BasisReset:
                     # Paged timeframe reset for a new adjustment basis: cold reload recent-first.
-                    series = self._fetch_chart_series(aggregator, cache, now)
+                    series = self._fetch_chart_series(self._aggregator, cache, now)
             check_cancelled(self._cancellation_event)
             # Built off the UI thread; rendering reuses the cached arrays.
             series_arrays(series)
@@ -260,14 +231,13 @@ class OlderHistoryWorker(QObject):
     def __init__(
         self,
         db_path: str,
-        credential_store: CredentialStore,
+        aggregator: Aggregator,
         request: ChartLoadRequest,
         displayed_start: datetime,
         displayed_end: datetime,
         bars_wanted: int,
         cancellation_event: threading.Event,
         *,
-        provider_factory: ProviderFactory,
         registry: ProviderRegistry,
         clock: Callable[[], datetime] = _utc_now,
         cache_factory: Callable[..., Cache] = Cache,
@@ -275,8 +245,7 @@ class OlderHistoryWorker(QObject):
         super().__init__()
         self._db_path = db_path
         self._registry = registry
-        self._credential_store = credential_store
-        self._provider_factory = provider_factory
+        self._aggregator = aggregator
         self._request = request
         self._displayed_start = displayed_start
         self._displayed_end = displayed_end
@@ -289,15 +258,11 @@ class OlderHistoryWorker(QObject):
         request = self._request
         try:
             check_cancelled(self._cancellation_event)
-            aggregator = self._registry.aggregator(
-                request.connection,
-                self._provider_factory(request.connection, self._credential_store),
-            )
             with background_requests(self._cancellation_event), self._cache_factory(
                 self._db_path, registry=self._registry
             ) as cache:
                 series, outcome = bar_sync.fetch_older_history(
-                    aggregator,
+                    self._aggregator,
                     cache,
                     request.cache_namespace,
                     request.symbol,
@@ -334,13 +299,12 @@ class LiveRefreshWorker(QObject):
     def __init__(
         self,
         db_path: str,
-        credential_store: CredentialStore,
+        aggregator: Aggregator,
         request: ChartLoadRequest,
         displayed: OHLCVSeries,
         cancellation_event: threading.Event,
         log_errors: bool,
         *,
-        provider_factory: ProviderFactory,
         registry: ProviderRegistry,
         clock: Callable[[], datetime] = _utc_now,
         cache_factory: Callable[..., Cache] = Cache,
@@ -348,8 +312,7 @@ class LiveRefreshWorker(QObject):
         super().__init__()
         self._db_path = db_path
         self._registry = registry
-        self._credential_store = credential_store
-        self._provider_factory = provider_factory
+        self._aggregator = aggregator
         self._request = request
         self._displayed = displayed
         self._cancellation_event = cancellation_event
@@ -362,17 +325,13 @@ class LiveRefreshWorker(QObject):
         displayed_start = self._displayed.bars[0].timestamp
         try:
             check_cancelled(self._cancellation_event)
-            aggregator = self._registry.aggregator(
-                request.connection,
-                self._provider_factory(request.connection, self._credential_store),
-            )
             now = self._clock()
             with background_requests(self._cancellation_event), self._cache_factory(
                 self._db_path, registry=self._registry
             ) as cache:
                 try:
                     series: OHLCVSeries | None = bar_sync.fetch_series_with_concurrent_references(
-                        aggregator,
+                        self._aggregator,
                         self._db_path,
                         cache,
                         request.cache_namespace,
@@ -397,13 +356,13 @@ class LiveRefreshWorker(QObject):
                         series = None
                     else:
                         history_end = history_policy.history_end(
-                            request.timeframe, aggregator, now,
+                            request.timeframe, self._aggregator, now,
                         )
                         if not request.timeframe.is_intraday:
                             history_end = daily_read_end(
-                                aggregator.trading_hours(request.symbol), history_end,
+                                self._aggregator.trading_hours(request.symbol), history_end,
                             )
-                        series = aggregator.series(
+                        series = self._aggregator.series(
                             request.symbol,
                             request.timeframe,
                             cache.get_bars(

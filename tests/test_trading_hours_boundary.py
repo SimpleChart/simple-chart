@@ -62,13 +62,13 @@ def test_chart_series_hours_follow_the_bars_connection(
     window = provider_window.window
     symbol = "GC=F"
     window._symbol_bar.symbol_changed.emit(symbol)
-    qtbot.waitUntil(lambda: window._pending_chart_load is None and not window._data_workers_busy())
+    qtbot.waitUntil(lambda: window._load_state.pending_request is None and not window._data_workers_busy())
     yahoo_series = window._current_series
     assert yahoo_series is not None and yahoo_series.symbol == symbol
     assert yahoo_series.hours is not None and yahoo_series.hours.open_previous_day
 
     _save_and_activate(window, TEST_TOKEN, qtbot)
-    qtbot.waitUntil(lambda: window._pending_chart_load is None and not window._data_workers_busy())
+    qtbot.waitUntil(lambda: window._load_state.pending_request is None and not window._data_workers_busy())
     selected_series = window._current_series
     assert selected_series is not None and selected_series.symbol == symbol and selected_series.bars
     assert selected_series.hours == US_EQUITY

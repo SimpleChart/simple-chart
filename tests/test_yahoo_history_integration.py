@@ -10,10 +10,8 @@ import yfinance as yf
 from yfinance.data import YfData
 from yfinance.exceptions import YFPricesMissingError
 
-from app.chart_workers import (
-    ChartLoadRequest as _ChartLoadRequest,
-    FetchWorker as _FetchWorker,
-)
+from app.chart_load_state import ChartLoadRequest as _ChartLoadRequest
+from app.chart_workers import FetchWorker as _FetchWorker
 from data.bar_sync import fetch_and_cache_bars as _fetch_and_cache_bars
 from data.aggregator import Aggregator
 from data.cache import Cache
@@ -213,7 +211,13 @@ def test_fetch_worker_real_yahoo_failure_emits_error_without_coverage(
     yahoo_transport.fail_history = True
     db_path = str(tmp_path / "test.db")
     request = _ChartLoadRequest(1, "SPY", Timeframe.MIN5, yfinance_connection())
-    worker = _FetchWorker(db_path, UnavailableCredentialStore("not needed"), request, provider_factory=provider_registry.create_provider, registry=provider_registry)
+    aggregator = provider_registry.aggregator(
+        request.connection,
+        provider_registry.create_provider(
+            request.connection, UnavailableCredentialStore("not needed"),
+        ),
+    )
+    worker = _FetchWorker(db_path, aggregator, request, registry=provider_registry)
     errors: list[str] = []
     successes: list[object] = []
     worker.error.connect(lambda identity, message: errors.append(message))

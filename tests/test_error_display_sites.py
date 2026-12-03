@@ -191,7 +191,8 @@ def _current_request(window: MainWindow, timeframe: Timeframe) -> Any:
     request = window._make_chart_load_request(
         "XBI", timeframe, window._selected_route.connection,
     )
-    window._current_chart_request = request
+    window._load_state.requested(request)
+    window._load_state.dispatched()
     window._state.symbol = "XBI"
     window._state.timeframe = timeframe
     return request
@@ -229,11 +230,15 @@ def test_whole_load_error_dialog_and_refresh_status_are_shielded(
     window = _window(provider_registry, qtbot, tmp_path, monkeypatch)
     shown = capture_message_dialogs(monkeypatch)
     exc = _real_error(error_server, label)
-    monkeypatch.setattr(
-        ProviderRegistry,
-        "create_provider",
-        staticmethod(lambda connection, store: _FailingProvider(exc)),
+    route = window._selected_route
+    failing_route = _DataRoute(
+        provider_registry.aggregator(route.connection, _FailingProvider(exc)),
+        route.connection,
+        provider_registry,
     )
+    if window._router.fallback_route is route:
+        window._router.fallback_route = failing_route
+    window._router.selected_route = failing_route
     request = _current_request(window, Timeframe.DAILY)
     window._refresh_reload = _RefreshReload(request, datetime.now(tz=UTC))
     _capture_logs(caplog)
@@ -270,14 +275,14 @@ def test_background_history_error_status_bar_is_shielded(
     window = _window(provider_registry, qtbot, tmp_path, monkeypatch)
     shown = capture_message_dialogs(monkeypatch)
     exc = _real_error(error_server, label)
-    monkeypatch.setattr(
-        ProviderRegistry,
-        "create_provider",
-        staticmethod(lambda connection, store: _FailingProvider(exc)),
-    )
     request = _current_request(window, Timeframe.MIN5)
     window._on_chart_recent_ready(request, _series(300))
-    worker = _FetchWorker(window._db_path, window._credential_store, request, provider_factory=window._provider_registry.create_provider, registry=provider_registry)
+    worker = _FetchWorker(
+        window._db_path,
+        provider_registry.aggregator(request.connection, _FailingProvider(exc)),
+        request,
+        registry=provider_registry,
+    )
     worker.error.connect(window._on_chart_fetch_error)
     _capture_logs(caplog)
 

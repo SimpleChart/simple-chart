@@ -400,7 +400,7 @@ def _assert_others_keep_rendering(scene: _Scene) -> None:
     keys = window._chart.plot_manager.active_series_keys()
     assert _HEALTHY_KEY in keys
     # Built-in SMAs wait for full history while an interim window shows.
-    if window._displayed_history_complete:
+    if window._load_state.displayed_history_complete:
         assert any(key.startswith("sma_") for key in keys)
     assert scene.healthy.CALLS.count("render") == renders + 1
 

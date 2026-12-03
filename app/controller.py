@@ -43,8 +43,14 @@ from PyQt6.QtWidgets import (
 from app.application_settings import ApplicationSettingsDialog
 from app.basis_resolver import BasisResolver
 from app.chart_events import chart_event_markers
-from app.chart_workers import (
+from app.chart_load_state import (
     ChartLoadRequest,
+    ChartLoadState,
+    FailAction,
+    FinishAction,
+    OlderDoneAction,
+)
+from app.chart_workers import (
     ChartLoadTask,
     FetchWorker,
     LiveRefreshWorker,
@@ -263,11 +269,11 @@ class MainWindow(QMainWindow):
             self._extension_runtime,
             get_interactive_series=self._interactive_series,
             get_current_series=lambda: self._current_series,
-            get_current_request=lambda: self._current_chart_request,
+            get_current_request=lambda: self._load_state.current_request,
             get_event_markers=self._chart_event_markers_for,
             reload_extensions=self._reload_extensions,
             flush_held_history_merge=self._flush_held_history_merge,
-            is_stopping=lambda: self._closing or self._stopping_data_workers,
+            is_stopping=lambda: self._closing or self._load_state.stopping,
             get_initial_extensions=lambda: INITIAL_EXTENSIONS,
             show_warning_fn=lambda parent, title, msg: show_warning(parent, title, msg),
             show_information_fn=lambda parent, title, msg: show_information(parent, title, msg),
@@ -400,27 +406,13 @@ class MainWindow(QMainWindow):
         # ------------------------------------------------------------------
         # Chart-load, history-paging, live-refresh, and shutdown state
         # ------------------------------------------------------------------
-        self._chart_load_generation = 0
-        self._current_chart_request: ChartLoadRequest | None = None
-        self._terminal_chart_generation: int | None = None
-        self._pending_chart_load: ChartLoadRequest | None = None
+        self._load_state = ChartLoadState()
         self._chart_load_tasks: dict[int, ChartLoadTask] = {}
         self._symbol_refreshes: dict[tuple[str, str], SymbolRefresh] = {}
         self._symbol_refresh_statuses: dict[tuple[str, str], SymbolRefreshStatus] = {}
         self._refresh_reload: RefreshReload | None = None
 
-        self._partial_history_request: ChartLoadRequest | None = None
-        self._displayed_history_complete = True
-        self._held_history_merge: tuple[ChartLoadRequest, OHLCVSeries] | None = None
-        self._held_older_merge: tuple[ChartLoadRequest, OHLCVSeries] | None = None
-        self._older_history_stopped: ChartLoadRequest | None = None
-        self._older_history_exhausted: ChartLoadRequest | None = None
-        self._go_to_date: date | None = None
-        self._go_to_date_target_ms: int | None = None
-        self._go_to_date_carried = False
-        self._history_progress_ms: int | None = None
         self._last_history_refresh = 0.0
-        self._history_refresh_deferred = False
         self._history_refresh_timer = QTimer(self)
         self._history_refresh_timer.setSingleShot(True)
         self._history_refresh_timer.timeout.connect(self._refresh_partial_history)
@@ -431,7 +423,6 @@ class MainWindow(QMainWindow):
         self._chart_load_timer.setInterval(_CHART_LOAD_DEBOUNCE_MS)
         self._chart_load_timer.timeout.connect(self._dispatch_pending_chart_load)
 
-        self._stopping_data_workers = False
         self._closing = False
         self._close_finalized = False
         self._close_finalize_scheduled = False
@@ -441,8 +432,6 @@ class MainWindow(QMainWindow):
         self._live_refresh_timer.timeout.connect(self._refresh_live_bars)
         self._live_refresh_failing = False
 
-        self._current_series: OHLCVSeries | None = None
-        self._chart_load_pending = False
         self._bar_correction_notice: str | None = None
         self._extension_notice: str | None = None
         self._history_status_message: str | None = None
@@ -525,9 +514,13 @@ class MainWindow(QMainWindow):
             return []
         return chart_event_markers(series, self._earnings.history, self._earnings.visibility)
 
+    @property
+    def _current_series(self) -> OHLCVSeries | None:
+        return self._load_state.displayed_series
+
     def _interactive_series(self) -> OHLCVSeries | None:
         """Displayed series chart input resolves against; None while a load replaces it."""
-        return None if self._chart_load_pending else self._current_series
+        return self._load_state.interactive_series
 
     def _on_chart_symbol_entry(self, first_character: str) -> bool:
         if self._closing or self._extensions.interacting:
@@ -540,14 +533,13 @@ class MainWindow(QMainWindow):
         self._load()
 
     def _on_timeframe_changed(self, tf: Timeframe) -> None:
-        if self._go_to_date is not None and self._go_to_date_carried:
-            target_date: date | None = self._go_to_date
-        else:
+        target_date = self._load_state.carried_go_to_date
+        if target_date is None:
             price_vb = self._chart.plot_manager.price_viewbox()
             target_date = None if price_vb.at_newest_bars() else self._view_center_date()
         self._state.timeframe = tf
         self._load()
-        if target_date is not None and self._chart_load_pending:
+        if target_date is not None and self._load_state.awaiting_first_draw:
             self._start_go_to_date(target_date, carried=True)
 
     @property
@@ -585,13 +577,27 @@ class MainWindow(QMainWindow):
         Clears the chart immediately so the user sees a clean slate while
         loading, rather than stale data from the previous symbol.
         """
-        if self._stopping_data_workers or self._state.symbol is None:
+        if self._load_state.stopping or self._state.symbol is None:
             return
         requested_at = time.monotonic()
         self._live_refresh_failing = False
 
         self._extensions.end_interaction_sessions()
-        self._chart_load_pending = True
+        route = self._route_for_symbol(self._state.symbol)
+        hours = route.aggregator.trading_hours(self._state.symbol)
+        allow_stock_timeframes = hours is None or hours.stock_session
+        if not allow_stock_timeframes and self._state.timeframe in STOCK_ONLY_TIMEFRAMES:
+            self._state.timeframe = _STOCK_TIMEFRAME_FALLBACK
+            history_start = None
+        request = self._make_chart_load_request(
+            self._state.symbol,
+            self._state.timeframe,
+            route.connection,
+            requested_at,
+            history_start,
+        )
+        self._load_state.requested(request)
+
         self._chart.clear_all()
         self._chart.legend.clear_all()
         self._update_extension_notice([])
@@ -603,23 +609,10 @@ class MainWindow(QMainWindow):
         if quote_refreshed:
             self._refresh_level1()
 
-        route = self._route_for_symbol(self._state.symbol)
-        hours = route.aggregator.trading_hours(self._state.symbol)
-        allow_stock_timeframes = hours is None or hours.stock_session
-        if not allow_stock_timeframes and self._state.timeframe in STOCK_ONLY_TIMEFRAMES:
-            self._state.timeframe = _STOCK_TIMEFRAME_FALLBACK
-            history_start = None
         self._symbol_bar.set_timeframe(self._state.timeframe)
         self._symbol_bar.set_stock_timeframes_enabled(allow_stock_timeframes)
         self._data_source_status.set_data_source(route.display_name, "pending")
 
-        request = self._make_chart_load_request(
-            self._state.symbol,
-            self._state.timeframe,
-            route.connection,
-            requested_at,
-            history_start,
-        )
         for task in self._chart_load_tasks.values():
             task.cancellation_event.set()
         self._record_load_step(request, "load requested")
@@ -627,16 +620,9 @@ class MainWindow(QMainWindow):
             request.generation if quote_refreshed else None
         )
         self._drop_refresh_reload()
-        self._current_chart_request = request
-        self._terminal_chart_generation = None
-        self._partial_history_request = None
-        self._held_history_merge = None
-        self._held_older_merge = None
-        self._clear_go_to_date()
         self._extension_runtime.set_older_history_may_arrive(True)
-        self._reset_history_refresh()
+        self._history_refresh_timer.stop()
         self._clear_history_status_message()
-        self._pending_chart_load = request
         self._chart_load_timer.start()
 
     def _make_chart_load_request(
@@ -647,9 +633,8 @@ class MainWindow(QMainWindow):
         requested_at: float = 0.0,
         history_start: datetime | None = None,
     ) -> ChartLoadRequest:
-        self._chart_load_generation += 1
         return ChartLoadRequest(
-            generation=self._chart_load_generation,
+            generation=self._load_state.next_generation(),
             symbol=symbol,
             timeframe=timeframe,
             connection=connection,
@@ -659,9 +644,9 @@ class MainWindow(QMainWindow):
         )
 
     def _dispatch_pending_chart_load(self) -> None:
-        request = self._pending_chart_load
+        request = self._load_state.pending_request
         if (
-            self._stopping_data_workers
+            self._load_state.stopping
             or request is None
             or len(self._chart_load_tasks) >= _MAX_ACTIVE_CHART_LOADS
             or (request.cache_namespace, request.symbol) in self._symbol_refreshes
@@ -673,21 +658,23 @@ class MainWindow(QMainWindow):
             )
         ):
             return
-        self._pending_chart_load = None
-        self._start_chart_load(request)
+        dispatched = self._load_state.dispatched()
+        if dispatched is None:
+            return
+        self._start_chart_load(dispatched)
 
     def _start_chart_load(self, request: ChartLoadRequest) -> None:
-        if self._stopping_data_workers:
+        if self._load_state.stopping:
             return
         route = self._route_for_symbol(request.symbol)
         if route.connection != request.connection:
-            if (
-                self._current_chart_request == request
-                and self._terminal_chart_generation != request.generation
-                and self._state.symbol == request.symbol
-                and self._state.timeframe == request.timeframe
-            ):
-                self._terminal_chart_generation = request.generation
+            action = self._load_state.failed(
+                request,
+                symbol=self._state.symbol,
+                timeframe=self._state.timeframe,
+                connection=request.connection,
+            )
+            if action is not FailAction.IGNORE:
                 self._end_refresh_reload(request, True)
                 self._on_fetch_error(
                     "The data source changed before the chart load started."
@@ -698,11 +685,10 @@ class MainWindow(QMainWindow):
         cancellation_event = threading.Event()
         worker = FetchWorker(
             db_path=self._db_path,
-            credential_store=self._credential_store,
+            aggregator=route.aggregator,
             request=request,
             cancellation_event=cancellation_event,
             load_timing=self._load_timing,
-            provider_factory=self._provider_registry.create_provider,
             registry=self._provider_registry,
             clock=lambda: datetime.now(tz=timezone.utc),
             cache_factory=lambda *args, **kwargs: Cache(*args, **kwargs),
@@ -741,7 +727,7 @@ class MainWindow(QMainWindow):
             return
         task.thread.deleteLater()
         self._rewind_drained_symbols()
-        if not self._stopping_data_workers and not self._chart_load_timer.isActive():
+        if not self._load_state.stopping and not self._chart_load_timer.isActive():
             self._dispatch_pending_chart_load()
         self._maybe_finalize_close()
         QTimer.singleShot(0, self._check_older_history)
@@ -894,13 +880,13 @@ class MainWindow(QMainWindow):
                 continue
             self.symbol_rewound.emit(refresh.cache_namespace, refresh.symbol)
             if (
-                not self._stopping_data_workers
+                not self._load_state.stopping
                 and self._state.symbol == refresh.symbol
                 and self._route_for_symbol(refresh.symbol).cache_namespace
                 == refresh.cache_namespace
             ):
                 self._load(history_starts[self._state.timeframe])
-                request = self._current_chart_request
+                request = self._load_state.current_request
                 assert request is not None
                 self._refresh_reload = RefreshReload(request, now)
                 self._set_symbol_refresh_status(
@@ -915,24 +901,18 @@ class MainWindow(QMainWindow):
     # Chart fetch, interim backfill, older-history paging, live polling
     # ------------------------------------------------------------------
 
-    def _is_current_chart_request(self, request: ChartLoadRequest) -> bool:
-        if (
-            self._stopping_data_workers
-            or self._current_chart_request != request
-            or self._terminal_chart_generation == request.generation
-            or self._state.symbol != request.symbol
-            or self._state.timeframe != request.timeframe
-        ):
-            return False
-        return self._route_for_symbol(request.symbol).connection == request.connection
-
     def _on_chart_recent_ready(
         self, request: ChartLoadRequest, series: OHLCVSeries,
     ) -> None:
-        if not self._is_current_chart_request(request):
+        if not self._load_state.recent_shown(
+            request,
+            series,
+            symbol=self._state.symbol,
+            timeframe=self._state.timeframe,
+            connection=self._route_for_symbol(request.symbol).connection,
+        ):
             return
         self._record_load_step(request, "recent delivered")
-        self._partial_history_request = request
         self._on_fetch_done(series, history_complete=False)
         self._record_render_steps(request)
 
@@ -953,14 +933,17 @@ class MainWindow(QMainWindow):
     def _on_chart_history_progress(
         self, request: ChartLoadRequest, earliest_ms: int,
     ) -> None:
-        if (
-            request != self._partial_history_request
-            or not self._is_current_chart_request(request)
+        if not self._load_state.history_progress(
+            request,
+            earliest_ms,
+            symbol=self._state.symbol,
+            timeframe=self._state.timeframe,
+            connection=self._route_for_symbol(request.symbol).connection,
         ):
             return
-        self._history_progress_ms = earliest_ms
         ext_ms = self._extension_runtime.pending_history_start_ms
-        goto_ms = self._go_to_date_target_ms
+        target = self._load_state.go_to_date_target
+        goto_ms = None if target is None else target.target_ms
         if (
             (ext_ms is not None and earliest_ms <= ext_ms)
             or (goto_ms is not None and earliest_ms <= goto_ms)
@@ -976,26 +959,23 @@ class MainWindow(QMainWindow):
             max(0, int(_HISTORY_REFRESH_INTERVAL_MS - elapsed_ms))
         )
 
-    def _reset_history_refresh(self) -> None:
-        self._history_refresh_timer.stop()
-        self._history_progress_ms = None
-        self._history_refresh_deferred = False
-
     def _refresh_partial_history(self) -> None:
-        request = self._partial_history_request
-        start_ms = self._history_progress_ms
-        displayed = self._current_series
-        if (
-            request is None
-            or start_ms is None
-            or displayed is None
-            or not displayed.bars
-            or self._stopping_data_workers
-            or not self._is_current_chart_request(request)
-        ):
+        current = self._load_state.current_request
+        connection = (
+            None
+            if current is None
+            else self._route_for_symbol(current.symbol).connection
+        )
+        target = self._load_state.partial_refresh_target(
+            symbol=self._state.symbol,
+            timeframe=self._state.timeframe,
+            connection=connection,
+        )
+        if target is None:
             return
+        request, start_ms, displayed = target
         if self._extensions.interacting:
-            self._history_refresh_deferred = True
+            self._load_state.defer_history_refresh()
             return
         bars = self._cache.get_bars(
             request.cache_namespace,
@@ -1018,31 +998,39 @@ class MainWindow(QMainWindow):
     def _on_chart_fetch_done(
         self, request: ChartLoadRequest, series: OHLCVSeries,
     ) -> None:
-        if not self._is_current_chart_request(request):
+        action = self._load_state.finished(
+            request,
+            series,
+            symbol=self._state.symbol,
+            timeframe=self._state.timeframe,
+            connection=self._route_for_symbol(request.symbol).connection,
+        )
+        if action is FinishAction.IGNORE:
             return
         self._record_load_step(request, "history delivered")
-        self._terminal_chart_generation = request.generation
         self._end_refresh_reload(request, False)
-        if self._partial_history_request != request:
+        if action is FinishAction.DRAW:
             self._on_fetch_done(series)
             self._record_render_steps(request)
             return
-        self._held_history_merge = (request, series)
         self._flush_held_history_merge()
 
     def _on_chart_fetch_error(
         self, request: ChartLoadRequest, message: str,
     ) -> None:
-        if not self._is_current_chart_request(request):
+        action = self._load_state.failed(
+            request,
+            symbol=self._state.symbol,
+            timeframe=self._state.timeframe,
+            connection=self._route_for_symbol(request.symbol).connection,
+        )
+        if action is FailAction.IGNORE:
             return
         self._record_load_step(request, "error delivered")
-        self._terminal_chart_generation = request.generation
         self._end_refresh_reload(request, True)
-        if self._partial_history_request != request:
-            self._clear_go_to_date()
+        if action is FailAction.LOAD_ERROR:
             self._on_fetch_error(message)
             return
-        self._older_history_stopped = request
         route = self._route_for_symbol(request.symbol)
         self._data_source_status.set_data_source(route.display_name, "error")
         self._history_status_message = (
@@ -1053,31 +1041,36 @@ class MainWindow(QMainWindow):
         self._fail_pending_go_to_date()
 
     def _flush_held_history_merge(self) -> None:
-        interacting = self._extensions.interacting
-        if self._history_refresh_deferred and not interacting:
-            self._history_refresh_deferred = False
+        if self._extensions.interacting:
+            return
+        if self._load_state.take_deferred_history_refresh():
             self._schedule_history_refresh()
-        held_older = self._held_older_merge
-        if held_older is not None and not interacting:
-            self._held_older_merge = None
-            if self._older_result_applies(held_older[0]):
-                self._apply_history_merge(held_older[1])
-        held = self._held_history_merge
-        if held is None or interacting:
-            return
-        self._held_history_merge = None
-        request, series = held
-        if (
-            self._stopping_data_workers
-            or request != self._current_chart_request
-            or request != self._partial_history_request
-            or self._state.symbol != request.symbol
-            or self._state.timeframe != request.timeframe
-            or self._route_for_symbol(request.symbol).connection != request.connection
+        held_older = self._load_state.pop_held_older_merge()
+        if held_older is not None and self._load_state.older_result_applies(
+            held_older.request,
+            symbol=self._state.symbol,
+            timeframe=self._state.timeframe,
+            connection=self._route_for_symbol(held_older.request.symbol).connection,
         ):
+            if held_older.live:
+                self._apply_history_merge(held_older.series, live=True)
+            else:
+                self._apply_history_merge(held_older.series)
+        held = self._load_state.held_history_merge
+        if held is None:
             return
-        self._apply_history_merge(series)
-        self._record_load_step(request, "merge done")
+        flushed = self._load_state.pop_held_history_merge(
+            symbol=self._state.symbol,
+            timeframe=self._state.timeframe,
+            connection=self._route_for_symbol(held.request.symbol).connection,
+        )
+        if flushed is None:
+            return
+        if flushed.live:
+            self._apply_history_merge(flushed.series, live=True)
+        else:
+            self._apply_history_merge(flushed.series)
+        self._record_load_step(flushed.request, "merge done")
 
     def _record_load_step(self, request: ChartLoadRequest, step: str) -> None:
         self._load_timing.record(
@@ -1119,10 +1112,8 @@ class MainWindow(QMainWindow):
             if live and view.left() <= len(previous.bars) - 1 <= view.right():
                 x_shift += max(0, len(series.bars) - prepended - len(previous.bars))
         if history_complete:
-            self._partial_history_request = None
-            self._reset_history_refresh()
-        self._displayed_history_complete = history_complete
-        self._current_series = series
+            self._history_refresh_timer.stop()
+        self._load_state.history_merged(series, history_complete=history_complete)
         with pm.preserving_viewport(x_shift=x_shift):
             pm.draw_candles(series)
             pm.draw_volume(series)
@@ -1155,12 +1146,8 @@ class MainWindow(QMainWindow):
     def _on_fetch_done(
         self, series: OHLCVSeries, history_complete: bool = True,
     ) -> None:
-        self._displayed_history_complete = history_complete
-        if history_complete:
-            self._partial_history_request = None
         self._extensions.switch_symbol_state(series.symbol)
-        self._current_series = series
-        self._chart_load_pending = False
+        self._load_state.display_fetched(series, history_complete=history_complete)
         route = self._route_for_symbol(series.symbol)
         self._data_source_status.set_data_source(
             route.display_name,
@@ -1177,7 +1164,7 @@ class MainWindow(QMainWindow):
             self._show_status_message(self._chart_status_text(self._history_status_message))
         self._symbol_bar.set_symbol(series.symbol, preserve_edit=True)
         self._watchlist.set_active_symbol(series.symbol)
-        request = self._current_chart_request
+        request = self._load_state.current_request
         if (
             request is None
             or self._quote_refreshed_generation != request.generation
@@ -1191,17 +1178,13 @@ class MainWindow(QMainWindow):
 
     def _earlier_pending_history_ms(self) -> int | None:
         ext_ms = self._extension_runtime.pending_history_start_ms
-        goto_ms = self._go_to_date_target_ms
+        target = self._load_state.go_to_date_target
+        goto_ms = None if target is None else target.target_ms
         if ext_ms is None:
             return goto_ms
         if goto_ms is None:
             return ext_ms
         return min(ext_ms, goto_ms)
-
-    def _clear_go_to_date(self) -> None:
-        self._go_to_date = None
-        self._go_to_date_target_ms = None
-        self._go_to_date_carried = False
 
     def _series_session_dates(self, series: OHLCVSeries) -> np.ndarray:
         timestamps_ms = series_arrays(series).timestamps_ms
@@ -1240,45 +1223,33 @@ class MainWindow(QMainWindow):
         return datetime.now().date() if center is None else center
 
     def _on_go_to_date_requested(self) -> None:
-        if self._closing or self._stopping_data_workers:
+        if self._closing or self._load_state.stopping:
             return
         chosen = ask_go_to_date(self, self._default_go_to_date())
-        if chosen is None or self._closing or self._stopping_data_workers:
+        if chosen is None or self._closing or self._load_state.stopping:
             return
         self._start_go_to_date(chosen)
 
-    def _older_history_is_stopped(self) -> bool:
-        return (
-            self._current_chart_request is not None
-            and self._older_history_stopped == self._current_chart_request
-        )
-
-    def _older_history_is_exhausted(self) -> bool:
-        return (
-            self._current_chart_request is not None
-            and self._older_history_exhausted == self._current_chart_request
-        )
-
     def _waiting_for_full_day(self, series: OHLCVSeries, target_ms: int | None) -> bool:
         return (
-            not self._displayed_history_complete
-            and not self._older_history_is_stopped()
+            not self._load_state.displayed_history_complete
+            and not self._load_state.older_history_is_stopped()
             and series.timeframe.is_intraday
             and target_ms is not None
             and datetime_to_ms(series.bars[0].timestamp) > target_ms
         )
 
     def _start_go_to_date(self, target: date, *, carried: bool = False) -> None:
-        self._clear_go_to_date()
+        self._load_state.clear_go_to_date()
         series = self._interactive_series()
         if series is None:
-            if self._chart_load_pending and self._state.symbol is not None:
+            if self._load_state.awaiting_first_draw and self._state.symbol is not None:
                 hours = self._route_for_symbol(
                     self._state.symbol
                 ).aggregator.trading_hours(self._state.symbol)
-                self._go_to_date = target
-                self._go_to_date_target_ms = _go_to_date_start_ms(target, hours)
-                self._go_to_date_carried = carried
+                self._load_state.go_to_date_requested(
+                    target, _go_to_date_start_ms(target, hours), carried=carried,
+                )
             return
         if not series.bars:
             return
@@ -1288,19 +1259,17 @@ class MainWindow(QMainWindow):
             and self._try_center_on_date(series, target)
         ):
             return
-        if self._older_history_is_stopped():
+        if self._load_state.older_history_is_stopped():
             self._go_to_oldest_bar(
-                series, show_earliest=self._older_history_is_exhausted(),
+                series, show_earliest=self._load_state.older_history_is_exhausted(),
             )
             return
-        self._go_to_date = target
-        self._go_to_date_target_ms = target_ms
-        self._go_to_date_carried = carried
-        if self._displayed_history_complete:
+        self._load_state.go_to_date_requested(target, target_ms, carried=carried)
+        if self._load_state.displayed_history_complete:
             self._check_older_history()
         elif (
-            self._history_progress_ms is not None
-            and self._history_progress_ms <= self._go_to_date_target_ms
+            self._load_state.history_progress_ms is not None
+            and self._load_state.history_progress_ms <= target_ms
         ):
             self._schedule_history_refresh()
 
@@ -1327,7 +1296,7 @@ class MainWindow(QMainWindow):
         return True
 
     def _go_to_oldest_bar(self, series: OHLCVSeries, *, show_earliest: bool) -> None:
-        self._clear_go_to_date()
+        self._load_state.clear_go_to_date()
         if not series.bars:
             return
         self._chart.plot_manager.price_viewbox().jump_to_first_bar()
@@ -1339,30 +1308,30 @@ class MainWindow(QMainWindow):
             )
 
     def _fail_pending_go_to_date(self) -> None:
-        if self._go_to_date is None:
+        if self._load_state.go_to_date_target is None:
             return
         series = self._current_series
         if series is not None:
             self._go_to_oldest_bar(series, show_earliest=False)
         else:
-            self._clear_go_to_date()
+            self._load_state.clear_go_to_date()
 
     def _resolve_pending_go_to_date(self) -> None:
-        target = self._go_to_date
+        target = self._load_state.go_to_date_target
         series = self._current_series
         if target is None or series is None:
             return
         if not series.bars:
-            self._clear_go_to_date()
+            self._load_state.clear_go_to_date()
             return
-        if self._waiting_for_full_day(series, self._go_to_date_target_ms):
+        if self._waiting_for_full_day(series, target.target_ms):
             return
-        if self._try_center_on_date(series, target):
-            self._clear_go_to_date()
+        if self._try_center_on_date(series, target.date):
+            self._load_state.clear_go_to_date()
             return
-        if self._older_history_is_stopped():
+        if self._load_state.older_history_is_stopped():
             self._go_to_oldest_bar(
-                series, show_earliest=self._older_history_is_exhausted(),
+                series, show_earliest=self._load_state.older_history_is_exhausted(),
             )
 
     def _check_older_history(self) -> None:
@@ -1373,7 +1342,7 @@ class MainWindow(QMainWindow):
             pending_ms is not None
             and series is not None
             and series.bars
-            and self._displayed_history_complete
+            and self._load_state.displayed_history_complete
         ):
             bars_per_day = max(1, bars_for_n_days(1, series.timeframe))
             gap = series.bars[0].timestamp - ms_to_datetime(pending_ms)
@@ -1382,34 +1351,49 @@ class MainWindow(QMainWindow):
                     bars_wanted,
                     math.ceil(gap.days * 5 / 7 * bars_per_day) + bars_per_day,
                 )
-            elif self._go_to_date is not None:
+            elif self._load_state.go_to_date_target is not None:
                 bars_wanted = max(bars_wanted, bars_per_day)
         if bars_wanted > 0:
             self._on_older_history_wanted(bars_wanted)
 
+    def _has_task_for_symbol(self, request: ChartLoadRequest) -> bool:
+        key = (request.cache_namespace, request.symbol)
+        return any(
+            (task.request.cache_namespace, task.request.symbol) == key
+            for task in self._chart_load_tasks.values()
+        )
+
     def _on_older_history_wanted(self, bars_wanted: int) -> None:
         if (
-            self._partial_history_request is not None
-            and self._partial_history_request == self._current_chart_request
-            and self._history_progress_ms is not None
+            self._load_state.can_refresh_partial_history()
             and self._price_view_exposes_left_gap()
         ):
             self._schedule_history_refresh()
             return
-        settled = self._settled_chart()
-        if settled is None or self._older_history_stopped == settled[0]:
+        current = self._load_state.current_request
+        if current is None:
+            return
+        key = (current.cache_namespace, current.symbol)
+        settled = self._load_state.settled_for_older_history(
+            symbol=self._state.symbol,
+            timeframe=self._state.timeframe,
+            connection=self._route_for_symbol(current.symbol).connection,
+            task_running_for_symbol=self._has_task_for_symbol(current),
+            symbol_refresh_pending=key in self._symbol_refreshes,
+        )
+        if settled is None:
             return
         request, series = settled
+        route = self._route_for_symbol(request.symbol)
         cancellation_event = threading.Event()
         worker = OlderHistoryWorker(
             self._db_path,
-            self._credential_store,
+            route.aggregator,
             request,
             series.bars[0].timestamp,
             series.bars[-1].timestamp,
             bars_wanted,
             cancellation_event,
-            provider_factory=self._provider_registry.create_provider,
             registry=self._provider_registry,
             clock=lambda: datetime.now(tz=timezone.utc),
             cache_factory=lambda *args, **kwargs: Cache(*args, **kwargs),
@@ -1421,30 +1405,17 @@ class MainWindow(QMainWindow):
         self._launch_chart_task(request, worker, cancellation_event, older=True)
 
     def _settled_chart(self) -> tuple[ChartLoadRequest, OHLCVSeries] | None:
-        request = self._current_chart_request
-        series = self._current_series
-        if (
-            self._stopping_data_workers
-            or request is None
-            or series is None
-            or not series.bars
-            or series.symbol != request.symbol
-            or series.timeframe != request.timeframe
-            or not self._displayed_history_complete
-            or self._chart_load_pending
-            or self._pending_chart_load is not None
-            or self._held_history_merge is not None
-            or self._held_older_merge is not None
-            or (request.cache_namespace, request.symbol) in self._symbol_refreshes
-            or any(
-                (task.request.cache_namespace, task.request.symbol)
-                == (request.cache_namespace, request.symbol)
-                for task in self._chart_load_tasks.values()
-            )
-            or not self._older_result_applies(request)
-        ):
+        request = self._load_state.current_request
+        if request is None:
             return None
-        return request, series
+        key = (request.cache_namespace, request.symbol)
+        return self._load_state.settled_for_live_refresh(
+            symbol=self._state.symbol,
+            timeframe=self._state.timeframe,
+            connection=self._route_for_symbol(request.symbol).connection,
+            task_running_for_symbol=self._has_task_for_symbol(request),
+            symbol_refresh_pending=key in self._symbol_refreshes,
+        )
 
     def _refresh_live_bars(self) -> None:
         settled = self._settled_chart()
@@ -1461,12 +1432,11 @@ class MainWindow(QMainWindow):
         cancellation_event = threading.Event()
         worker = LiveRefreshWorker(
             self._db_path,
-            self._credential_store,
+            route.aggregator,
             request,
             series,
             cancellation_event,
             log_errors=not self._live_refresh_failing,
-            provider_factory=self._provider_registry.create_provider,
             registry=self._provider_registry,
             clock=lambda: datetime.now(tz=timezone.utc),
             cache_factory=lambda *args, **kwargs: Cache(*args, **kwargs),
@@ -1475,18 +1445,19 @@ class MainWindow(QMainWindow):
         worker.error.connect(self._on_live_refresh_error)
         self._launch_chart_task(request, worker, cancellation_event)
 
-    def _live_result_applies(
-        self, request: ChartLoadRequest, displayed: OHLCVSeries,
-    ) -> bool:
-        return self._older_result_applies(request) and self._current_series is displayed
-
     def _on_live_refresh_done(
         self,
         request: ChartLoadRequest,
         displayed: OHLCVSeries,
         series: OHLCVSeries | None,
     ) -> None:
-        if not self._live_result_applies(request, displayed):
+        if not self._load_state.live_result_applies(
+            request,
+            displayed,
+            symbol=self._state.symbol,
+            timeframe=self._state.timeframe,
+            connection=self._route_for_symbol(request.symbol).connection,
+        ):
             return
         self._live_refresh_failing = False
         route = self._route_for_symbol(request.symbol)
@@ -1511,21 +1482,17 @@ class MainWindow(QMainWindow):
     def _on_live_refresh_error(
         self, request: ChartLoadRequest, displayed: OHLCVSeries,
     ) -> None:
-        if not self._live_result_applies(request, displayed):
+        if not self._load_state.live_result_applies(
+            request,
+            displayed,
+            symbol=self._state.symbol,
+            timeframe=self._state.timeframe,
+            connection=self._route_for_symbol(request.symbol).connection,
+        ):
             return
         self._live_refresh_failing = True
         route = self._route_for_symbol(request.symbol)
         self._data_source_status.set_data_source(route.display_name, "error")
-
-    def _older_result_applies(self, request: ChartLoadRequest) -> bool:
-        return (
-            not self._stopping_data_workers
-            and request == self._current_chart_request
-            and self._state.symbol == request.symbol
-            and self._state.timeframe == request.timeframe
-            and self._route_for_symbol(request.symbol).connection == request.connection
-            and self._current_series is not None
-        )
 
     def _on_older_history_done(
         self,
@@ -1533,37 +1500,51 @@ class MainWindow(QMainWindow):
         series: OHLCVSeries | None,
         outcome: str,
     ) -> None:
-        if not self._older_result_applies(request):
+        exhausted = outcome == bar_sync.OLDER_EXHAUSTED
+        action = self._load_state.older_done(
+            request,
+            series,
+            reset=outcome == bar_sync.OLDER_RESET,
+            exhausted=exhausted,
+            interacting=self._extensions.interacting,
+            symbol=self._state.symbol,
+            timeframe=self._state.timeframe,
+            connection=self._route_for_symbol(request.symbol).connection,
+        )
+        if action is OlderDoneAction.IGNORE:
             return
         self._clear_history_status_message()
-        if outcome == bar_sync.OLDER_RESET:
-            pending_go_to = self._go_to_date
-            carried = self._go_to_date_carried
+        if action is OlderDoneAction.RESET:
+            pending_go_to = self._load_state.go_to_date_target
             self._load()
             if pending_go_to is not None:
-                self._start_go_to_date(pending_go_to, carried=carried)
+                self._start_go_to_date(
+                    pending_go_to.date, carried=pending_go_to.carried,
+                )
             return
-        if outcome == bar_sync.OLDER_EXHAUSTED:
-            self._older_history_stopped = request
-            self._older_history_exhausted = request
+        if exhausted:
             self._extension_runtime.set_older_history_may_arrive(False)
-            if series is None:
+            if action is OlderDoneAction.NO_SERIES:
                 self._reload_extensions(draw_bars=False)
-        if series is None:
+        if action is OlderDoneAction.NO_SERIES:
             self._resolve_pending_go_to_date()
             return
-        if self._extensions.interacting:
-            self._held_older_merge = (request, series)
+        if action is OlderDoneAction.HELD:
             return
+        assert series is not None
         self._apply_history_merge(series)
 
     def _on_older_history_error(
         self, request: ChartLoadRequest, message: str,
     ) -> None:
-        if not self._older_result_applies(request):
+        if not self._load_state.older_failed(
+            request,
+            symbol=self._state.symbol,
+            timeframe=self._state.timeframe,
+            connection=self._route_for_symbol(request.symbol).connection,
+        ):
             return
         self._clear_history_status_message()
-        self._older_history_stopped = request
         self._fail_pending_go_to_date()
         self._show_status_message(message, _OLDER_HISTORY_ERROR_MS)
 
@@ -1666,7 +1647,7 @@ class MainWindow(QMainWindow):
                     timeframe=self._state.timeframe,
                     bars=bars,
                 )
-                self._current_series = series
+                self._load_state.replace_displayed_series(series)
 
         pm = self._chart.plot_manager
         if draw_bars:
@@ -1678,14 +1659,15 @@ class MainWindow(QMainWindow):
                 pm.draw_candles(series)
                 pm.draw_volume(series)
 
+        history_complete = self._load_state.displayed_history_complete
         if preserve_view:
             with pm.preserving_viewport():
                 render_passes = self._extensions.draw_all(
-                    series, self._displayed_history_complete,
+                    series, history_complete,
                 )
         else:
             render_passes = self._extensions.draw_all(
-                series, self._displayed_history_complete,
+                series, history_complete,
             )
         self._update_extension_notice(render_passes)
         pm.refresh(preserve_view=preserve_view)
@@ -1759,7 +1741,7 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------
 
     def _on_application_settings(self) -> None:
-        if self._closing or self._stopping_data_workers:
+        if self._closing or self._load_state.stopping:
             return
         if self._provider_session.busy:
             show_information(
@@ -1821,17 +1803,17 @@ class MainWindow(QMainWindow):
                 self._request_provider_activation(connection_id)
 
     def _request_provider_activation(self, connection_id: str) -> None:
-        if self._closing or self._stopping_data_workers:
+        if self._closing or self._load_state.stopping:
             return
         self._provider_session.request_activation(connection_id)
 
     def _on_provider_activation_failed(self, _display_name: str, message: str) -> None:
-        if self._closing or self._stopping_data_workers:
+        if self._closing or self._load_state.stopping:
             return
         show_warning(self, "Connection Failed", message)
 
     def _commit_provider_route(self, route: DataRoute) -> None:
-        if self._closing or self._stopping_data_workers:
+        if self._closing or self._load_state.stopping:
             return
         symbol = self._state.symbol
         previous_quote = (
@@ -1882,29 +1864,29 @@ class MainWindow(QMainWindow):
         self._cache.reorder_watchlist(symbols)
 
     def _refresh_watchlist_snapshots(self) -> None:
-        if not (self._closing or self._stopping_data_workers):
+        if not (self._closing or self._load_state.stopping):
             self._quotes.refresh_snapshots()
 
     def _refresh_level1(self) -> None:
-        if not (self._closing or self._stopping_data_workers):
+        if not (self._closing or self._load_state.stopping):
             self._quotes.refresh_level1()
 
     def _on_watchlist_snapshots_ready(
         self, changes: dict[str, float | None],
     ) -> None:
-        if self._closing or self._stopping_data_workers:
+        if self._closing or self._load_state.stopping:
             return
         self._watchlist.set_percent_changes(changes)
 
     def _on_level1_ready(self, quote: Level1Quote) -> None:
-        if self._closing or self._stopping_data_workers:
+        if self._closing or self._load_state.stopping:
             return
         self._app_header.set_quote(quote)
         self._symbol_details.update_quote(quote)
 
     def _open_symbol_details(self) -> None:
         symbol = self._state.symbol
-        if symbol is None or self._stopping_data_workers:
+        if symbol is None or self._load_state.stopping:
             return
         self._symbol_details.show(symbol, self._quotes.current_details_quote())
 
@@ -1913,7 +1895,7 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------
 
     def _stop_data_workers(self) -> None:
-        self._stopping_data_workers = True
+        self._load_state.stop()
         self._market_status_bar.stop_clock()
         for component in self._background_components:
             component.stop()
@@ -1923,11 +1905,7 @@ class MainWindow(QMainWindow):
             self._live_refresh_timer.stop()
         if self._chart_load_timer.isActive():
             self._chart_load_timer.stop()
-        self._pending_chart_load = None
-        self._held_history_merge = None
-        self._held_older_merge = None
-        self._clear_go_to_date()
-        self._reset_history_refresh()
+        self._history_refresh_timer.stop()
         self._drop_refresh_reload()
         for task in tuple(self._chart_load_tasks.values()):
             task.cancellation_event.set()

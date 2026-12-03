@@ -175,7 +175,9 @@ class DataProvider:
 
     Implementations must be stateless with respect to symbols and timeframes
     — all context is passed per call. Connection setup (API keys, sessions)
-    belongs in __init__.
+    belongs in __init__. One provider instance lives for the active route and
+    is shared concurrently across worker threads, so any mutable client or
+    transport state must be thread-safe.
     """
 
     def check_connection(self) -> None:

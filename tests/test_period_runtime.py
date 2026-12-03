@@ -10,12 +10,12 @@ from PyQt6.QtWidgets import QApplication
 from pytestqt.qtbot import QtBot
 
 import app.controller as controller
+from app.chart_load_state import ChartLoadPhase, ChartLoadState
 from app.state import ChartExtensionState
 from data.history_policy import INITIAL_VISIBLE_BARS
 from data.models import OHLCVSeries, Timeframe
-from data.provider.config import ProviderConnection
-from data.provider.credentials import CredentialStore
 from data.provider.registry import ProviderRegistry
+from data.provider.routing import DataRoute
 from data.timestamps import ms_to_datetime
 from plugin_faults import isolated_extension_case
 from simplechart.api import ChartExtension, PeriodUnit, get_extension, register_extension
@@ -121,7 +121,7 @@ def test_user_days_declaration_drives_reference_window_lookback_and_reference_on
 
     monkeypatch.setattr(window, "_render", capture)
     candles = _show(qtbot, window, timeframe)
-    request = window._current_chart_request
+    request = window._load_state.current_request
     displayed = window._current_series
     assert request is not None and displayed is not None
     assert request.lookback_bars == 0
@@ -187,8 +187,8 @@ def test_a_raising_declaration_disables_only_the_faulting_extension(
     assert _guard.is_disabled(_FAULT)
     assert not _guard.is_disabled(_BARS)
     assert set(plots) == {f"{_BARS}_17"}
-    assert window._current_chart_request is not None
-    assert window._current_chart_request.lookback_bars == 17
+    assert window._load_state.current_request is not None
+    assert window._load_state.current_request.lookback_bars == 17
 
 
 _BAD_DECLARATIONS = {
@@ -251,8 +251,15 @@ def _assert_declaration_isolated(
     ]
     route = window._route_for_symbol(series.symbol)
     request = window._make_chart_load_request(series.symbol, series.timeframe, route.connection)
-    window._current_chart_request = request
-    window._current_series = series
+    window._load_state.requested(request)
+    window._load_state.finished(
+        request,
+        series,
+        symbol=series.symbol,
+        timeframe=series.timeframe,
+        connection=route.connection,
+    )
+    window._load_state.display_fetched(series)
     pm = window._chart.plot_manager
     if phase == "sizing":
         assert _guard.is_disabled(_FAULT)
@@ -300,8 +307,7 @@ def test_junk_declarations_disable_only_the_faulting_extension(
             assert not window._extensions._cleanup_scheduled
             for dialog in _notice_dialogs(window):
                 dialog.close()
-            window._current_series = None
-            window._current_chart_request = None
+            window._load_state = ChartLoadState()
             window._extension_runtime._render_targets.clear()
 
 
@@ -416,11 +422,15 @@ def test_paged_5m_keeps_all_waiting_instances_when_the_short_one_renders(
     now = _PagedClock.now(UTC)
     recent_start = _production_recent_start(window, now)
     provider = _GatedPagedProvider(recent_start)
-
-    def create_provider(_connection: ProviderConnection, _store: CredentialStore) -> _GatedPagedProvider:
-        return provider
-
-    monkeypatch.setattr(ProviderRegistry, "create_provider", staticmethod(create_provider))
+    route = window._selected_route
+    replacement = DataRoute(
+        route.registry.aggregator(route.connection, provider),
+        route.connection,
+        route.registry,
+    )
+    if window._router.fallback_route is route:
+        window._router.fallback_route = replacement
+    window._router.selected_route = replacement
     window._state.symbol = "XBI"
     window._state.timeframe = Timeframe.MIN5
     def probe_keys() -> set[str]:
@@ -431,9 +441,9 @@ def test_paged_5m_keeps_all_waiting_instances_when_the_short_one_renders(
 
     window._load()
     try:
-        qtbot.waitUntil(lambda: window._partial_history_request is not None, timeout=10_000)
+        qtbot.waitUntil(lambda: window._load_state.phase is ChartLoadPhase.PARTIAL, timeout=10_000)
         recent = window._current_series
-        request = window._current_chart_request
+        request = window._load_state.current_request
         assert request is not None and request.lookback_bars == 9000
         assert recent is not None and len(recent.bars) < INITIAL_VISIBLE_BARS + 8000
         assert probe_keys() == {f"{_BARS}_3"}
@@ -447,7 +457,7 @@ def test_paged_5m_keeps_all_waiting_instances_when_the_short_one_renders(
     finally:
         provider.gate.set()
     qtbot.waitUntil(lambda: not window._chart_load_tasks, timeout=20_000)
-    assert window._partial_history_request is None
+    assert window._load_state.phase is ChartLoadPhase.SETTLED
     assert window._extension_runtime.pending_history_start_ms is None
     assert probe_keys() == {
         f"{_BARS}_3", f"{_BARS}_8000", f"{_BARS}_9000",
@@ -470,8 +480,8 @@ def test_weekly_bars_lookback_counts_weeks_and_loads_in_one_phase(
     monkeypatch.setattr(window, "_render", capture)
     _show(qtbot, window, Timeframe.WEEKLY)
     assert phases == [True]
-    assert window._current_chart_request is not None
-    assert window._current_chart_request.lookback_bars == 17
+    assert window._load_state.current_request is not None
+    assert window._load_state.current_request.lookback_bars == 17
     assert f"{_BARS}_17" in window._chart.plot_manager.active_series_keys()
 
     current = window._current_series

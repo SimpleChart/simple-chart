@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 import logging
 import math
@@ -82,6 +83,8 @@ _TIMEFRAME_MAP = {
     Timeframe.WEEKLY: AlpacaTimeFrame(1, TimeFrameUnit.Week),
 }
 _REQUEST_ERRORS = (APIError, RequestsConnectionError, Timeout, InvalidHeader)
+_REUSABLE_CLIENT_ERRORS = (RequestCancelledError, APIError)
+_MAX_IDLE_CLIENTS = 6
 
 
 class _AlpacaBar(Protocol):
@@ -297,6 +300,12 @@ def _create_stock_historical_data_client(
     return cast(_MarketDataClient, client)
 
 
+def _close_client_session(client: _MarketDataClient) -> None:
+    session = getattr(client, "_session", None)
+    if session is not None:
+        session.close()
+
+
 class AlpacaProvider(DataProvider):
     def __init__(
         self,
@@ -314,31 +323,44 @@ class AlpacaProvider(DataProvider):
         self._bar_feed = (
             DataFeed.SIP if feed == MarketDataFeed.DELAYED_SIP else self._snapshot_feed
         )
-        # requests.Session is not thread-safe, so each thread that uses this
-        # provider gets its own SDK client. The factory closure keeps the
-        # credentials out of instance attributes.
+        # requests.Session is not thread-safe, so callers borrow an idle SDK
+        # client one at a time. The factory closure keeps credentials out of
+        # instance attributes.
+        self._injected_client: _MarketDataClient | None = client
         self._create_client: Callable[[], _MarketDataClient] = (
-            (lambda: client)
-            if client is not None
-            else (
-                lambda: _create_stock_historical_data_client(
-                    api_key_id,
-                    api_secret,
-                )
-            )
+            lambda: _create_stock_historical_data_client(api_key_id, api_secret)
         )
-        self._thread_clients = threading.local()
-        self._client()
+        self._pool_lock = threading.Lock()
+        self._idle_clients: list[_MarketDataClient] = []
 
-    def _client(self) -> _MarketDataClient:
-        client = cast(
-            _MarketDataClient | None,
-            getattr(self._thread_clients, "client", None),
-        )
+    @contextmanager
+    def _borrow_client(self) -> Iterator[_MarketDataClient]:
+        if self._injected_client is not None:
+            yield self._injected_client
+            return
+        with self._pool_lock:
+            client = self._idle_clients.pop() if self._idle_clients else None
         if client is None:
             client = self._create_client()
-            self._thread_clients.client = client
-        return client
+        keep = False
+        try:
+            yield client
+            keep = True
+        except _REUSABLE_CLIENT_ERRORS:
+            keep = True
+            raise
+        finally:
+            if keep:
+                excess: _MarketDataClient | None = None
+                with self._pool_lock:
+                    if len(self._idle_clients) < _MAX_IDLE_CLIENTS:
+                        self._idle_clients.append(client)
+                    else:
+                        excess = client
+                if excess is not None:
+                    _close_client_session(excess)
+            else:
+                _close_client_session(client)
 
     def fetch_bars(
         self,
@@ -364,7 +386,8 @@ class AlpacaProvider(DataProvider):
             feed=self._bar_feed,
         )
         try:
-            response = self._client().get_stock_bars(request)
+            with self._borrow_client() as client:
+                response = client.get_stock_bars(request)
         except _REQUEST_ERRORS as exc:
             _raise_request_error(exc, self._configured_feed, self._display_name)
         alpaca_bars = response.data.get(normalized, [])
@@ -433,7 +456,8 @@ class AlpacaProvider(DataProvider):
             feed=self._snapshot_feed,
         )
         try:
-            return self._client().get_stock_snapshot(request)
+            with self._borrow_client() as client:
+                return client.get_stock_snapshot(request)
         except _REQUEST_ERRORS as exc:
             _raise_request_error(exc, self._configured_feed, self._display_name)
 

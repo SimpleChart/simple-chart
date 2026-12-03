@@ -305,11 +305,11 @@ def _load_to_terminal(
     window._state.symbol = _SYMBOL
     window._state.timeframe = timeframe
     window._load()
-    request = window._current_chart_request
+    request = window._load_state.current_request
     assert request is not None
     qtbot.waitUntil(
-        lambda: window._terminal_chart_generation == request.generation
-        and window._pending_chart_load is None
+        lambda: window._load_state.is_terminal(request)
+        and window._load_state.pending_request is None
         and not window._chart_load_tasks,
         timeout=10_000,
     )
@@ -371,7 +371,7 @@ def _assert_loads_complete_cleanly(
         assert len(delivered) == 1
         assert _bar_tuples(delivered[0].bars) == expected_bars
         assert window._current_series is delivered[0]
-        assert window._displayed_history_complete
+        assert window._load_state.displayed_history_complete
         plot_manager = window._chart.plot_manager
         assert plot_manager._candle_plot is not None
         assert plot_manager._bar_timestamps_ns is not None

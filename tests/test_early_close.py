@@ -302,11 +302,11 @@ def _load_symbol(
     window._state.symbol = symbol
     window._state.timeframe = timeframe
     window._load()
-    request = window._current_chart_request
+    request = window._load_state.current_request
     assert request is not None
     qtbot.waitUntil(
-        lambda: window._terminal_chart_generation == request.generation
-        and window._pending_chart_load is None
+        lambda: window._load_state.is_terminal(request)
+        and window._load_state.pending_request is None
         and not window._chart_load_tasks,
         timeout=10_000,
     )

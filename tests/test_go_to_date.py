@@ -932,7 +932,7 @@ def test_older_reset_keeps_pending_go_to_date_across_reload(
     source = _FlooredSource(_FLOOR, ex_before=_at(date(2025, 6, 2)))
     window = _alpaca_window(qtbot, db_path, monkeypatch, source)
     _show(qtbot, window, Timeframe.MIN30)
-    request_before = window._current_chart_request
+    request_before = window._load_state.current_request
     assert request_before is not None
 
     target = date(2024, 9, 16)
@@ -940,8 +940,8 @@ def test_older_reset_keeps_pending_go_to_date_across_reload(
     qtbot.waitUntil(lambda: _session_centered(window, target), timeout=30_000)
     bars = _settled(qtbot, window)
 
-    assert window._current_chart_request is not None
-    assert window._current_chart_request.generation > request_before.generation
+    assert window._load_state.current_request is not None
+    assert window._load_state.current_request.generation > request_before.generation
     session_indices = [
         i for i, bar in enumerate(bars) if bar.timestamp.astimezone(ET).date() == target
     ]
@@ -1028,8 +1028,7 @@ def test_empty_series_clears_pending_go_to_date(
 
     assert bars == []
     assert warnings and warnings[0][0] == "No Data"
-    assert window._go_to_date is None
-    assert window._go_to_date_target_ms is None
+    assert window._load_state.go_to_date_target is None
 
 
 _DEFAULT_VIEW_WIDTH = float(history_policy.INITIAL_VISIBLE_BARS) + 5.0

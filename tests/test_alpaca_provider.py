@@ -2,17 +2,23 @@ import json
 import logging
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
 import pytest
 from alpaca.data.enums import Adjustment, DataFeed
+from alpaca.data.historical import StockHistoricalDataClient
 from alpaca.data.requests import StockBarsRequest, StockSnapshotRequest
 from alpaca.common.exceptions import APIError
 from alpaca.common import rest as alpaca_rest
 from requests import PreparedRequest, Response, Session  # type: ignore[import-untyped]
 from requests.adapters import HTTPAdapter  # type: ignore[import-untyped]
+from requests.exceptions import (  # type: ignore[import-untyped]
+    ConnectionError as RequestsConnectionError,
+    Timeout,
+)
 
 from data.models import Timeframe
 from providers.alpaca import implementation as alpaca_provider
@@ -22,6 +28,7 @@ from providers.alpaca.implementation import (
 )
 from data.provider.base import (
     MarketDataEntitlementError,
+    ProviderUnreachableError,
     RequestCancelledError,
     UnsupportedTimeframeError,
     background_request_order_scope,
@@ -486,14 +493,144 @@ def test_history_page_span_chunks_intraday_history_only() -> None:
     assert provider.history_page_span(Timeframe.WEEKLY) is None
 
 
-def test_each_thread_uses_its_own_production_client(
+class _FakeSession:
+    def __init__(self) -> None:
+        self.closed = False
+
+    def close(self) -> None:
+        self.closed = True
+
+
+class _PooledFakeClient(_FakeClient):
+    def __init__(
+        self,
+        *,
+        on_bars: Callable[[], None] | None = None,
+        on_snapshot: Callable[[], None] | None = None,
+    ) -> None:
+        super().__init__(snapshots={"SPY": _snapshot()})
+        self._session = _FakeSession()
+        self._on_bars = on_bars
+        self._on_snapshot = on_snapshot
+
+    def get_stock_bars(self, request_params: StockBarsRequest) -> _FakeBarSet:
+        if self._on_bars is not None:
+            self._on_bars()
+        return super().get_stock_bars(request_params)
+
+    def get_stock_snapshot(
+        self,
+        request_params: StockSnapshotRequest,
+    ) -> dict[str, _FakeSnapshot]:
+        if self._on_snapshot is not None:
+            self._on_snapshot()
+        return super().get_stock_snapshot(request_params)
+
+
+def test_production_client_is_created_lazily_and_reused_across_threads_lifo(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    created: list[tuple[_FakeClient, int]] = []
+    created: list[_PooledFakeClient] = []
+    first_in_flight = threading.Event()
+    second_in_flight = threading.Event()
+    release_first = threading.Event()
+    release_second = threading.Event()
+    stage = [0]
 
-    def create_client(api_key_id: str, api_secret: str) -> _FakeClient:
-        client = _FakeClient()
-        created.append((client, threading.get_ident()))
+    def create_client(api_key_id: str, api_secret: str) -> _PooledFakeClient:
+        index = len(created)
+
+        def on_bars() -> None:
+            if stage[0] == 1:
+                if index == 0:
+                    first_in_flight.set()
+                    assert release_first.wait(timeout=2.0)
+                elif index == 1:
+                    second_in_flight.set()
+                    assert release_second.wait(timeout=2.0)
+
+        client = _PooledFakeClient(on_bars=on_bars)
+        created.append(client)
+        return client
+
+    monkeypatch.setattr(
+        alpaca_provider,
+        "_create_stock_historical_data_client",
+        create_client,
+    )
+    provider = AlpacaProvider("key", "secret", MarketDataFeed.IEX)
+    assert created == []
+    start = datetime(2026, 1, 5, tzinfo=UTC)
+    end = datetime(2026, 1, 6, tzinfo=UTC)
+
+    provider.fetch_bars("SPY", Timeframe.MIN5, start, end)
+    worker = threading.Thread(
+        target=provider.fetch_bars,
+        args=("SPY", Timeframe.MIN5, start, end),
+    )
+    worker.start()
+    worker.join(timeout=2.0)
+    assert not worker.is_alive()
+    provider.fetch_level1("SPY")
+
+    assert len(created) == 1
+    assert len(created[0].bar_requests) == 2
+    assert len(created[0].snapshot_requests) == 1
+
+    stage[0] = 1
+    t1 = threading.Thread(
+        target=provider.fetch_bars,
+        args=("SPY", Timeframe.MIN5, start, end),
+    )
+    t2 = threading.Thread(
+        target=provider.fetch_bars,
+        args=("SPY", Timeframe.MIN5, start, end),
+    )
+    t1.start()
+    assert first_in_flight.wait(timeout=2.0)
+    t2.start()
+    assert second_in_flight.wait(timeout=2.0)
+    release_first.set()
+    t1.join(timeout=2.0)
+    assert not t1.is_alive()
+    release_second.set()
+    t2.join(timeout=2.0)
+    assert not t2.is_alive()
+
+    assert len(created) == 2
+    stage[0] = 2
+    before_second = len(created[1].bar_requests)
+    provider.fetch_bars("SPY", Timeframe.MIN5, start, end)
+    assert len(created[1].bar_requests) == before_second + 1
+
+
+def test_concurrent_requests_get_separate_clients(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    created: list[_PooledFakeClient] = []
+    barrier = threading.Barrier(2)
+    active_ids: set[int] = set()
+    lock = threading.Lock()
+    overlapping = [False]
+
+    def create_client(api_key_id: str, api_secret: str) -> _PooledFakeClient:
+        client = _PooledFakeClient()
+
+        def on_bars() -> None:
+            client_id = id(client)
+            with lock:
+                assert client_id not in active_ids
+                active_ids.add(client_id)
+                if len(active_ids) == 2:
+                    overlapping[0] = True
+            try:
+                barrier.wait(timeout=2.0)
+            finally:
+                with lock:
+                    active_ids.remove(client_id)
+
+        client._on_bars = on_bars
+        created.append(client)
         return client
 
     monkeypatch.setattr(
@@ -505,21 +642,209 @@ def test_each_thread_uses_its_own_production_client(
     start = datetime(2026, 1, 5, tzinfo=UTC)
     end = datetime(2026, 1, 6, tzinfo=UTC)
 
-    provider.fetch_bars("SPY", Timeframe.MIN5, start, end)
-    provider.fetch_bars("SPY", Timeframe.MIN5, start, end)
-    worker = threading.Thread(
-        target=provider.fetch_bars,
-        args=("SPY", Timeframe.MIN5, start, end),
-    )
-    worker.start()
-    worker.join()
+    threads = [
+        threading.Thread(
+            target=provider.fetch_bars,
+            args=("SPY", Timeframe.MIN5, start, end),
+        )
+        for _ in range(2)
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=2.0)
+        assert not thread.is_alive()
 
+    assert overlapping[0]
     assert len(created) == 2
-    (main_client, main_thread), (worker_client, worker_thread) = created
-    assert main_thread == threading.get_ident()
-    assert worker_thread != main_thread
-    assert len(main_client.bar_requests) == 2
-    assert len(worker_client.bar_requests) == 1
+    assert len(provider._idle_clients) == 2
+
+
+def test_idle_pool_cap_closes_extra_session(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    created: list[_PooledFakeClient] = []
+    lock = threading.Lock()
+    count = alpaca_provider._MAX_IDLE_CLIENTS + 1
+    barrier = threading.Barrier(count)
+
+    def create_client(api_key_id: str, api_secret: str) -> _PooledFakeClient:
+        def wait_for_all() -> None:
+            barrier.wait(timeout=2.0)
+
+        client = _PooledFakeClient(on_bars=wait_for_all)
+        with lock:
+            created.append(client)
+        return client
+
+    monkeypatch.setattr(
+        alpaca_provider,
+        "_create_stock_historical_data_client",
+        create_client,
+    )
+    provider = AlpacaProvider("key", "secret", MarketDataFeed.IEX)
+    start = datetime(2026, 1, 5, tzinfo=UTC)
+    end = datetime(2026, 1, 6, tzinfo=UTC)
+
+    threads = [
+        threading.Thread(
+            target=provider.fetch_bars,
+            args=("SPY", Timeframe.MIN5, start, end),
+        )
+        for _ in range(count)
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=2.0)
+        assert not thread.is_alive()
+
+    assert len(created) == count
+    assert len(provider._idle_clients) == alpaca_provider._MAX_IDLE_CLIENTS
+    closed = [client for client in created if client._session.closed]
+    kept = [client for client in created if not client._session.closed]
+    assert len(closed) == 1
+    assert len(kept) == alpaca_provider._MAX_IDLE_CLIENTS
+    assert closed[0] not in provider._idle_clients
+
+    for client in kept:
+        client._on_bars = None
+    provider.fetch_bars("SPY", Timeframe.MIN5, start, end)
+    assert len(created) == count
+
+
+@pytest.mark.parametrize(
+    ("raised", "expected"),
+    [
+        (RequestsConnectionError("connection reset"), ProviderUnreachableError),
+        (Timeout("read timed out"), ProviderUnreachableError),
+        (RuntimeError("unexpected failure"), RuntimeError),
+    ],
+)
+def test_transport_and_unexpected_errors_close_and_drop_client(
+    monkeypatch: pytest.MonkeyPatch,
+    raised: Exception,
+    expected: type[Exception],
+) -> None:
+    created: list[_PooledFakeClient] = []
+
+    def create_client(api_key_id: str, api_secret: str) -> _PooledFakeClient:
+        should_fail = not created
+
+        def on_bars() -> None:
+            if should_fail:
+                raise raised
+
+        client = _PooledFakeClient(on_bars=on_bars)
+        created.append(client)
+        return client
+
+    monkeypatch.setattr(
+        alpaca_provider,
+        "_create_stock_historical_data_client",
+        create_client,
+    )
+    provider = AlpacaProvider("key", "secret", MarketDataFeed.IEX)
+    start = datetime(2026, 1, 5, tzinfo=UTC)
+    end = datetime(2026, 1, 6, tzinfo=UTC)
+
+    with pytest.raises(expected):
+        provider.fetch_bars("SPY", Timeframe.MIN5, start, end)
+
+    assert len(created) == 1
+    assert created[0]._session.closed
+    assert provider._idle_clients == []
+
+    provider.fetch_bars("SPY", Timeframe.MIN5, start, end)
+    assert len(created) == 2
+    assert not created[1]._session.closed
+    assert provider._idle_clients == [created[1]]
+
+
+@pytest.mark.parametrize(
+    ("raised", "expected"),
+    [
+        (APIError('{"code":40010001,"message":"bad request"}'), APIError),  # type: ignore[no-untyped-call]
+        (RequestCancelledError(), RequestCancelledError),
+    ],
+)
+def test_api_error_and_cancelled_request_return_client_to_pool(
+    monkeypatch: pytest.MonkeyPatch,
+    raised: Exception,
+    expected: type[Exception],
+) -> None:
+    created: list[_PooledFakeClient] = []
+    fail_next = [True]
+
+    def create_client(api_key_id: str, api_secret: str) -> _PooledFakeClient:
+        def on_bars() -> None:
+            if fail_next[0]:
+                fail_next[0] = False
+                raise raised
+
+        client = _PooledFakeClient(on_bars=on_bars)
+        created.append(client)
+        return client
+
+    monkeypatch.setattr(
+        alpaca_provider,
+        "_create_stock_historical_data_client",
+        create_client,
+    )
+    provider = AlpacaProvider("key", "secret", MarketDataFeed.IEX)
+    start = datetime(2026, 1, 5, tzinfo=UTC)
+    end = datetime(2026, 1, 6, tzinfo=UTC)
+
+    with pytest.raises(expected):
+        provider.fetch_bars("SPY", Timeframe.MIN5, start, end)
+
+    assert len(created) == 1
+    assert not created[0]._session.closed
+    assert provider._idle_clients == [created[0]]
+
+    provider.fetch_bars("SPY", Timeframe.MIN5, start, end)
+    assert len(created) == 1
+    assert len(created[0].bar_requests) == 1
+
+
+def test_injected_client_bypasses_pool_and_is_never_closed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def unexpected_create(api_key_id: str, api_secret: str) -> _PooledFakeClient:
+        raise AssertionError("injected client must bypass the pool factory")
+
+    monkeypatch.setattr(
+        alpaca_provider,
+        "_create_stock_historical_data_client",
+        unexpected_create,
+    )
+    error_to_raise: list[Exception | None] = [None]
+
+    def on_bars() -> None:
+        if error_to_raise[0] is not None:
+            raise error_to_raise[0]
+
+    client = _PooledFakeClient(on_bars=on_bars)
+    provider = AlpacaProvider("key", "secret", MarketDataFeed.IEX, client)
+    start = datetime(2026, 1, 5, tzinfo=UTC)
+    end = datetime(2026, 1, 6, tzinfo=UTC)
+
+    provider.fetch_bars("SPY", Timeframe.MIN5, start, end)
+    assert len(client.bar_requests) == 1
+    assert not client._session.closed
+    assert provider._idle_clients == []
+
+    error_to_raise[0] = RequestsConnectionError("connection reset")
+    with pytest.raises(ProviderUnreachableError):
+        provider.fetch_bars("SPY", Timeframe.MIN5, start, end)
+    assert not client._session.closed
+    assert provider._idle_clients == []
+
+    error_to_raise[0] = RuntimeError("unexpected")
+    with pytest.raises(RuntimeError):
+        provider.fetch_bars("SPY", Timeframe.MIN5, start, end)
+    assert not client._session.closed
+    assert provider._idle_clients == []
 
 
 def test_provider_state_does_not_expose_credential_values() -> None:
@@ -533,6 +858,40 @@ def test_provider_state_does_not_expose_credential_values() -> None:
     rendered = repr(provider) + repr(vars(provider))
     assert "synthetic-key-id" not in rendered
     assert "synthetic-secret-value" not in rendered
+
+
+def test_provider_state_with_pooled_real_client_does_not_expose_credentials(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def send(
+        _adapter: HTTPAdapter,
+        request: PreparedRequest,
+        **_kwargs: object,
+    ) -> Response:
+        response = _json_response(200, {"bars": {"SPY": []}, "next_page_token": None})
+        response.request = request
+        return response
+
+    monkeypatch.setattr(HTTPAdapter, "send", send)
+    monkeypatch.setattr(alpaca_provider, "_REQUEST_LIMITER", _unlimited())
+    key_id = "synthetic-test-key-id-9999"
+    secret_key = "synthetic-test-secret-value-9999"
+    provider = AlpacaProvider(key_id, secret_key, MarketDataFeed.IEX)
+    try:
+        provider.fetch_bars(
+            "SPY",
+            Timeframe.MIN5,
+            datetime(2026, 1, 5, tzinfo=UTC),
+            datetime(2026, 1, 6, tzinfo=UTC),
+        )
+        assert len(provider._idle_clients) == 1
+        assert isinstance(provider._idle_clients[0], StockHistoricalDataClient)
+        rendered = repr(provider) + repr(vars(provider))
+        assert key_id not in rendered
+        assert secret_key not in rendered
+    finally:
+        for pooled in provider._idle_clients:
+            alpaca_provider._close_client_session(pooled)
 
 
 def _json_response(status: int, body: dict[str, object]) -> Response:

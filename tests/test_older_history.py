@@ -321,7 +321,7 @@ def test_a_timeframe_change_drops_an_older_result_and_waits_for_it(
     qtbot.wait(controller_module._CHART_LOAD_DEBOUNCE_MS * 3)
 
     # The same symbol's load waits for the older writer to finish.
-    assert window._pending_chart_load is not None
+    assert window._load_state.pending_request is not None
     assert [task.request.timeframe for task in window._chart_load_tasks.values()] == [
         Timeframe.MIN30,
     ]
@@ -383,13 +383,13 @@ def test_a_basis_change_at_the_oldest_cached_session_reloads_instead(
     provider = _FlooredSource(_FLOOR, ex_before=_at(date(2025, 6, 2)))
     window = _alpaca_window(qtbot, db_path, monkeypatch, provider)
     _show(qtbot, window, Timeframe.MIN30)
-    request = window._current_chart_request
+    request = window._load_state.current_request
     assert request is not None
     provider.calls.clear()
 
     _older(qtbot, window)
 
-    reload = window._current_chart_request
+    reload = window._load_state.current_request
     assert reload is not None and reload.generation > request.generation
     assert not any(end < _ALPACA_FETCH_START for _tf, _start, end in provider.calls if _start < _ALPACA_FETCH_START - timedelta(days=2))
     with Cache(str(db_path), registry=startup_registry()) as cache:
@@ -607,7 +607,7 @@ def test_an_anchor_older_than_any_history_renders_once_history_is_exhausted(
     bars = _settled(qtbot, window)
 
     assert bars[0].timestamp == _FLOOR
-    assert window._older_history_stopped == window._current_chart_request
+    assert window._load_state.older_history_is_stopped()
 
 
 # ------------------------------------------------------------------
@@ -633,7 +633,7 @@ def test_default_view_requests_stop_at_the_provider_floor(
 
     assert window._current_series is not None
     assert window._current_series.bars[0].timestamp == _FLOOR
-    assert window._older_history_stopped == window._current_chart_request
+    assert window._load_state.older_history_is_stopped()
 
 
 def test_a_recent_listing_stops_asking_for_older_history(
@@ -664,7 +664,7 @@ def test_a_recent_listing_stops_asking_for_older_history(
     _settled(qtbot, window)
 
     assert len(tasks) <= 2
-    assert window._older_history_stopped == window._current_chart_request
+    assert window._load_state.older_history_is_stopped()
 
 
 def test_a_seam_basis_change_resets_the_cache_and_reloads_once(
@@ -738,7 +738,7 @@ def test_yahoo_intraday_does_not_request_a_sliver_before_its_limit(
     _older(qtbot, window)
 
     assert [call for call in provider.calls if call[0].is_intraday] == []
-    assert window._older_history_stopped == window._current_chart_request
+    assert window._load_state.older_history_is_stopped()
     status_bar = window.statusBar()
     assert status_bar is not None and status_bar.currentMessage() == ""
 
@@ -764,7 +764,7 @@ def test_history_unavailable_on_the_older_path_means_exhausted(
 
     _older(qtbot, window)
 
-    assert window._older_history_stopped == window._current_chart_request
+    assert window._load_state.older_history_is_stopped()
     status_bar = window.statusBar()
     assert status_bar is not None and status_bar.currentMessage() == ""
 
@@ -898,7 +898,7 @@ def test_a_failed_seam_request_is_an_error_not_exhaustion(
     qtbot.wait(300)
     _settled(qtbot, window)
 
-    assert window._older_history_stopped == window._current_chart_request
+    assert window._load_state.older_history_is_stopped()
     assert _anchor_keys(window) == []
     status_bar = window.statusBar()
     assert status_bar is not None and "unavailable" in status_bar.currentMessage()

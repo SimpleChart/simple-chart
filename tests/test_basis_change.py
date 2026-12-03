@@ -21,6 +21,7 @@ import app.chart_workers as chart_workers_module
 import app.controller as controller_module
 import app.extension_runtime as extension_runtime_module
 import app.provider_session as provider_session_module
+from app.chart_load_state import ChartLoadRequest
 from app.controller import MainWindow
 from chart.window import ChartWidget
 from app.application_settings import ApplicationSettingsDialog
@@ -488,11 +489,11 @@ def _settled(qtbot: Any, window: MainWindow) -> list[Bar]:
     """The displayed bars once no chart load is pending or running."""
 
     def idle() -> bool:
-        request = window._current_chart_request
+        request = window._load_state.current_request
         return (
             request is not None
-            and window._terminal_chart_generation == request.generation
-            and window._pending_chart_load is None
+            and window._load_state.is_terminal(request)
+            and window._load_state.pending_request is None
             and not window._chart_load_tasks
         )
 
@@ -1377,8 +1378,14 @@ def test_a_reset_on_a_paged_source_renders_the_recent_window_first(
     with Cache(str(db_path), registry=startup_registry()) as cache:
         connection = cache.get_provider_connection(ALPACA_PAPER_CONNECTION_ID)
     assert connection is not None
-    request = chart_workers_module.ChartLoadRequest(1, _SYMBOL, timeframe, connection)
-    worker = chart_workers_module.FetchWorker(str(db_path), None, request, provider_factory=lambda _connection, _store: provider, registry=startup_registry())  # type: ignore[arg-type]
+    registry = startup_registry()
+    request = ChartLoadRequest(1, _SYMBOL, timeframe, connection)
+    worker = chart_workers_module.FetchWorker(
+        str(db_path),
+        registry.aggregator(request.connection, provider),
+        request,
+        registry=registry,
+    )
     recent: list[OHLCVSeries] = []
     finished: list[OHLCVSeries] = []
     errors: list[str] = []

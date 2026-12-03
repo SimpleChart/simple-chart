@@ -212,7 +212,7 @@ def _start_load(window: MainWindow, symbol: str, timeframe: Timeframe = Timefram
 
 
 def _deliver(window: MainWindow, series: OHLCVSeries) -> None:
-    request = window._current_chart_request
+    request = window._load_state.current_request
     assert request is not None
     window._on_chart_fetch_done(request, series)
 
@@ -346,7 +346,7 @@ def test_context_action_still_applies_when_the_same_load_merges_history(
 ) -> None:
     window = _window(provider_registry, qtbot, tmp_path, monkeypatch)
     _start_load(window, "XBI")
-    request = window._current_chart_request
+    request = window._load_state.current_request
     assert request is not None
     window._on_chart_recent_ready(
         request, _series("XBI", 50, 100.0, _FIRST + timedelta(minutes=5 * 30)),

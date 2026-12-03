@@ -348,7 +348,8 @@ def test_factory_gives_the_alpaca_provider_its_connection_name(
 ) -> None:
     # The production factory path, with its client pointed at the local server.
     def local_client(api_key_id: str, api_secret: str) -> _MarketDataClient:
-        return alpaca_provider(error_server.status_url(401))._client()
+        with alpaca_provider(error_server.status_url(401))._borrow_client() as client:
+            return client
 
     monkeypatch.setattr(
         alpaca_provider_module,

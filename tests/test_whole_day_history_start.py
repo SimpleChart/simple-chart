@@ -15,10 +15,8 @@ import pytest
 
 import app.chart_workers as chart_workers_module
 import app.controller as controller_module
-from app.chart_workers import (
-    ChartLoadRequest as _ChartLoadRequest,
-    FetchWorker as _FetchWorker,
-)
+from app.chart_load_state import ChartLoadRequest as _ChartLoadRequest
+from app.chart_workers import FetchWorker as _FetchWorker
 from data import history_policy
 from data.aggregator import Aggregator
 from data.cache import Cache
@@ -316,8 +314,14 @@ def _load(
     monkeypatch.setattr(_FixedDateTime, "frozen", now)
     monkeypatch.setattr(controller_module, "datetime", _FixedDateTime)
     monkeypatch.setattr(chart_workers_module, "datetime", _FixedDateTime)
+    registry = startup_registry()
     request = _ChartLoadRequest(1, "XBI", timeframe, alpaca_paper_connection())
-    worker = _FetchWorker(str(db_path), cast(Any, None), request, provider_factory=lambda _connection, _store: provider, registry=startup_registry())
+    worker = _FetchWorker(
+        str(db_path),
+        registry.aggregator(request.connection, provider),
+        request,
+        registry=registry,
+    )
     finished: list[OHLCVSeries] = []
     errors: list[str] = []
     worker.finished.connect(lambda _request, series: finished.append(series))

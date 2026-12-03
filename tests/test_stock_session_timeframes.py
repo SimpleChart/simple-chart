@@ -390,16 +390,16 @@ def test_switching_source_updates_timeframe_buttons_when_hours_differ(
     btn65 = window._symbol_bar._tf_buttons[Timeframe.MIN65]
 
     window._symbol_bar.symbol_changed.emit("GC=F")
-    qtbot.waitUntil(lambda: window._pending_chart_load is None and not window._data_workers_busy())
+    qtbot.waitUntil(lambda: window._load_state.pending_request is None and not window._data_workers_busy())
     assert not btn39.isEnabled() and not btn65.isEnabled()
 
     # FakeSource declares US_EQUITY (stock_session=True) for all symbols.
     _save_and_activate(window, TEST_TOKEN, qtbot)
-    qtbot.waitUntil(lambda: window._pending_chart_load is None and not window._data_workers_busy())
+    qtbot.waitUntil(lambda: window._load_state.pending_request is None and not window._data_workers_busy())
     assert btn39.isEnabled() and btn65.isEnabled()
 
     btn39.click()
-    qtbot.waitUntil(lambda: window._pending_chart_load is None and not window._data_workers_busy())
+    qtbot.waitUntil(lambda: window._load_state.pending_request is None and not window._data_workers_busy())
     assert window._state.timeframe == Timeframe.MIN39
 
     # Switching back to Yahoo disables 39m/65m and moves the chart to 30m.
@@ -407,7 +407,7 @@ def test_switching_source_updates_timeframe_buttons_when_hours_differ(
     assert window._state.timeframe == Timeframe.MIN30  # type: ignore[comparison-overlap]
     assert btn30.isChecked()
     assert not btn39.isEnabled() and not btn65.isEnabled()
-    qtbot.waitUntil(lambda: window._pending_chart_load is None and not window._data_workers_busy())
+    qtbot.waitUntil(lambda: window._load_state.pending_request is None and not window._data_workers_busy())
     assert window._current_series is not None
     assert window._current_series.timeframe == Timeframe.MIN30
 

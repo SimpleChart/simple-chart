@@ -282,7 +282,7 @@ def test_extension_only_reload_reuses_existing_correction_notice(
 
     window = MainWindow(str(tmp_path / "test.db"), provider_registry=provider_registry)
     qtbot.addWidget(window)
-    window._current_series = series
+    window._load_state.replace_displayed_series(series)
     monkeypatch.setattr(
         window._extension_runtime,
         "render_all",

@@ -206,7 +206,7 @@ def test_capabilities_route_each_production_request_and_attribute_details(
     atlas = providers["atlas"]
     fallback = providers[YAHOO.name]
     _activate(window, "atlas", qtbot)
-    qtbot.waitUntil(lambda: window._pending_chart_load is None and not window._chart_load_tasks)
+    qtbot.waitUntil(lambda: window._load_state.pending_request is None and not window._chart_load_tasks)
     window._open_symbol_details()
     search_results: list[tuple[SymbolMatch, ...]] = []
     window._symbol_bar.search.results.connect(search_results.append)
@@ -228,7 +228,7 @@ def test_capabilities_route_each_production_request_and_attribute_details(
     assert search_results[-1] == (SymbolMatch("ACME", "Yahoo", "Exchange"),)
 
     _activate(window, "profileonly", qtbot)
-    qtbot.waitUntil(lambda: window._pending_chart_load is None and not window._data_workers_busy())
+    qtbot.waitUntil(lambda: window._load_state.pending_request is None and not window._data_workers_busy())
     assert "Profile Only Data" in dialog._profile.toPlainText()
     assert "Yahoo Finance" in dialog._tabs.tabToolTip(dialog._tabs.indexOf(dialog._news))
     assert (Capability.NEWS, "ACME") not in providers["profileonly"].calls

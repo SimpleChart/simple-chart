@@ -606,7 +606,7 @@ def test_sixday_provider_works_through_mainwindow(
     window._live_refresh_timer.stop()
 
     def idle() -> bool:
-        return window._pending_chart_load is None and not window._data_workers_busy()
+        return window._load_state.pending_request is None and not window._data_workers_busy()
 
     try:
         qtbot.waitUntil(idle, timeout=5000)

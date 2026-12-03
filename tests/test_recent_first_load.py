@@ -10,10 +10,8 @@ from PyQt6.QtCore import Qt
 
 import app.chart_workers as chart_workers_module
 import app.controller as controller_module
-from app.chart_workers import (
-    ChartLoadRequest as _ChartLoadRequest,
-    FetchWorker as _FetchWorker,
-)
+from app.chart_load_state import ChartLoadRequest as _ChartLoadRequest
+from app.chart_workers import FetchWorker as _FetchWorker
 from data import bar_sync
 from data.aggregator import Aggregator
 from data.cache import Cache
@@ -31,9 +29,7 @@ from data.provider.base import (
     is_background_request,
     request_cancellation,
 )
-from data.provider.config import ProviderConnection
 from provider_support import alpaca_paper_connection, startup_registry
-from data.provider.credentials import CredentialStore
 from data.session import exchange_day_start, is_regular_session_timestamp
 from data.trading_hours import US_EQUITY
 
@@ -226,16 +222,17 @@ def _load(
     on_delivery: Any = None,
     cancellation_event: threading.Event | None = None,
 ) -> tuple[list[OHLCVSeries], list[OHLCVSeries], list[str]]:
-    def create_test_provider(
-        _connection: ProviderConnection,
-        _credential_store: CredentialStore,
-    ) -> DataProvider:
-        return provider
-
     monkeypatch.setattr(controller_module, "datetime", _FixedDateTime)
     monkeypatch.setattr(chart_workers_module, "datetime", _FixedDateTime)
+    registry = startup_registry()
     request = _ChartLoadRequest(1, "XBI", timeframe, alpaca_paper_connection())
-    worker = _FetchWorker(str(db_path), None, request, cancellation_event, provider_factory=create_test_provider, registry=startup_registry())  # type: ignore[arg-type]
+    worker = _FetchWorker(
+        str(db_path),
+        registry.aggregator(request.connection, provider),
+        request,
+        cancellation_event,
+        registry=registry,
+    )
     recent: list[OHLCVSeries] = []
     finished: list[OHLCVSeries] = []
     errors: list[str] = []
@@ -545,8 +542,15 @@ def _start_worker(
     """Run the production worker on a thread; returns delivery kinds, daily rows at delivery, errors."""
     monkeypatch.setattr(controller_module, "datetime", _FixedDateTime)
     monkeypatch.setattr(chart_workers_module, "datetime", _FixedDateTime)
+    registry = startup_registry()
     request = _ChartLoadRequest(1, "XBI", Timeframe.MIN5, alpaca_paper_connection())
-    worker = _FetchWorker(str(db_path), None, request, cancellation_event, provider_factory=lambda _connection, _store: provider, registry=startup_registry())  # type: ignore[arg-type]
+    worker = _FetchWorker(
+        str(db_path),
+        registry.aggregator(request.connection, provider),
+        request,
+        cancellation_event,
+        registry=registry,
+    )
     delivered: list[str] = []
     daily_rows: list[int] = []
     errors: list[str] = []

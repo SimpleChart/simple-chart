@@ -207,7 +207,7 @@ def test_daily_and_regular_sma_share_the_add_menu_chart_and_legend(
     assert {_DAILY_20, _REGULAR_20} <= set(legend._labels)
     assert np.isfinite(plotted[_DAILY_20][-1]) and np.isfinite(plotted[_REGULAR_20][-1])
     assert plotted[_DAILY_20][-1] != plotted[_REGULAR_20][-1]
-    displayed, request = window._current_series, window._current_chart_request
+    displayed, request = window._current_series, window._load_state.current_request
     assert displayed is not None and request is not None
     refreshed = replace(displayed, bars=[*bars[:-1], _price_bar(bars[-1].timestamp, bars[-1].close + 10)])
     before = {key: plotted[key][-1] for key in (_DAILY_20, _REGULAR_20)}

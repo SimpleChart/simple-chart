@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 import app.controller as controller_module
+from app.chart_load_state import ChartLoadPhase
 from app.controller import MainWindow
 from data.history_policy import recent_history_start as _recent_history_start
 from data.session import is_regular_session_timestamp
@@ -16,12 +17,11 @@ from data.cache import Cache
 from data.models import Bar, Level1Quote, MarketSnapshot, OHLCVSeries, Timeframe
 from data.trading_hours import US_EQUITY
 from data.provider.base import DataProvider
-from data.provider.config import ProviderConnection
 from data.provider.credentials import (
-    CredentialStore,
     CredentialStoreAccess,
     UnavailableCredentialStore,
 )
+from data.provider.routing import DataRoute
 from simplechart.api import (
     ChartEvent,
     ChartExtension,
@@ -31,6 +31,7 @@ from simplechart.api import (
     DragSession,
     HitTestResult,
     HorizontalLineRender,
+    PolylineRender,
     register_extension,
 )
 
@@ -61,6 +62,18 @@ def _window(
     return window
 
 
+def _set_route_provider(window: MainWindow, provider: DataProvider) -> None:
+    route = window._selected_route
+    replacement = DataRoute(
+        route.registry.aggregator(route.connection, provider),
+        route.connection,
+        route.registry,
+    )
+    if window._router.fallback_route is route:
+        window._router.fallback_route = replacement
+    window._router.selected_route = replacement
+
+
 def _series(count: int, first: datetime = _FIRST) -> OHLCVSeries:
     return OHLCVSeries(
         "XBI",
@@ -76,7 +89,7 @@ def _current_request(window: MainWindow) -> Any:
     request = window._make_chart_load_request(
         "XBI", Timeframe.MIN5, window._selected_route.connection,
     )
-    window._current_chart_request = request
+    window._load_state.requested(request)
     window._state.symbol = "XBI"
     window._state.timeframe = Timeframe.MIN5
     return request
@@ -94,6 +107,10 @@ def _sma_keys(window: MainWindow) -> list[str]:
     return [key for key in window._chart.plot_manager.active_series_keys() if key.startswith("sma_")]
 
 
+def _phase(window: MainWindow) -> ChartLoadPhase:
+    return window._load_state.phase
+
+
 def test_recent_render_then_history_merge_keeps_view_and_indicators(
     provider_registry: ProviderRegistry,
     qtbot: Any, tmp_path: Any, monkeypatch: pytest.MonkeyPatch,
@@ -108,7 +125,7 @@ def test_recent_render_then_history_merge_keeps_view_and_indicators(
     window._on_chart_recent_ready(request, recent)
 
     assert window._current_series is recent
-    assert window._terminal_chart_generation != request.generation
+    assert not window._load_state.is_terminal(request)
     assert sorted(_sma_keys(window)) == ["sma_20", "sma_5", "sma_50"]
     assert window._data_source_status._source_dot.toolTip().endswith(": Loading indicators...")
     status_bar = window.statusBar()
@@ -121,7 +138,7 @@ def test_recent_render_then_history_merge_keeps_view_and_indicators(
     window._on_chart_fetch_done(request, full)
 
     assert window._current_series is full
-    assert window._terminal_chart_generation == request.generation
+    assert window._load_state.is_terminal(request)
     assert _view(window) == [(left + 200.0, right + 200.0) for left, right in before]
     assert sorted(_sma_keys(window)) == ["sma_20", "sma_5", "sma_50"]
     assert "succeeded" in window._data_source_status._source_dot.toolTip()
@@ -157,7 +174,7 @@ def test_backfill_error_after_recent_render_shows_status_not_dialog(
     window._on_chart_fetch_error(request, "network down")
 
     assert warnings == []
-    assert window._terminal_chart_generation == request.generation
+    assert window._load_state.is_terminal(request)
     assert "failed" in window._data_source_status._source_dot.toolTip()
     status_bar = window.statusBar()
     assert status_bar is not None
@@ -273,7 +290,7 @@ def test_held_history_merge_is_discarded_after_navigation(
     window._extension_runtime._drag_session = None
     window._flush_held_history_merge()
 
-    assert window._held_history_merge is None
+    assert window._load_state.held_history_merge is None
     assert window._current_series is None or window._current_series.symbol == "XBI"
     assert window._current_series is None or len(window._current_series.bars) == 300
 
@@ -358,13 +375,7 @@ def test_production_load_renders_recent_window_before_backfill_completes(
     now = _FixedDateTime.now(UTC)
     recent_start = _production_recent_start(window, now)
     provider = _GatedPagedProvider(recent_start)
-
-    def create_test_provider(
-        _connection: ProviderConnection, _store: CredentialStore,
-    ) -> DataProvider:
-        return provider
-
-    monkeypatch.setattr(ProviderRegistry, "create_provider", staticmethod(create_test_provider))
+    _set_route_provider(window, provider)
     monkeypatch.setattr(controller_module, "show_warning", lambda *_args: None)
     window._state.symbol = "XBI"
     window._state.timeframe = Timeframe.MIN5
@@ -376,12 +387,12 @@ def test_production_load_renders_recent_window_before_backfill_completes(
         recent = window._current_series
         assert recent is not None
         assert recent.bars[0].timestamp >= recent_start
-        assert window._partial_history_request is not None
+        assert _phase(window) is ChartLoadPhase.PARTIAL
         # The default SMAs render on the recent window.
         assert sorted(_sma_keys(window)) == ["sma_20", "sma_5", "sma_50"]
     finally:
         provider.gate.set()
-    qtbot.waitUntil(lambda: window._partial_history_request is None, timeout=10_000)
+    qtbot.waitUntil(lambda: _phase(window) is ChartLoadPhase.SETTLED, timeout=10_000)
     final = window._current_series
     assert final is not None and final.bars[0].timestamp < recent_start
     assert sorted(_sma_keys(window)) == ["sma_20", "sma_5", "sma_50"]
@@ -421,6 +432,62 @@ def test_replacement_load_does_not_reveal_partial_cache_as_complete(
     assert sorted(_sma_keys(window)) == ["sma_20", "sma_5", "sma_50"]
 
 
+def test_failed_load_preserves_settled_daily_trend_line_and_smas_on_reload(
+    provider_registry: ProviderRegistry,
+    qtbot: Any, tmp_path: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    window = _window(provider_registry, qtbot, tmp_path, monkeypatch)
+    monkeypatch.setattr(window, "_chart_load_timer", _InertTimer())
+    monkeypatch.setattr(controller_module, "show_warning", lambda *_args: None)
+
+    today = datetime.now(tz=UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+    daily_bars: list[Bar] = []
+    day = today - timedelta(days=100)
+    while len(daily_bars) < 60:
+        if day.weekday() < 5:
+            daily_bars.append(Bar(day, 100.0, 102.0, 99.0, 101.0, 10_000))
+        day += timedelta(days=1)
+    daily = OHLCVSeries("XBI", Timeframe.DAILY, daily_bars)
+    namespace = window._selected_route.cache_namespace
+    window._cache.put_bars(namespace, "XBI", Timeframe.DAILY, daily.bars)
+
+    window._state.symbol = "XBI"
+    window._state.timeframe = Timeframe.DAILY
+    window._load()
+    first_request = window._load_state.dispatched()
+    assert first_request is not None
+    window._on_chart_fetch_done(first_request, daily)
+    assert _phase(window) is ChartLoadPhase.SETTLED
+    assert window._load_state.displayed_history_complete is True
+
+    window._extensions.on_drawing_tool_selected("trend_line")
+    window._extensions.on_bar_clicked(10.0, 100.0, 1.0, 1.0)
+    window._extensions.on_bar_clicked(40.0, 101.0, 1.0, 1.0)
+
+    def trend_line_keys() -> list[str]:
+        return [
+            key
+            for key, kind in window._chart.plot_manager.drawn_renders()
+            if kind is PolylineRender and key.startswith("trend_line")
+        ]
+
+    assert len(trend_line_keys()) == 1
+    assert sorted(_sma_keys(window)) == ["sma_20", "sma_5", "sma_50"]
+
+    # Next load fails while LOADING; displayed series is still the settled Daily chart.
+    window._load()
+    second_request = window._load_state.dispatched()
+    assert second_request is not None
+    window._on_chart_fetch_error(second_request, "network down")
+    assert _phase(window) is ChartLoadPhase.FAILED
+    assert window._load_state.displayed_history_complete is True
+
+    window._reload_extensions()
+
+    assert len(trend_line_keys()) == 1
+    assert sorted(_sma_keys(window)) == ["sma_20", "sma_5", "sma_50"]
+
+
 class _InertTimer:
     def start(self) -> None:
         pass
@@ -440,9 +507,7 @@ def test_load_timing_log_records_production_load_steps(
     window = _window(provider_registry, qtbot, tmp_path, monkeypatch)
     now = datetime.now(tz=UTC)
     provider = _GatedPagedProvider(_production_recent_start(window, now))
-    monkeypatch.setattr(
-        ProviderRegistry, "create_provider", staticmethod(lambda _connection, _store: provider),
-    )
+    _set_route_provider(window, provider)
     real_clear = window._chart.clear_all
 
     def slow_clear() -> None:
@@ -455,12 +520,12 @@ def test_load_timing_log_records_production_load_steps(
     window._state.timeframe = Timeframe.MIN5
 
     window._load()
-    generation = window._chart_load_generation
+    generation = window._load_state.generation
     # Hold the backfill until the recent render's event-loop marker is logged.
-    qtbot.waitUntil(lambda: window._partial_history_request is not None, timeout=10_000)
+    qtbot.waitUntil(lambda: window._load_state.phase is ChartLoadPhase.PARTIAL, timeout=10_000)
     qtbot.wait(50)
     provider.gate.set()
-    qtbot.waitUntil(lambda: window._partial_history_request is None
+    qtbot.waitUntil(lambda: window._load_state.phase is ChartLoadPhase.SETTLED
                     and window._current_series is not None
                     and not window._chart_load_tasks, timeout=10_000)
     qtbot.wait(50)
@@ -498,7 +563,7 @@ def test_new_symbol_load_requests_the_quote_once(
     window._state.timeframe = Timeframe.MIN5
 
     window._load()  # symbol changed: the click refreshes the quote
-    request = window._current_chart_request
+    request = window._load_state.current_request
     assert request is not None
     window._on_chart_recent_ready(request, _series(300, _FIRST + timedelta(minutes=5 * 200)))
     window._on_chart_fetch_done(request, _series(500))
@@ -521,7 +586,7 @@ def test_timeframe_switch_still_refreshes_the_quote_after_load(
     window._state.timeframe = Timeframe.MIN5
 
     window._load()  # same symbol: no quote request on click
-    request = window._current_chart_request
+    request = window._load_state.current_request
     assert request is not None
     window._on_chart_fetch_done(request, _series(300))
 
@@ -621,13 +686,13 @@ def test_history_progress_renders_content_once_its_history_arrives(
     assert window._current_series is not None
     assert window._current_series.bars[0].timestamp == full.bars[50].timestamp
     # Still interim: the full window has not arrived.
-    assert window._partial_history_request == request
-    assert window._displayed_history_complete is False
+    assert window._load_state.is_partial_request(request)
+    assert window._load_state.displayed_history_complete is False
     assert _view(window) == [(left + 150.0, right + 150.0) for left, right in before]
 
     window._on_chart_fetch_done(request, full)
     assert window._current_series is full
-    assert window._partial_history_request is None
+    assert window._load_state.phase is ChartLoadPhase.SETTLED
 
 
 def test_history_progress_re_renders_at_most_once_per_interval(
@@ -698,7 +763,7 @@ def test_history_progress_waits_for_a_drag_to_finish(
     window._extension_runtime._drag_session = object()  # type: ignore[assignment]
 
     window._on_chart_history_progress(request, _ms(full.bars[50]))
-    qtbot.waitUntil(lambda: window._history_refresh_deferred, timeout=5_000)
+    qtbot.waitUntil(lambda: window._load_state.history_refresh_deferred, timeout=5_000)
     assert window._current_series is displayed
 
     window._extension_runtime._drag_session = None
@@ -721,7 +786,7 @@ def test_stale_history_progress_is_ignored(
     window._on_chart_history_progress(stale, _ms(full.bars[0]))
 
     assert not window._history_refresh_timer.isActive()
-    assert window._history_progress_ms is None
+    assert window._load_state.history_progress_ms is None
 
 
 def test_history_progress_fills_exposed_left_gap_without_pending_anchor(
@@ -752,8 +817,8 @@ def test_history_progress_fills_exposed_left_gap_without_pending_anchor(
         timeout=5_000,
     )
 
-    assert window._partial_history_request == request
-    assert window._displayed_history_complete is False
+    assert window._load_state.is_partial_request(request)
+    assert window._load_state.displayed_history_complete is False
     assert _view(window) == [(left + 100.0, right + 100.0) for left, right in before]
 
 
@@ -787,7 +852,7 @@ def test_scrolling_left_during_backfill_merges_already_committed_chunks(
         ),
         timeout=5_000,
     )
-    assert window._displayed_history_complete is False
+    assert window._load_state.displayed_history_complete is False
 
 
 class _CutGatedPagedProvider(_GatedPagedProvider):
@@ -818,9 +883,7 @@ def test_production_backfill_progress_renders_anchored_content_before_completion
     # anchor sits inside it and every older chunk waits on the gate.
     anchor = recent_start - timedelta(days=10)
     provider = _CutGatedPagedProvider(recent_start - timedelta(days=40))
-    monkeypatch.setattr(
-        ProviderRegistry, "create_provider", staticmethod(lambda _connection, _store: provider),
-    )
+    _set_route_provider(window, provider)
     monkeypatch.setattr(controller_module, "show_warning", lambda *_args: None)
     monkeypatch.setattr(
         controller_module,
@@ -848,12 +911,12 @@ def test_production_backfill_progress_renders_anchored_content_before_completion
     window._load()
 
     qtbot.waitUntil(lambda: _probe_keys(window) != [], timeout=10_000)
-    assert window._partial_history_request is not None
+    assert _phase(window) is ChartLoadPhase.PARTIAL
     displayed = window._current_series
     assert displayed is not None and displayed.bars[0].timestamp <= anchor
 
     provider.gate.set()
-    qtbot.waitUntil(lambda: window._partial_history_request is None, timeout=10_000)
+    qtbot.waitUntil(lambda: _phase(window) is ChartLoadPhase.SETTLED, timeout=10_000)
     final = window._current_series
     assert final is not None and final.bars[0].timestamp < displayed.bars[0].timestamp
     qtbot.waitUntil(lambda: not window._chart_load_tasks, timeout=10_000)
@@ -875,9 +938,8 @@ def test_history_progress_signal_carries_utc_ms_timestamps_intact(
 
     worker = FetchWorker(
         db_path=":memory:",
-        credential_store=UnavailableCredentialStore("test"),
+        aggregator=object(),  # type: ignore[arg-type]
         request=object(),  # type: ignore[arg-type]
-        provider_factory=provider_registry.create_provider,
         registry=provider_registry,
     )
     received: list[tuple[object, int]] = []

@@ -412,7 +412,7 @@ def test_a_poll_result_queued_before_a_load_is_not_drawn_on_the_new_chart(
     source: _LiveSource,
 ) -> None:
     window, shown = _live_window(qtbot, tmp_path, monkeypatch, source)
-    request = window._current_chart_request
+    request = window._load_state.current_request
     displayed = window._current_series
     assert request is not None and displayed is not None
     newer = OHLCVSeries(_SYMBOL, Timeframe.MIN5, [*shown, _bar(_at(10, 30))])
@@ -432,7 +432,7 @@ def test_a_reset_found_during_a_drag_waits_for_the_next_poll(
     source: _LiveSource,
 ) -> None:
     window, _shown = _live_window(qtbot, tmp_path, monkeypatch, source)
-    request = window._current_chart_request
+    request = window._load_state.current_request
     displayed = window._current_series
     assert request is not None and displayed is not None
     monkeypatch.setattr(
@@ -441,8 +441,8 @@ def test_a_reset_found_during_a_drag_waits_for_the_next_poll(
 
     window._on_live_refresh_done(request, displayed, None)
 
-    assert window._current_chart_request is request
-    assert window._pending_chart_load is None
+    assert window._load_state.current_request is request
+    assert window._load_state.pending_request is None
 
 
 def test_a_new_load_is_not_held_back_by_a_running_poll(

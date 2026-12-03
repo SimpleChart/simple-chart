@@ -52,7 +52,7 @@ def _select_add_menu_item(monkeypatch: pytest.MonkeyPatch, label: str) -> None:
 def _render(window: MainWindow, series: OHLCVSeries) -> None:
     window._state.symbol = series.symbol
     window._state.timeframe = series.timeframe
-    window._current_series = series
+    window._load_state.replace_displayed_series(series)
     window._render(series)
 
 

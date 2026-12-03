@@ -160,7 +160,7 @@ def test_main_window_configures_smoothing_on_the_existing_sma_line(
     series = OHLCVSeries(_SYMBOL, Timeframe.MIN30, [
         _price_bar(_at(_FULL_DAY), 30), _price_bar(_at(_FULL_DAY, 15, 30), 20),
     ])
-    window._current_series = series
+    window._load_state.replace_displayed_series(series)
     plotted = _capture_plots(window, monkeypatch)
     window._render(series)
 
