@@ -22,9 +22,11 @@ import sqlite3
 import threading
 import time
 from collections.abc import Callable
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, time as dt_time, timedelta, timezone
 from pathlib import Path
 from typing import Any, Protocol
+
+import numpy as np
 
 from PyQt6.QtCore import QThread, QTimer, Qt, pyqtBoundSignal, pyqtSignal, pyqtSlot
 from PyQt6.QtGui import QCloseEvent, QGuiApplication
@@ -56,7 +58,12 @@ from app.data_quality import (
     SymbolRefreshStatus,
 )
 from app.data_source_status import DataSourceStatus
-from app.dialogs import ask_basis_change_choice, show_information, show_warning
+from app.dialogs import (
+    ask_basis_change_choice,
+    ask_go_to_date,
+    show_information,
+    show_warning,
+)
 from app.earnings import EarningsFeed
 from app.extension_presenter import (
     DEFAULT_INITIAL_EXTENSIONS,
@@ -85,16 +92,22 @@ from chart.window import ChartWidget
 from data import bar_sync, history_policy
 from data.cache import Cache
 from data.calendar import bars_for_n_days
-from data.models import Level1Quote, OHLCVSeries, Timeframe
+from data.models import Bar, Level1Quote, OHLCVSeries, Timeframe
 from data.provider import ProviderAvailability
 from data.provider.config import ProviderConnection
 from data.provider.credentials import CredentialStore, initialize_keyring_credential_store
 from data.provider.registry import ProviderRegistry
 from data.provider.routing import DataRoute
 from data.provider.spec import Capability
-from data.session import daily_bar_date, daily_read_end
+from data.session import (
+    daily_bar_date,
+    daily_date_start,
+    daily_read_end,
+    intraday_session_dates,
+)
 from data.timestamps import datetime_to_ms, ms_to_datetime
-from simplechart.api import MarkerRender
+from data.trading_hours import TradingHours
+from simplechart.api import MarkerRender, series_arrays
 from simplechart.extensions._guard import is_disabled, queue_notice
 
 USER_THEMES_DIR = Path.home() / ".simplechart" / "themes"
@@ -109,6 +122,22 @@ _MAX_ACTIVE_CHART_LOADS = 2
 _HISTORY_REFRESH_INTERVAL_MS = 1000
 _OLDER_HISTORY_ERROR_MS = 10_000
 _STOCK_TIMEFRAME_FALLBACK = Timeframe.MIN30
+
+
+def _go_to_date_start_ms(target: date, hours: TradingHours | None) -> int:
+    start = daily_date_start(target, hours)
+    if hours is not None and hours.rollover != dt_time.min:
+        rollover_start = datetime.combine(
+            target - timedelta(days=1),
+            hours.rollover,
+            tzinfo=hours.timezone,
+        ).astimezone(timezone.utc)
+        start = min(start, rollover_start)
+    return datetime_to_ms(start)
+
+
+def _numpy_day(day: object) -> date:
+    return date.fromisoformat(str(day))
 
 
 def _clock_text(moment: datetime) -> str:
@@ -207,6 +236,7 @@ class MainWindow(QMainWindow):
             parent=self,
         )
         self._router = self._provider_session.router
+        self._connections_needing_activation: set[str] = set()
         self._basis_resolver = BasisResolver(self._cache)
 
         self._provider_session.route_committed.connect(self._commit_provider_route)
@@ -361,6 +391,7 @@ class MainWindow(QMainWindow):
         self._chart.on_commit(self._extensions.on_commit_shortcut)
         self._chart.on_symbol_entry(self._on_chart_symbol_entry)
         self._chart.older_history_wanted.connect(self._on_older_history_wanted)
+        self._chart.go_to_date_requested.connect(self._on_go_to_date_requested)
 
         self._symbol_bar.symbol_changed.connect(self._on_symbol_changed)
         self._symbol_bar.timeframe_changed.connect(self._on_timeframe_changed)
@@ -383,6 +414,10 @@ class MainWindow(QMainWindow):
         self._held_history_merge: tuple[ChartLoadRequest, OHLCVSeries] | None = None
         self._held_older_merge: tuple[ChartLoadRequest, OHLCVSeries] | None = None
         self._older_history_stopped: ChartLoadRequest | None = None
+        self._older_history_exhausted: ChartLoadRequest | None = None
+        self._go_to_date: date | None = None
+        self._go_to_date_target_ms: int | None = None
+        self._go_to_date_carried = False
         self._history_progress_ms: int | None = None
         self._last_history_refresh = 0.0
         self._history_refresh_deferred = False
@@ -461,8 +496,21 @@ class MainWindow(QMainWindow):
         app = QApplication.instance()
         assert isinstance(app, QApplication)
         apply_theme(app, theme)
+        self._themes = themes
         self._theme_names = list(themes)
         return theme
+
+    def _apply_theme(self, theme: Theme) -> None:
+        app = QApplication.instance()
+        assert isinstance(app, QApplication)
+        apply_theme(app, theme)
+        self._chart.set_colors(_chart_colors(theme))
+        self._app_header.refresh_theme()
+        self._watchlist.refresh_theme()
+        self._data_source_status.refresh_theme()
+        if self._window_title_bar is not None:
+            self._window_title_bar.refresh_theme()
+        self._symbol_details.refresh_theme()
 
     def _select_earnings_symbol(self, symbol: str) -> None:
         self._earnings.select(symbol, self._cache.get_chart_event_visibility())
@@ -492,8 +540,15 @@ class MainWindow(QMainWindow):
         self._load()
 
     def _on_timeframe_changed(self, tf: Timeframe) -> None:
+        if self._go_to_date is not None and self._go_to_date_carried:
+            target_date: date | None = self._go_to_date
+        else:
+            price_vb = self._chart.plot_manager.price_viewbox()
+            target_date = None if price_vb.at_newest_bars() else self._view_center_date()
         self._state.timeframe = tf
         self._load()
+        if target_date is not None and self._chart_load_pending:
+            self._start_go_to_date(target_date, carried=True)
 
     @property
     def _selected_route(self) -> DataRoute:
@@ -577,6 +632,7 @@ class MainWindow(QMainWindow):
         self._partial_history_request = None
         self._held_history_merge = None
         self._held_older_merge = None
+        self._clear_go_to_date()
         self._extension_runtime.set_older_history_may_arrive(True)
         self._reset_history_refresh()
         self._clear_history_status_message()
@@ -903,9 +959,11 @@ class MainWindow(QMainWindow):
         ):
             return
         self._history_progress_ms = earliest_ms
-        pending_ms = self._extension_runtime.pending_history_start_ms
+        ext_ms = self._extension_runtime.pending_history_start_ms
+        goto_ms = self._go_to_date_target_ms
         if (
-            (pending_ms is not None and earliest_ms <= pending_ms)
+            (ext_ms is not None and earliest_ms <= ext_ms)
+            or (goto_ms is not None and earliest_ms <= goto_ms)
             or self._price_view_exposes_left_gap()
         ):
             self._schedule_history_refresh()
@@ -981,8 +1039,10 @@ class MainWindow(QMainWindow):
         self._terminal_chart_generation = request.generation
         self._end_refresh_reload(request, True)
         if self._partial_history_request != request:
+            self._clear_go_to_date()
             self._on_fetch_error(message)
             return
+        self._older_history_stopped = request
         route = self._route_for_symbol(request.symbol)
         self._data_source_status.set_data_source(route.display_name, "error")
         self._history_status_message = (
@@ -990,6 +1050,7 @@ class MainWindow(QMainWindow):
             "It will be retried on the next load."
         )
         self._show_status_message(self._chart_status_text(self._history_status_message))
+        self._fail_pending_go_to_date()
 
     def _flush_held_history_merge(self) -> None:
         interacting = self._extensions.interacting
@@ -1076,6 +1137,8 @@ class MainWindow(QMainWindow):
             self._data_source_status.set_data_source(route.display_name, "connected")
             self._clear_history_status_message()
             self._resolve_basis_changes(route, series.symbol)
+        self._resolve_pending_go_to_date()
+        if history_complete:
             QTimer.singleShot(0, self._check_older_history)
 
     def _clear_history_status_message(self) -> None:
@@ -1122,11 +1185,189 @@ class MainWindow(QMainWindow):
             self._refresh_level1()
         if history_complete:
             self._resolve_basis_changes(route, series.symbol)
+        self._resolve_pending_go_to_date()
+        if history_complete:
             QTimer.singleShot(0, self._check_older_history)
+
+    def _earlier_pending_history_ms(self) -> int | None:
+        ext_ms = self._extension_runtime.pending_history_start_ms
+        goto_ms = self._go_to_date_target_ms
+        if ext_ms is None:
+            return goto_ms
+        if goto_ms is None:
+            return ext_ms
+        return min(ext_ms, goto_ms)
+
+    def _clear_go_to_date(self) -> None:
+        self._go_to_date = None
+        self._go_to_date_target_ms = None
+        self._go_to_date_carried = False
+
+    def _series_session_dates(self, series: OHLCVSeries) -> np.ndarray:
+        timestamps_ms = series_arrays(series).timestamps_ms
+        if not series.timeframe.is_intraday:
+            return daily_bar_date(timestamps_ms, series.hours)
+        daily_bars: list[Bar] = []
+        if (
+            series.hours is not None
+            and not series.hours.regular_session_only
+            and series.bars
+        ):
+            route = self._route_for_symbol(series.symbol)
+            start = series.bars[0].timestamp - timedelta(days=7)
+            end = daily_read_end(series.hours, series.bars[-1].timestamp) + timedelta(days=7)
+            daily_bars = self._cache.get_bars(
+                route.cache_namespace,
+                series.symbol,
+                Timeframe.DAILY,
+                datetime_to_ms(start),
+                datetime_to_ms(end),
+            )
+        return intraday_session_dates(timestamps_ms, series.hours, daily_bars)
+
+    def _view_center_date(self) -> date | None:
+        series = self._interactive_series()
+        if series is None or not series.bars:
+            return None
+        rect = self._chart.plot_manager.price_viewbox().targetRect()
+        center_x = (float(rect.left()) + float(rect.right())) / 2.0
+        index = max(0, min(len(series.bars) - 1, round(center_x)))
+        dates = self._series_session_dates(series)
+        return _numpy_day(dates[index])
+
+    def _default_go_to_date(self) -> date:
+        center = self._view_center_date()
+        return datetime.now().date() if center is None else center
+
+    def _on_go_to_date_requested(self) -> None:
+        if self._closing or self._stopping_data_workers:
+            return
+        chosen = ask_go_to_date(self, self._default_go_to_date())
+        if chosen is None or self._closing or self._stopping_data_workers:
+            return
+        self._start_go_to_date(chosen)
+
+    def _older_history_is_stopped(self) -> bool:
+        return (
+            self._current_chart_request is not None
+            and self._older_history_stopped == self._current_chart_request
+        )
+
+    def _older_history_is_exhausted(self) -> bool:
+        return (
+            self._current_chart_request is not None
+            and self._older_history_exhausted == self._current_chart_request
+        )
+
+    def _waiting_for_full_day(self, series: OHLCVSeries, target_ms: int | None) -> bool:
+        return (
+            not self._displayed_history_complete
+            and not self._older_history_is_stopped()
+            and series.timeframe.is_intraday
+            and target_ms is not None
+            and datetime_to_ms(series.bars[0].timestamp) > target_ms
+        )
+
+    def _start_go_to_date(self, target: date, *, carried: bool = False) -> None:
+        self._clear_go_to_date()
+        series = self._interactive_series()
+        if series is None:
+            if self._chart_load_pending and self._state.symbol is not None:
+                hours = self._route_for_symbol(
+                    self._state.symbol
+                ).aggregator.trading_hours(self._state.symbol)
+                self._go_to_date = target
+                self._go_to_date_target_ms = _go_to_date_start_ms(target, hours)
+                self._go_to_date_carried = carried
+            return
+        if not series.bars:
+            return
+        target_ms = _go_to_date_start_ms(target, series.hours)
+        if (
+            not self._waiting_for_full_day(series, target_ms)
+            and self._try_center_on_date(series, target)
+        ):
+            return
+        if self._older_history_is_stopped():
+            self._go_to_oldest_bar(
+                series, show_earliest=self._older_history_is_exhausted(),
+            )
+            return
+        self._go_to_date = target
+        self._go_to_date_target_ms = target_ms
+        self._go_to_date_carried = carried
+        if self._displayed_history_complete:
+            self._check_older_history()
+        elif (
+            self._history_progress_ms is not None
+            and self._history_progress_ms <= self._go_to_date_target_ms
+        ):
+            self._schedule_history_refresh()
+
+    def _try_center_on_date(self, series: OHLCVSeries, target: date) -> bool:
+        if not series.bars:
+            return False
+        dates = self._series_session_dates(series)
+        target_day = np.datetime64(target, "D")
+        if target_day < dates[0]:
+            return False
+        price_vb = self._chart.plot_manager.price_viewbox()
+        last_covered = (
+            dates[-1] + np.timedelta64(6, "D")
+            if series.timeframe == Timeframe.WEEKLY
+            else dates[-1]
+        )
+        if target_day > last_covered:
+            price_vb.jump_to_last_bar()
+            return True
+        last = int(np.searchsorted(dates, target_day, side="right")) - 1
+        matched_day = dates[last]
+        first = int(np.searchsorted(dates, matched_day, side="left"))
+        price_vb.center_on_bars(first, last)
+        return True
+
+    def _go_to_oldest_bar(self, series: OHLCVSeries, *, show_earliest: bool) -> None:
+        self._clear_go_to_date()
+        if not series.bars:
+            return
+        self._chart.plot_manager.price_viewbox().jump_to_first_bar()
+        if show_earliest:
+            earliest = _numpy_day(self._series_session_dates(series)[0])
+            self._show_status_message(
+                f"Earliest available: {earliest.isoformat()}",
+                _OLDER_HISTORY_ERROR_MS,
+            )
+
+    def _fail_pending_go_to_date(self) -> None:
+        if self._go_to_date is None:
+            return
+        series = self._current_series
+        if series is not None:
+            self._go_to_oldest_bar(series, show_earliest=False)
+        else:
+            self._clear_go_to_date()
+
+    def _resolve_pending_go_to_date(self) -> None:
+        target = self._go_to_date
+        series = self._current_series
+        if target is None or series is None:
+            return
+        if not series.bars:
+            self._clear_go_to_date()
+            return
+        if self._waiting_for_full_day(series, self._go_to_date_target_ms):
+            return
+        if self._try_center_on_date(series, target):
+            self._clear_go_to_date()
+            return
+        if self._older_history_is_stopped():
+            self._go_to_oldest_bar(
+                series, show_earliest=self._older_history_is_exhausted(),
+            )
 
     def _check_older_history(self) -> None:
         bars_wanted = self._chart.older_history_bars_wanted()
-        pending_ms = self._extension_runtime.pending_history_start_ms
+        pending_ms = self._earlier_pending_history_ms()
         series = self._current_series
         if (
             pending_ms is not None
@@ -1134,13 +1375,15 @@ class MainWindow(QMainWindow):
             and series.bars
             and self._displayed_history_complete
         ):
+            bars_per_day = max(1, bars_for_n_days(1, series.timeframe))
             gap = series.bars[0].timestamp - ms_to_datetime(pending_ms)
             if gap > timedelta(0):
-                bars_per_day = max(1, bars_for_n_days(1, series.timeframe))
                 bars_wanted = max(
                     bars_wanted,
                     math.ceil(gap.days * 5 / 7 * bars_per_day) + bars_per_day,
                 )
+            elif self._go_to_date is not None:
+                bars_wanted = max(bars_wanted, bars_per_day)
         if bars_wanted > 0:
             self._on_older_history_wanted(bars_wanted)
 
@@ -1294,14 +1537,20 @@ class MainWindow(QMainWindow):
             return
         self._clear_history_status_message()
         if outcome == bar_sync.OLDER_RESET:
+            pending_go_to = self._go_to_date
+            carried = self._go_to_date_carried
             self._load()
+            if pending_go_to is not None:
+                self._start_go_to_date(pending_go_to, carried=carried)
             return
         if outcome == bar_sync.OLDER_EXHAUSTED:
             self._older_history_stopped = request
+            self._older_history_exhausted = request
             self._extension_runtime.set_older_history_may_arrive(False)
             if series is None:
                 self._reload_extensions(draw_bars=False)
         if series is None:
+            self._resolve_pending_go_to_date()
             return
         if self._extensions.interacting:
             self._held_older_merge = (request, series)
@@ -1315,6 +1564,7 @@ class MainWindow(QMainWindow):
             return
         self._clear_history_status_message()
         self._older_history_stopped = request
+        self._fail_pending_go_to_date()
         self._show_status_message(message, _OLDER_HISTORY_ERROR_MS)
 
     def _resolve_basis_changes(self, route: DataRoute, symbol: str) -> None:
@@ -1441,7 +1691,7 @@ class MainWindow(QMainWindow):
         pm.refresh(preserve_view=preserve_view)
         if draw_bars:
             self._update_bar_correction_notice(series)
-        if self._extension_runtime.pending_history_start_ms is not None:
+        if self._earlier_pending_history_ms() is not None:
             QTimer.singleShot(0, self._check_older_history)
 
     def _update_bar_correction_notice(self, series: OHLCVSeries) -> None:
@@ -1523,6 +1773,7 @@ class MainWindow(QMainWindow):
             if self._state.symbol is None
             else self._route_for_symbol(self._state.symbol)
         )
+        previous_theme = self._cache.get_theme()
         dialog = ApplicationSettingsDialog(
             self._cache,
             self._credential_store,
@@ -1539,9 +1790,13 @@ class MainWindow(QMainWindow):
             theme_names=self._theme_names,
         )
         result = dialog.exec()
+        self._connections_needing_activation.update(dialog.configured_connections())
         if dialog.bars_changed():
             self._reload_extensions()
         if result == QDialog.DialogCode.Accepted:
+            saved_theme = self._cache.get_theme()
+            if saved_theme != previous_theme and saved_theme in self._themes:
+                self._apply_theme(self._themes[saved_theme])
             self._chart.plot_manager.set_last_price_visible(
                 self._cache.get_show_last_price_line()
             )
@@ -1552,11 +1807,16 @@ class MainWindow(QMainWindow):
                 self._select_earnings_symbol(self._state.symbol)
                 self._extensions.refresh_chart_event_markers()
             connection_id = dialog.selected_connection_id()
+            active_id = self._selected_route.connection.connection_id
             stored_id = self._cache.get_active_provider_connection_id()
             if (
-                connection_id != self._provider_registry.fallback_connection_id
-                or self._cache.get_provider_connection(stored_id) is not None
+                connection_id != active_id
+                or connection_id in self._connections_needing_activation
                 or dialog.source_was_selected()
+                or (
+                    stored_id != connection_id
+                    and self._cache.get_provider_connection(stored_id) is not None
+                )
             ):
                 self._request_provider_activation(connection_id)
 
@@ -1581,6 +1841,7 @@ class MainWindow(QMainWindow):
             self._router.route(Capability.COMPANY_NAME, symbol) if symbol is not None else None
         )
         self._router.selected_route = route
+        self._connections_needing_activation.discard(route.connection.connection_id)
         if (
             self._quotes.note_route_committed(symbol, previous_quote, previous_name)
             and symbol is not None
@@ -1665,6 +1926,7 @@ class MainWindow(QMainWindow):
         self._pending_chart_load = None
         self._held_history_merge = None
         self._held_older_merge = None
+        self._clear_go_to_date()
         self._reset_history_refresh()
         self._drop_refresh_reload()
         for task in tuple(self._chart_load_tasks.values()):

@@ -56,6 +56,7 @@ _MAX_Y_OVERSHOOT_RATIO = 0.25
 _PAN_AXIS_LOCK_PIXELS = 4.0
 _FREE_X_PAN_BARS = 1_000_000.0
 _DEFAULT_WHEEL_SCALE_FACTOR = -1.0 / 8.0
+_NEWEST_BAR_MIN_X_FRACTION = 0.9
 
 
 class _PointLike(Protocol):
@@ -268,6 +269,28 @@ class ChartViewBox(pg.ViewBox):  # type: ignore[misc]
         width = float(tr.right()) - float(tr.left())
         x1 = _right_edge_x(self.bar_count)
         self.update_y_zoom(x1 - width, x1)
+        _persist_current_x_range(self)
+
+    def at_newest_bars(self) -> bool:
+        if self.bar_count <= 0:
+            return False
+        tr = self.targetRect()
+        left = float(tr.left())
+        right = float(tr.right())
+        width = right - left
+        if width <= 0.0:
+            return False
+        last_x = float(self.bar_count - 1)
+        return left + _NEWEST_BAR_MIN_X_FRACTION * width <= last_x <= right
+
+    def center_on_bars(self, first_index: int, last_index: int) -> None:
+        if self.bar_count <= 0:
+            return
+        tr = self.targetRect()
+        width = float(tr.right()) - float(tr.left())
+        center = (first_index + last_index) / 2.0
+        half = width / 2.0
+        self.update_y_zoom(center - half, center + half)
         _persist_current_x_range(self)
 
     def map_scene_to_data(self, scene_pos: Any) -> tuple[float, float]:

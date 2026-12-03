@@ -50,6 +50,10 @@ class AppHeader(QFrame):
         self._quote_label.setOpenExternalLinks(False)
         self._quote_label.linkActivated.connect(self._activate_link)
         layout.addWidget(self._quote_label)
+        self._symbol: str | None = None
+        self._quote: Level1Quote | None = None
+        self._earnings_date = "—"
+        self._earnings_highlight = False
         self._quote_html = ""
         self.set_earnings_date("—")
         layout.addStretch(1)
@@ -58,25 +62,33 @@ class AppHeader(QFrame):
         self._quote_label.setToolTip(f"<p>Next earnings source: {escape(source)}. Dates may change.</p>")
 
     def set_earnings_date(self, date_text: str, *, highlight: bool = False) -> None:
-        safe_text = escape(date_text)
-        if highlight:
-            colors = active_colors()
-            safe_text = (
-                f'<span style="background-color: {colors["earnings_highlight"]}; '
-                f'color: {colors["earnings_highlight_text"]};">'
-                f"{safe_text}</span>"
-            )
-        self._earnings_html = _field("Next earnings", safe_text)
+        self._earnings_date = date_text
+        self._earnings_highlight = highlight
+        self._earnings_html = _earnings_html(date_text, highlight)
         self._render_quote_strip()
 
     def set_symbol(self, symbol: str) -> None:
         """Show the bare symbol while its quote is being fetched."""
+        self._symbol = symbol
+        self._quote = None
         self._quote_html = _details_link(symbol, None)
         self._render_quote_strip()
 
     def set_quote(self, quote: Level1Quote) -> None:
         """Render the full Level 1 strip for the active symbol."""
+        self._symbol = quote.symbol
+        self._quote = quote
         self._quote_html = _level1_html(quote)
+        self._render_quote_strip()
+
+    def refresh_theme(self) -> None:
+        if self._quote is not None:
+            self._quote_html = _level1_html(self._quote)
+        elif self._symbol is not None:
+            self._quote_html = _details_link(self._symbol, None)
+        else:
+            self._quote_html = ""
+        self._earnings_html = _earnings_html(self._earnings_date, self._earnings_highlight)
         self._render_quote_strip()
 
     def _render_quote_strip(self) -> None:
@@ -85,6 +97,18 @@ class AppHeader(QFrame):
     def _activate_link(self, link: str) -> None:
         if link == "symbol-details":
             self.details_requested.emit()
+
+
+def _earnings_html(date_text: str, highlight: bool) -> str:
+    safe_text = escape(date_text)
+    if highlight:
+        colors = active_colors()
+        safe_text = (
+            f'<span style="background-color: {colors["earnings_highlight"]}; '
+            f'color: {colors["earnings_highlight_text"]};">'
+            f"{safe_text}</span>"
+        )
+    return _field("Next earnings", safe_text)
 
 
 def _details_link(symbol: str, name: str | None) -> str:

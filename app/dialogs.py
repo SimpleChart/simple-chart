@@ -1,14 +1,16 @@
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
+from datetime import date
 from enum import Enum
 from functools import lru_cache
 from pathlib import Path
 from string import Template
 
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import QDate, Qt
 from PyQt6.QtGui import QColor, QMouseEvent, QPalette
 from PyQt6.QtWidgets import (
     QCheckBox,
+    QDateEdit,
     QDialog,
     QDialogButtonBox,
     QFrame,
@@ -67,18 +69,21 @@ class DialogTitleBar(QFrame):
         row.addWidget(label)
         row.addStretch(1)
 
-        close_button = QToolButton(self)
-        close_button.setObjectName("dialogCloseButton")
-        close_button.setToolTip("Close")
-        close_button.setFixedSize(20, 20)
+        self._close_button = QToolButton(self)
+        self._close_button.setObjectName("dialogCloseButton")
+        self._close_button.setToolTip("Close")
+        self._close_button.setFixedSize(20, 20)
+        self._close_button.clicked.connect(on_close)
+        row.addWidget(self._close_button)
+        self.refresh_theme()
+
+    def refresh_theme(self) -> None:
         style = self.style()
         if style is None:
             raise RuntimeError("The application style is unavailable.")
-        close_button.setIcon(
+        self._close_button.setIcon(
             style.standardIcon(QStyle.StandardPixmap.SP_TitleBarCloseButton)
         )
-        close_button.clicked.connect(on_close)
-        row.addWidget(close_button)
 
     def mousePressEvent(self, event: QMouseEvent | None) -> None:
         if event is not None and event.button() == Qt.MouseButton.LeftButton:
@@ -89,24 +94,33 @@ class DialogTitleBar(QFrame):
             event.accept()
 
 
+def apply_dialog_theme(dialog: QDialog) -> None:
+    parent = dialog.parentWidget()
+    if parent is not None:
+        dialog.setPalette(parent.palette())
+    colors = _dialog_colors(dialog)
+    dialog.setStyleSheet(
+        _dialog_stylesheet_template().substitute(
+            asdict(colors),
+            object_name=dialog.objectName(),
+            frame_width=_FRAME_WIDTH,
+        )
+    )
+    title_bar = dialog.findChild(DialogTitleBar)
+    if title_bar is not None:
+        title_bar.refresh_theme()
+
+
 def build_dialog_content(
     dialog: QDialog,
     object_name: str,
     title: str,
 ) -> QVBoxLayout:
-    parent = dialog.parentWidget()
-    if parent is not None:
-        dialog.setPalette(parent.palette())
-    colors = _dialog_colors(dialog)
     dialog.setWindowFlags(
         Qt.WindowType.Dialog | Qt.WindowType.FramelessWindowHint
     )
     dialog.setObjectName(object_name)
-    dialog.setStyleSheet(
-        _dialog_stylesheet_template().substitute(
-            asdict(colors), object_name=object_name, frame_width=_FRAME_WIDTH,
-        )
-    )
+    apply_dialog_theme(dialog)
 
     outer = QVBoxLayout(dialog)
     outer.setContentsMargins(
@@ -307,3 +321,48 @@ def ask_basis_change_choice(
     dialog = BasisChangeDialog(message, parent)
     dialog.exec()
     return dialog.answer()
+
+
+class GoToDateDialog(QDialog):
+    def __init__(self, initial_date: date, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        title = "Go to Date"
+        self.setWindowTitle(title)
+        self.setModal(True)
+        layout = build_dialog_content(self, "goToDateDialog", title)
+
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        row.addWidget(QLabel("Date", self))
+        self._date = QDateEdit(
+            QDate(initial_date.year, initial_date.month, initial_date.day),
+            self,
+        )
+        self._date.setObjectName("goToDateEdit")
+        self._date.setCalendarPopup(True)
+        self._date.setDisplayFormat("yyyy-MM-dd")
+        row.addWidget(self._date, 1)
+        layout.addLayout(row)
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel,
+            parent=self,
+        )
+        buttons.setObjectName("goToDateButtons")
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+        self._date.setFocus()
+
+    def selected_date(self) -> date:
+        return self._date.date().toPyDate()
+
+
+def ask_go_to_date(
+    parent: QWidget | None,
+    initial_date: date,
+) -> date | None:
+    dialog = GoToDateDialog(initial_date, parent)
+    if dialog.exec() != QDialog.DialogCode.Accepted:
+        return None
+    return dialog.selected_date()

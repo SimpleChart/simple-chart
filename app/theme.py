@@ -150,10 +150,11 @@ def render_stylesheet(template: str, theme: Theme) -> str:
 
 
 _active: Theme | None = None
+_platform_theme: tuple[str, QPalette] | None = None
 
 
 def active_theme() -> Theme:
-    """The theme the application was started with; Light until one is applied."""
+    """The currently active theme; Light until one is applied."""
     global _active
     if _active is None:
         _active = _resolve(_builtin_specs()["light"])
@@ -207,13 +208,30 @@ def _palette(theme: Theme) -> QPalette:
 def apply_theme(app: QApplication, theme: Theme) -> None:
     """Make theme the application's: stylesheet, and for dark themes Fusion plus a palette.
 
-    Light leaves the platform style and palette alone so it looks as it always has.
+    Light keeps or restores the platform style and palette so it looks as it always has.
     """
-    global _active
+    global _active, _platform_theme
     _active = theme
     if theme.dark:
+        if _platform_theme is None:
+            palette = QPalette(app.palette())
+            if app.styleSheet():
+                app.setStyleSheet("")
+            style = app.style()
+            _platform_theme = (
+                style.objectName() if style is not None else "",
+                palette,
+            )
         app.setStyle("Fusion")
         app.setPalette(_palette(theme))
+    elif _platform_theme is not None:
+        style_name, palette = _platform_theme
+        _platform_theme = None
+        if app.styleSheet():
+            app.setStyleSheet("")
+        if style_name:
+            app.setStyle(style_name)
+        app.setPalette(palette)
     sheet = app_stylesheet(theme)
     if app.styleSheet() != sheet:
         app.setStyleSheet(sheet)

@@ -99,6 +99,8 @@ class DataQualityTab(QWidget):
         self._selected_deviation: float | None = None
 
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(12, 16, 12, 12)
+        layout.setSpacing(12)
         layout.addLayout(
             self._build_scope_controls(initial_cache_namespace, initial_symbol)
         )

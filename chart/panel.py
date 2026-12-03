@@ -81,11 +81,7 @@ class ChartPlotItem(pg.PlotItem):  # type: ignore[misc]
         self.hideButtons()
         self.setMenuEnabled(False)
 
-        axis_pen = pg.mkPen(colors.foreground)
-        for name in ("bottom", "right"):
-            axis = self.getAxis(name)
-            axis.setPen(axis_pen)
-            axis.setTextPen(axis_pen)
+        self._apply_axis_colors(colors)
         self.getAxis("right").setWidth(_RIGHT_AXIS_WIDTH)
 
         format_y = fmt_volume if panel_type == PanelType.VOLUME else (lambda y: f"{y:.2f}")
@@ -95,6 +91,17 @@ class ChartPlotItem(pg.PlotItem):  # type: ignore[misc]
             text_color=colors.foreground,
             format_y=format_y,
         )
+
+    def set_colors(self, colors: ChartColors) -> None:
+        self._apply_axis_colors(colors)
+        self.crosshair.set_colors(colors.crosshair, text_color=colors.foreground)
+
+    def _apply_axis_colors(self, colors: ChartColors) -> None:
+        axis_pen = pg.mkPen(colors.foreground)
+        for name in ("bottom", "right"):
+            axis = self.getAxis(name)
+            axis.setPen(axis_pen)
+            axis.setTextPen(axis_pen)
 
     def set_visible(self, *, xaxis: bool) -> None:
         self.showAxis("bottom", xaxis)

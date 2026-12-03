@@ -63,6 +63,10 @@ class ExtensionLabel(QLabel):
         self._color = color
         self._apply_style()
 
+    def set_hidden_color(self, color: str) -> None:
+        self._hidden_color = color
+        self._apply_style()
+
     def set_extension_visible(self, visible: bool) -> None:
         self._visible = visible
         self._apply_style()
@@ -198,6 +202,11 @@ class ChartLegend(QWidget):
     def update_color(self, series_key: str, color: str) -> None:
         if series_key in self._labels:
             self._labels[series_key].set_color(color)
+
+    def set_hidden_color(self, color: str) -> None:
+        self._legend_hidden_color = color
+        for label in self._labels.values():
+            label.set_hidden_color(color)
 
     def _toggle_tool_palette(self) -> None:
         if self._tool_palette.isVisible():

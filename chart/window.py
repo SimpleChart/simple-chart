@@ -112,6 +112,7 @@ class ChartWidget(QWidget):
     # Bars the view wants left of the oldest loaded bar (see
     # older_history_bars_wanted), after the view settles.
     older_history_wanted: pyqtSignal = pyqtSignal(int)
+    go_to_date_requested: pyqtSignal = pyqtSignal()
 
     def __init__(
         self,
@@ -235,6 +236,10 @@ class ChartWidget(QWidget):
         reset_shortcut.activated.connect(self.reset_viewport)
         self._reset_shortcut = reset_shortcut
 
+        go_to_date_shortcut = QShortcut(QKeySequence("Ctrl+G"), self)
+        go_to_date_shortcut.activated.connect(self.go_to_date_requested.emit)
+        self._go_to_date_shortcut = go_to_date_shortcut
+
         cancel_drag_shortcut = QShortcut(QKeySequence("Esc"), self)
         cancel_drag_shortcut.activated.connect(self._cancel_drag)
         self._cancel_drag_shortcut = cancel_drag_shortcut
@@ -261,6 +266,19 @@ class ChartWidget(QWidget):
     @property
     def interactions(self) -> ChartInteractions:
         return self._interactions
+
+    def set_colors(self, colors: ChartColors) -> None:
+        self._colors = colors
+        self._master.setBackground(colors.background)
+        for panel in (
+            self._price_panel,
+            self._volume_panel,
+            *(slot.panel for slot in self._extension_slots),
+        ):
+            panel.ax.set_colors(colors)
+        self._price_panel.ax.showGrid(x=True, y=True, alpha=colors.grid_alpha)
+        self._legend.set_hidden_color(colors.legend_hidden)
+        self._plot_manager.set_colors(colors)
 
     def set_active_drawing_tool(self, tool_name: str | None) -> None:
         self._legend.set_active_drawing_tool(tool_name)

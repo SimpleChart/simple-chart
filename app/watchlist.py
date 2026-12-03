@@ -78,6 +78,7 @@ class SymbolTileWidget(QWidget):
         self._percent_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         self._percent_label.setMinimumWidth(52)
         layout.addWidget(self._percent_label)
+        self._percent_change: float | None = None
         self.set_percent_change(None)
 
     @property
@@ -88,10 +89,14 @@ class SymbolTileWidget(QWidget):
         return self._percent_label.text()
 
     def set_percent_change(self, percent_change: float | None) -> None:
+        self._percent_change = percent_change
         self._percent_label.setText(_format_percent_change(percent_change))
         self._percent_label.setStyleSheet(
             f"color: {_percent_color(percent_change)}; font-size: 11px; font-weight: 600;"
         )
+
+    def refresh_theme(self) -> None:
+        self.set_percent_change(self._percent_change)
 
 
 class SymbolListWidget(QListWidget):
@@ -165,6 +170,15 @@ class SymbolListWidget(QListWidget):
             tile = self.itemWidget(item)
             if isinstance(tile, SymbolTileWidget) and self._symbol_for_item(item) in percent_changes:
                 tile.set_percent_change(percent_changes[self._symbol_for_item(item)])
+
+    def refresh_theme(self) -> None:
+        for index in range(self.count()):
+            item = self.item(index)
+            if item is None:
+                continue
+            tile = self.itemWidget(item)
+            if isinstance(tile, SymbolTileWidget):
+                tile.refresh_theme()
 
     def tile_for_symbol(self, symbol: str) -> SymbolTileWidget | None:
         for index in range(self.count()):
@@ -274,6 +288,9 @@ class WatchlistWidget(QWidget):
 
     def set_percent_changes(self, percent_changes: dict[str, float | None]) -> None:
         self._list.set_percent_changes(percent_changes)
+
+    def refresh_theme(self) -> None:
+        self._list.refresh_theme()
 
     def _toggle_add_popup(self) -> None:
         if self._popup is None:

@@ -1,23 +1,35 @@
 from collections.abc import Mapping
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
+from types import ModuleType
 from typing import Any
 
 import pytest
-from PyQt6.QtWidgets import QDialog, QSizeGrip
+from PyQt6.QtWidgets import QDialog, QPushButton, QSizeGrip
 
 import app.controller as controller_module
-from app.application_settings import ApplicationSettingsDialog
+from app.application_settings import ApplicationSettingsDialog, ConnectionDialog
 from app.bar_comparison import BarComparisonService
 from app.controller import MainWindow
 from app.provider_session import build_startup_routes as _build_startup_routes
+from data.provider.base import DataProvider
+from data.provider.config import ProviderConnection
 from data.provider.spec import CredentialField
-from data.provider.registry import ProviderRegistry
+from data.provider.registry import (
+    FALLBACK_PROVIDER as YFINANCE_CONNECTION_ID,
+    ProviderRegistry,
+    discover_providers,
+)
 from data.cache import Cache
 from data.models import Bar, BarCorrection, OHLCVSeries, Timeframe
 from data.provider import ProviderAvailability
-from data.provider.registry import FALLBACK_PROVIDER as YFINANCE_CONNECTION_ID
-from providers.alpaca import ALPACA_PAPER_CONNECTION_ID
+from providers.alpaca import (
+    ALPACA_LIVE_CONNECTION_ID,
+    ALPACA_PAPER_CONNECTION_ID,
+    PROVIDER as ALPACA_PROVIDER,
+)
+from providers.yahoo import PROVIDER as YAHOO_PROVIDER
 from data.provider.credentials import (
     CredentialStore,
     CredentialStoreAccess,
@@ -109,6 +121,9 @@ def test_main_window_preflights_once_and_passes_result_to_settings(
 
         def bars_changed(self) -> bool:
             return False
+
+        def configured_connections(self) -> frozenset[str]:
+            return frozenset()
 
     monkeypatch.setattr(
         controller_module,
@@ -210,6 +225,9 @@ def test_settings_bar_change_reloads_chart_when_dialog_is_cancelled(
 
         def bars_changed(self) -> bool:
             return True
+
+        def configured_connections(self) -> frozenset[str]:
+            return frozenset()
 
     monkeypatch.setattr(MainWindow, "_load", lambda window: None)
     monkeypatch.setattr(
@@ -424,3 +442,183 @@ def test_startup_uses_yahoo_when_saved_alpaca_credentials_are_missing(
             cache.get_active_provider_connection_id()
             == ALPACA_PAPER_CONNECTION_ID
         )
+
+
+def _offline_alpaca_registry() -> ProviderRegistry:
+    def create(
+        connection: ProviderConnection,
+        credentials: ProviderCredentials | None,
+    ) -> DataProvider:
+        return YAHOO_PROVIDER.factory(connection, None)
+
+    module = ModuleType("offline_alpaca")
+    setattr(
+        module,
+        "PROVIDER",
+        replace(ALPACA_PROVIDER, factory=create, required_modules=()),
+    )
+    return discover_providers(("providers.yahoo", module))
+
+
+def _alpaca_active_window(
+    qtbot: Any,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> tuple[MainWindow, list[str]]:
+    registry = _offline_alpaca_registry()
+    store = _MemoryCredentialStore()
+    for connection_id in (ALPACA_PAPER_CONNECTION_ID, ALPACA_LIVE_CONNECTION_ID):
+        store.put(
+            connection_id,
+            ProviderCredentials({"api_key_id": "key", "api_secret": "secret"}),
+        )
+    db_path = tmp_path / "test.db"
+    with Cache(str(db_path), registry=registry) as cache:
+        cache.set_active_provider_connection_id(ALPACA_PAPER_CONNECTION_ID)
+
+    activations: list[str] = []
+    monkeypatch.setattr(
+        controller_module,
+        "initialize_keyring_credential_store",
+        lambda *, registry: CredentialStoreAccess(store, True, None),
+    )
+    monkeypatch.setattr(MainWindow, "_load", lambda window: None)
+    monkeypatch.setattr(MainWindow, "_refresh_watchlist_snapshots", lambda window: None)
+    monkeypatch.setattr(MainWindow, "_refresh_level1", lambda window: None)
+    monkeypatch.setattr(
+        MainWindow,
+        "_request_provider_activation",
+        lambda window, connection_id: activations.append(connection_id),
+    )
+
+    window = MainWindow(str(db_path), provider_registry=registry)
+    qtbot.addWidget(window)
+    assert window._selected_route.connection.connection_id == ALPACA_PAPER_CONNECTION_ID
+    return window, activations
+
+
+def _run_settings(
+    window: MainWindow,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    accepted: bool,
+    configure_connection_id: str | None = None,
+    editor_accepted: bool = True,
+) -> None:
+    def exec_connection(dialog: ConnectionDialog) -> int:
+        if editor_accepted:
+            dialog.accept()
+            return int(QDialog.DialogCode.Accepted)
+        dialog.reject()
+        return int(QDialog.DialogCode.Rejected)
+
+    def exec_settings(dialog: ApplicationSettingsDialog) -> int:
+        if configure_connection_id is not None:
+            button = dialog.findChild(
+                QPushButton,
+                f"configure_{configure_connection_id}",
+            )
+            assert button is not None
+            button.click()
+        if accepted:
+            dialog.accept()
+            return int(QDialog.DialogCode.Accepted)
+        dialog.reject()
+        return int(QDialog.DialogCode.Rejected)
+
+    monkeypatch.setattr(ConnectionDialog, "exec", exec_connection)
+    monkeypatch.setattr(ApplicationSettingsDialog, "exec", exec_settings)
+    window._on_application_settings()
+
+
+def test_settings_configure_active_then_cancel_activates_on_next_ok_until_committed(
+    qtbot: Any,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    window, activations = _alpaca_active_window(qtbot, tmp_path, monkeypatch)
+
+    _run_settings(
+        window,
+        monkeypatch,
+        accepted=False,
+        configure_connection_id=ALPACA_PAPER_CONNECTION_ID,
+        editor_accepted=True,
+    )
+    assert activations == []
+
+    _run_settings(window, monkeypatch, accepted=True)
+    assert activations == [ALPACA_PAPER_CONNECTION_ID]
+
+    window._commit_provider_route(window._selected_route)
+    _run_settings(window, monkeypatch, accepted=True)
+    assert activations == [ALPACA_PAPER_CONNECTION_ID]
+
+
+def test_settings_failed_activation_retries_on_next_ok(
+    qtbot: Any,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    window, activations = _alpaca_active_window(qtbot, tmp_path, monkeypatch)
+
+    _run_settings(
+        window,
+        monkeypatch,
+        accepted=True,
+        configure_connection_id=ALPACA_PAPER_CONNECTION_ID,
+        editor_accepted=True,
+    )
+    assert activations == [ALPACA_PAPER_CONNECTION_ID]
+
+    _run_settings(window, monkeypatch, accepted=True)
+    assert activations == [ALPACA_PAPER_CONNECTION_ID, ALPACA_PAPER_CONNECTION_ID]
+
+    window._commit_provider_route(window._selected_route)
+    _run_settings(window, monkeypatch, accepted=True)
+    assert activations == [ALPACA_PAPER_CONNECTION_ID, ALPACA_PAPER_CONNECTION_ID]
+
+
+def test_settings_configure_active_editor_rejected_activates_on_ok(
+    qtbot: Any,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    window, activations = _alpaca_active_window(qtbot, tmp_path, monkeypatch)
+
+    _run_settings(
+        window,
+        monkeypatch,
+        accepted=True,
+        configure_connection_id=ALPACA_PAPER_CONNECTION_ID,
+        editor_accepted=False,
+    )
+    assert activations == [ALPACA_PAPER_CONNECTION_ID]
+
+
+def test_settings_configure_non_active_connection_does_not_activate_on_ok(
+    qtbot: Any,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    window, activations = _alpaca_active_window(qtbot, tmp_path, monkeypatch)
+
+    _run_settings(
+        window,
+        monkeypatch,
+        accepted=True,
+        configure_connection_id=ALPACA_LIVE_CONNECTION_ID,
+        editor_accepted=True,
+    )
+    assert activations == []
+
+
+def test_settings_plain_ok_with_nothing_configured_does_not_activate(
+    qtbot: Any,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    window, activations = _alpaca_active_window(qtbot, tmp_path, monkeypatch)
+
+    _run_settings(window, monkeypatch, accepted=True)
+    assert activations == []

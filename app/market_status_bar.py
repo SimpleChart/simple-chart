@@ -28,6 +28,7 @@ class MarketStatusBar(QStatusBar):
 
         self._shortcuts = QLabel(
             "<b>Ctrl+r</b>: Reset Chart View"
+            "&nbsp;&nbsp;&nbsp;<b>Ctrl+g</b>: Go to Date"
             "&nbsp;&nbsp;&nbsp;<b>Esc</b>: Cancel Drawing"
         )
         self._shortcuts.setObjectName("chartShortcutHints")

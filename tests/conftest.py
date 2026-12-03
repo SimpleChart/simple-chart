@@ -170,8 +170,10 @@ def _theme_state_restored(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pyt
     from app import theme
 
     active = theme._active
+    platform_theme = theme._platform_theme
     yield
     theme._active = active
+    theme._platform_theme = platform_theme
     app = QApplication.instance()
     # Only a dark theme changes the style and palette. A MainWindow's light
     # stylesheet is left in place: resetting it for every test would restyle

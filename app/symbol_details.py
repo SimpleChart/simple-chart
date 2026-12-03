@@ -11,7 +11,7 @@ from PyQt6.QtWidgets import (
 )
 
 from app.background_job import LatestJob
-from app.dialogs import build_dialog_content
+from app.dialogs import apply_dialog_theme, build_dialog_content
 from app.fund_calendar import next_qqq_rebalance_date, next_witching_date
 from data.models import Level1Quote, NewsArticle, SymbolProfile
 from data.provider.routing import CapabilityRouter, DataRoute
@@ -47,6 +47,7 @@ class SymbolDetailsDialog(QDialog):
         self.symbol = ""
         self._company_name: str | None = None
         self._profile_name: str | None = None
+        self._news_html: str | None = None
         layout = build_dialog_content(self, "symbolDetails", "Symbol Details")
         self.setSizeGripEnabled(True)
         self._title = _label()
@@ -128,6 +129,7 @@ class SymbolDetailsDialog(QDialog):
 
     def load_news(self, source: str) -> None:
         self._tabs.setTabToolTip(self._tabs.indexOf(self._news), f"<p>Source: {escape(source)}</p>")
+        self._news_html = None
         self._news.setPlainText(f"Loading {source} news…")
 
     def set_profile(self, profile: SymbolProfile | None, source: str) -> None:
@@ -175,6 +177,7 @@ class SymbolDetailsDialog(QDialog):
 
     def set_news(self, articles: tuple[NewsArticle, ...] | None, source: str) -> None:
         if not articles:
+            self._news_html = None
             self._news.setPlainText(
                 f"{source} news unavailable." if articles is None
                 else f"{source} returned no recent headlines."
@@ -190,7 +193,13 @@ class SymbolDetailsDialog(QDialog):
             if published is not None:
                 details.append(published.strftime("%b %d, %Y · %H:%M ET"))
             entries.append(f"<p><b>{headline}</b><br>{escape(' · '.join(details))}</p>")
-        self._news.setHtml("".join(entries))
+        self._news_html = "".join(entries)
+        self._news.setHtml(self._news_html)
+
+    def refresh_theme(self) -> None:
+        apply_dialog_theme(self)
+        if self._news_html is not None:
+            self._news.setHtml(self._news_html)
 
     def _open_article(self, url: QUrl) -> None:
         if url.isValid() and url.scheme() in {"http", "https"} and url.host() and not url.userInfo():
@@ -233,6 +242,10 @@ class SymbolDetails(QObject):
         self.refresh_routes()
         self.dialog.raise_()
         self.dialog.activateWindow()
+
+    def refresh_theme(self) -> None:
+        if self.dialog is not None:
+            self.dialog.refresh_theme()
 
     def refresh_routes(self) -> None:
         dialog = self.dialog

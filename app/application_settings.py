@@ -168,6 +168,7 @@ class ApplicationSettingsDialog(QDialog):
         self._provider_availability = dict(provider_availability)
         self._active_connection_id = active_connection_id
         self._source_selected = False
+        self._configured_connections: set[str] = set()
         self._connection_dialog_factory = connection_dialog_factory
         self._selected_connection_id: str | None = None
         self._bars_changed = False
@@ -183,8 +184,8 @@ class ApplicationSettingsDialog(QDialog):
         self.setSizeGripEnabled(True)
         self._tabs = QTabWidget(self)
         self._tabs.setObjectName("applicationSettingsTabs")
-        self._tabs.addTab(self._build_connections_tab(), "Connections")
         self._tabs.addTab(self._build_ui_tab(), "UI")
+        self._tabs.addTab(self._build_connections_tab(), "Connections")
         active_id = (
             active_connection_id
             if active_connection_id is not None
@@ -283,6 +284,9 @@ class ApplicationSettingsDialog(QDialog):
     def source_was_selected(self) -> bool:
         return self._source_selected
 
+    def configured_connections(self) -> frozenset[str]:
+        return frozenset(self._configured_connections)
+
     def _mark_source_selected(self, _index: int) -> None:
         self._source_selected = True
 
@@ -295,6 +299,8 @@ class ApplicationSettingsDialog(QDialog):
     def _build_connections_tab(self) -> QWidget:
         tab = QWidget(self)
         layout = QVBoxLayout(tab)
+        layout.setContentsMargins(12, 16, 12, 12)
+        layout.setSpacing(12)
 
         source_row = QHBoxLayout()
         source_row.addWidget(QLabel("Active data source", tab))
@@ -346,20 +352,15 @@ class ApplicationSettingsDialog(QDialog):
     def _build_ui_tab(self) -> QWidget:
         tab = QWidget(self)
         form = QFormLayout(tab)
+        form.setContentsMargins(12, 16, 12, 12)
+        form.setHorizontalSpacing(12)
+        form.setVerticalSpacing(12)
         self._theme = QComboBox(tab)
         self._theme.setObjectName("theme")
         self._theme.addItems(list(self._theme_names))
         self._theme.setCurrentText(self._cache.get_theme())
         self._initial_theme = self._theme.currentText()
-        theme_row = QWidget(tab)
-        theme_layout = QHBoxLayout(theme_row)
-        theme_layout.setContentsMargins(0, 0, 0, 0)
-        theme_layout.addWidget(self._theme)
-        theme_hint = QLabel("Applies on next launch", theme_row)
-        theme_hint.setObjectName("themeHint")
-        theme_layout.addWidget(theme_hint)
-        theme_layout.addStretch(1)
-        form.addRow("Theme", theme_row)
+        form.addRow("Theme", self._theme)
         self._chart_time = QComboBox(tab)
         self._chart_time.setObjectName("chartTime")
         self._chart_time.addItems(["Local", "Market"])
@@ -532,6 +533,7 @@ class ApplicationSettingsDialog(QDialog):
             self,
         )
         dialog.exec()
+        self._configured_connections.add(connection.connection_id)
         self._refresh_connections()
 
 

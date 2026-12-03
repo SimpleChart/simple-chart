@@ -164,6 +164,11 @@ class MainWindowTitleBar(QFrame):
         window.installEventFilter(self)
         self._update_maximize_button()
 
+    def refresh_theme(self) -> None:
+        self._minimize_button.setIcon(_window_control_icon("minimize"))
+        self._update_maximize_button()
+        self._close_button.setIcon(_window_control_icon("close"))
+
     def _make_button(
         self,
         object_name: str,

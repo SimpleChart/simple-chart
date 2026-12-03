@@ -2273,7 +2273,7 @@ def test_typing_on_plot_reuses_symbol_field_and_loads_once(
         assert plot.hasFocus()
         assert symbol_input.text() == _SYMBOL
 
-    qtbot.keyClick(plot, Qt.Key.Key_G, Qt.KeyboardModifier.ControlModifier)
+    qtbot.keyClick(plot, Qt.Key.Key_K, Qt.KeyboardModifier.ControlModifier)
     assert symbol_input.text() == _SYMBOL
     qtbot.keyClick(plot, Qt.Key.Key_G)
     assert symbol_input.hasFocus()

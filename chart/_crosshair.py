@@ -59,6 +59,13 @@ class PanelCrosshair:
         """All graphics items owned by this crosshair on its PlotItem."""
         return (self.vline, self.hline, self.xtext, self.ytext)
 
+    def set_colors(self, color: str, *, text_color: str) -> None:
+        pen = pg.mkPen(color=color, width=1, style=Qt.PenStyle.DashLine)
+        self.vline.setPen(pen)
+        self.hline.setPen(pen)
+        self.xtext.setColor(text_color)
+        self.ytext.setColor(text_color)
+
     def _ensure_attached(self) -> None:
         items = self._plot_item.items
         if self._attached and all(item in items for item in self.graphics_items):

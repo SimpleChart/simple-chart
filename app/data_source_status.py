@@ -41,9 +41,13 @@ class DataSourceStatus(QWidget):
         )
         source_layout.addWidget(self._source_label)
 
+        self._label = fallback_display_name
+        self._status: SourceStatus = "pending"
         self.set_data_source(fallback_display_name, "pending")
 
     def set_data_source(self, label: str, status: SourceStatus) -> None:
+        self._label = label
+        self._status = status
         color = active_colors()[_SOURCE_STATUS_COLOR_KEYS[status]]
         self._source_dot.setStyleSheet(
             f"background: {color}; border: none; border-radius: 4px;"
@@ -59,3 +63,6 @@ class DataSourceStatus(QWidget):
         tooltip = f"{label}: {status_text}"
         self._source_dot.setToolTip(tooltip)
         self._source_label.setToolTip(tooltip)
+
+    def refresh_theme(self) -> None:
+        self.set_data_source(self._label, self._status)

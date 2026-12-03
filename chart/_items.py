@@ -226,6 +226,32 @@ def _finite_minmax(arr: np.ndarray) -> tuple[float, float] | None:
     return float(finite.min()), float(finite.max())
 
 
+def _candle_colors(colors: ChartColors) -> dict[str, str]:
+    return {
+        "bull_body":        colors.hollow_body,
+        "bull_frame":       colors.candle_up,
+        "bull_shadow":      colors.candle_up,
+        "weak_bull_body":   colors.candle_up,
+        "weak_bull_frame":  colors.candle_up,
+        "weak_bull_shadow": colors.candle_up,
+        "weak_bear_body":   colors.hollow_body,
+        "weak_bear_frame":  colors.candle_down,
+        "weak_bear_shadow": colors.candle_down,
+        "bear_body":        colors.candle_down,
+        "bear_frame":       colors.candle_down,
+        "bear_shadow":      colors.candle_down,
+    }
+
+
+def _volume_colors(colors: ChartColors) -> dict[str, str]:
+    return {
+        "bull_frame": colors.volume_up,
+        "bull_body":  colors.volume_up,
+        "bear_frame": colors.volume_down,
+        "bear_body":  colors.volume_down,
+    }
+
+
 class CandlestickItem(pg.GraphicsObject):  # type: ignore[misc]
     """
     Four-color hollow/filled candlestick renderer backed directly by numpy arrays.
@@ -246,20 +272,7 @@ class CandlestickItem(pg.GraphicsObject):  # type: ignore[misc]
     ) -> None:
         super().__init__()
         self._viewbox = viewbox
-        self.colors: dict[str, str] = {
-            "bull_body":        colors.hollow_body,
-            "bull_frame":       colors.candle_up,
-            "bull_shadow":      colors.candle_up,
-            "weak_bull_body":   colors.candle_up,
-            "weak_bull_frame":  colors.candle_up,
-            "weak_bull_shadow": colors.candle_up,
-            "weak_bear_body":   colors.hollow_body,
-            "weak_bear_frame":  colors.candle_down,
-            "weak_bear_shadow": colors.candle_down,
-            "bear_body":        colors.candle_down,
-            "bear_frame":       colors.candle_down,
-            "bear_shadow":      colors.candle_down,
-        }
+        self.colors: dict[str, str] = _candle_colors(colors)
         self._opens = np.empty(0, dtype=float)
         self._highs = np.empty(0, dtype=float)
         self._lows = np.empty(0, dtype=float)
@@ -272,6 +285,12 @@ class CandlestickItem(pg.GraphicsObject):  # type: ignore[misc]
     @property
     def bar_count(self) -> int:
         return int(len(self._opens))
+
+    def set_colors(self, colors: ChartColors) -> None:
+        self.colors = _candle_colors(colors)
+        self._picture = None
+        self._cache_key = None
+        self.update()
 
     def invalidate_cache(self) -> None:
         self._picture = None
@@ -465,12 +484,7 @@ class VolumeItem(pg.GraphicsObject):  # type: ignore[misc]
     ) -> None:
         super().__init__()
         self._viewbox = viewbox
-        self.colors: dict[str, str] = {
-            "bull_frame": colors.volume_up,
-            "bull_body":  colors.volume_up,
-            "bear_frame": colors.volume_down,
-            "bear_body":  colors.volume_down,
-        }
+        self.colors: dict[str, str] = _volume_colors(colors)
         self._opens = np.empty(0, dtype=float)
         self._closes = np.empty(0, dtype=float)
         self._volumes = np.empty(0, dtype=float)
@@ -482,6 +496,12 @@ class VolumeItem(pg.GraphicsObject):  # type: ignore[misc]
     @property
     def bar_count(self) -> int:
         return int(len(self._volumes))
+
+    def set_colors(self, colors: ChartColors) -> None:
+        self.colors = _volume_colors(colors)
+        self._picture = None
+        self._cache_key = None
+        self.update()
 
     def invalidate_cache(self) -> None:
         self._picture = None

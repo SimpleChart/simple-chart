@@ -300,6 +300,17 @@ class PlotManager:
         unlock_x_pan(price_ax)
         self._update_last_price(series)
 
+    def set_colors(self, colors: ChartColors) -> None:
+        self._colors = colors
+        if self._candle_plot is not None:
+            self._candle_plot.set_colors(colors)
+        if self._volume_plot is not None:
+            self._volume_plot.set_colors(colors)
+        if self._last_price_line is not None or self._last_price_label is not None:
+            with self.preserving_viewport():
+                self._remove_last_price()
+                self._draw_last_price()
+
     def set_last_price_visible(self, visible: bool) -> None:
         """Show or hide the last-price line and tag (an application setting)."""
         self._last_price_visible = visible
