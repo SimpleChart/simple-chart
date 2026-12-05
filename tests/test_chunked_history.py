@@ -416,3 +416,52 @@ def test_chunk_tasks_inherit_the_callers_request_priority(tmp_path: Path) -> Non
 
     assert foreground and not any(foreground)
     assert seen and all(seen)
+
+
+def test_cancelled_chunked_backfill_does_not_replace_coverage_after_loop_exits(
+    tmp_path: Path,
+) -> None:
+    provider = PagedProvider()
+    start = _END - timedelta(days=150)
+    starts = _chunk_starts(start, _END)
+    cancellation = threading.Event()
+    chunk0_gate = threading.Event()
+    provider.gates[starts[0]] = chunk0_gate
+    existing_cov = (_ms(_END - timedelta(days=900)), _ms(_END - timedelta(days=800)))
+    errors: list[BaseException] = []
+
+    with Cache(str(tmp_path / "test.db"), registry=startup_registry()) as cache:
+        cache.replace_bar_fetch_coverage(
+            _NAMESPACE, "XBI", Timeframe.MIN5, existing_cov[0], existing_cov[1],
+        )
+
+        def run() -> None:
+            with Cache(str(tmp_path / "test.db"), registry=startup_registry()) as worker_cache:
+                try:
+                    _fetch_bar_range(
+                        Aggregator(provider),
+                        worker_cache,
+                        _NAMESPACE,
+                        "XBI",
+                        Timeframe.MIN5,
+                        start,
+                        _END,
+                        replace_coverage=True,
+                        cancellation_event=cancellation,
+                    )
+                except BaseException as exc:
+                    errors.append(exc)
+
+        worker = threading.Thread(target=run)
+        worker.start()
+        provider.wait_for_calls(4)
+        # Cancel before chunk 0 returns; once chunk 0 completes, wait() unblocks
+        # and commit_contiguous() runs inside the loop with cancellation set.
+        cancellation.set()
+        chunk0_gate.set()
+        worker.join(5)
+        assert not worker.is_alive()
+        coverage = _coverage(cache)
+
+    assert len(errors) == 1 and isinstance(errors[0], _ChartLoadCancelled)
+    assert coverage == existing_cov

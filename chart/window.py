@@ -28,8 +28,8 @@ from typing import Any
 
 import pyqtgraph as pg
 from PyQt6.QtCore import Qt, QTimer, pyqtSignal
-from PyQt6.QtGui import QKeyEvent, QKeySequence, QShortcut
-from PyQt6.QtWidgets import QVBoxLayout, QWidget
+from PyQt6.QtGui import QKeyEvent, QKeySequence, QResizeEvent, QShortcut
+from PyQt6.QtWidgets import QFrame, QLabel, QProgressBar, QVBoxLayout, QWidget
 
 from chart._crosshair import CrosshairCoordinator
 from chart.interactions import ChartInteractions
@@ -49,6 +49,95 @@ from simplechart.api import ToolIconSpec
 
 # Quiet time after the last x-range change before asking for older history.
 _OLDER_HISTORY_SETTLE_MS = 150
+_ACTIVITY_PROGRESS_SCALE = 1000
+_ACTIVITY_BAR_WIDTH = 260
+_ACTIVITY_BAR_HEIGHT = 8
+
+
+class ChartActivityOverlay(QFrame):
+    """Centred chart-area status card with a progress bar."""
+
+    def __init__(
+        self,
+        parent: QWidget,
+        *,
+        colors: ChartColors = ChartColors(),
+        reposition: Callable[[], None] | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.setObjectName("chartActivityOverlay")
+        self._reposition = reposition
+        self._progress_fraction: float | None = None
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(16, 12, 16, 12)
+        layout.setSpacing(8)
+
+        self._label = QLabel(self)
+        self._label.setObjectName("chartActivityLabel")
+        self._label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout.addWidget(self._label)
+
+        self._progress = QProgressBar(self)
+        self._progress.setObjectName("chartActivityProgress")
+        self._progress.setTextVisible(False)
+        self._progress.setFixedHeight(_ACTIVITY_BAR_HEIGHT)
+        self._progress.setMinimumWidth(_ACTIVITY_BAR_WIDTH)
+        self._progress.setRange(0, 0)
+        layout.addWidget(self._progress)
+
+        self.set_colors(colors)
+        self.hide()
+
+    def set_colors(self, colors: ChartColors) -> None:
+        self.setStyleSheet(
+            f"QFrame#chartActivityOverlay {{"
+            f" background: {colors.overlay_background};"
+            f" border: 1px solid {colors.overlay_border};"
+            f" border-radius: 6px;"
+            f"}}"
+            f"QLabel#chartActivityLabel {{"
+            f" color: {colors.foreground};"
+            f" background: transparent;"
+            f" font-size: 12px;"
+            f"}}"
+            f"QProgressBar#chartActivityProgress {{"
+            f" background: {colors.overlay_track};"
+            f" border: 1px solid {colors.overlay_border};"
+            f" border-radius: 4px;"
+            f"}}"
+            f"QProgressBar#chartActivityProgress::chunk {{"
+            f" background: {colors.overlay_accent};"
+            f" border-radius: 3px;"
+            f"}}"
+        )
+
+    def text(self) -> str:
+        return self._label.text()
+
+    def progress(self) -> float | None:
+        return self._progress_fraction
+
+    def show_activity(self, text: str) -> None:
+        self._label.setText(text)
+        self.adjustSize()
+        if self._reposition is not None:
+            self._reposition()
+        self.show()
+        self.raise_()
+
+    def set_progress(self, fraction: float | None) -> None:
+        if fraction is None:
+            self._progress_fraction = None
+            self._progress.setRange(0, 0)
+            return
+        clamped = max(0.0, min(1.0, float(fraction)))
+        self._progress_fraction = clamped
+        self._progress.setRange(0, _ACTIVITY_PROGRESS_SCALE)
+        self._progress.setValue(round(clamped * _ACTIVITY_PROGRESS_SCALE))
+
+    def hide_activity(self) -> None:
+        self.hide()
 
 
 class ExtensionPanelLimitError(UserFacingError, RuntimeError):
@@ -230,6 +319,11 @@ class ChartWidget(QWidget):
         self._price_viewbox.sigXRangeChanged.connect(
             lambda *_args: self._older_history_timer.start()
         )
+        self._activity_overlay = ChartActivityOverlay(
+            self,
+            colors=self._colors,
+            reposition=self._position_activity_overlay,
+        )
 
     def _install_shortcuts(self) -> None:
         reset_shortcut = QShortcut(QKeySequence("Ctrl+R"), self)
@@ -267,6 +361,25 @@ class ChartWidget(QWidget):
     def interactions(self) -> ChartInteractions:
         return self._interactions
 
+    @property
+    def activity_overlay(self) -> ChartActivityOverlay:
+        return self._activity_overlay
+
+    def _position_activity_overlay(self) -> None:
+        area = self._master.geometry()
+        if area.width() <= 0 or area.height() <= 0:
+            area = self.rect()
+        size = self._activity_overlay.sizeHint()
+        self._activity_overlay.resize(size)
+        x = area.x() + max(0, (area.width() - size.width()) // 2)
+        y = area.y() + max(0, (area.height() - size.height()) // 2)
+        self._activity_overlay.move(x, y)
+
+    def resizeEvent(self, event: QResizeEvent | None) -> None:
+        super().resizeEvent(event)
+        if not self._activity_overlay.isHidden():
+            self._position_activity_overlay()
+
     def set_colors(self, colors: ChartColors) -> None:
         self._colors = colors
         self._master.setBackground(colors.background)
@@ -279,6 +392,7 @@ class ChartWidget(QWidget):
         self._price_panel.ax.showGrid(x=True, y=True, alpha=colors.grid_alpha)
         self._legend.set_hidden_color(colors.legend_hidden)
         self._plot_manager.set_colors(colors)
+        self._activity_overlay.set_colors(colors)
 
     def set_active_drawing_tool(self, tool_name: str | None) -> None:
         self._legend.set_active_drawing_tool(tool_name)

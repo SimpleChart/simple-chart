@@ -190,6 +190,7 @@ class ExtensionPresenter(QObject):
         self.per_symbol_state: dict[str, list[ChartExtensionState]] = {}
 
         self._turned_off_extensions: set[str] = set()
+        self._notice_dialogs: list[ApplicationMessageDialog] = []
         self._cleanup_scheduled = False
         self._pending_preview_event: ChartEvent | None = None
         self._preview_timer = QTimer(self)
@@ -214,6 +215,9 @@ class ExtensionPresenter(QObject):
     def stop(self) -> None:
         if self._preview_timer.isActive():
             self._preview_timer.stop()
+        for dialog in tuple(self._notice_dialogs):
+            dialog.close()
+        self._notice_dialogs.clear()
 
     def install_disable_handler(self) -> None:
         set_disable_handler(self.on_extensions_turned_off)
@@ -840,4 +844,15 @@ class ExtensionPresenter(QObject):
         )
         dialog.setModal(False)
         dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+
+        def untrack(_arg: object = None) -> None:
+            self._notice_dialogs = [
+                open_dialog
+                for open_dialog in self._notice_dialogs
+                if open_dialog is not dialog
+            ]
+
+        self._notice_dialogs.append(dialog)
+        dialog.finished.connect(untrack)
+        dialog.destroyed.connect(untrack)
         dialog.show()

@@ -57,7 +57,7 @@ class DataSourceStatus(QWidget):
         status_text = {
             "pending": "Waiting for a data response",
             "connected": "Last data request succeeded",
-            "history": "Loading indicators...",
+            "history": "Loading older history...",
             "error": "Last data request failed",
         }[status]
         tooltip = f"{label}: {status_text}"

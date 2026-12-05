@@ -22,6 +22,7 @@ def test_main_seals_providers_before_loading_plugins(tmp_path: Path) -> None:
 import __main__
 import logging
 from pathlib import Path
+from PyQt6.QtCore import QObject, pyqtSignal
 from PyQt6.QtGui import QIcon
 from data.provider.registry import ProviderRegistry
 
@@ -38,11 +39,14 @@ else:
 
 import app.controller
 
-class VerifyWindow:
+class VerifyWindow(QObject):
+    close_finalized = pyqtSignal()
+
     def __init__(
         self, *, db_path: str, provider_connection_id: str | None,
         provider_registry: ProviderRegistry,
     ) -> None:
+        super().__init__()
         assert provider_registry is registry
         assert db_path == __main__.db_path
         print("window received sealed registry", flush=True)

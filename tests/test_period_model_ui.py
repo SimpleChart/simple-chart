@@ -333,7 +333,7 @@ def test_daily_pivots_restore_configured_hidden_levels_after_weekly(
     assert status.text() == _WEEKLY_NOTICE
     correction = True
     window._on_fetch_done(weekly, history_complete=False)
-    assert status.text() == f"{_WEEKLY_NOTICE} Loading indicators..."
+    assert status.text() == f"{_WEEKLY_NOTICE} Loading older history..."
     correction = False
     window._apply_history_merge(weekly)
     assert status.text() == _WEEKLY_NOTICE

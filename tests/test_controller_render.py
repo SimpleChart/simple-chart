@@ -436,3 +436,65 @@ def test_symbol_switch_from_long_to_short_with_rsi_panel_resets_view_and_bar_cou
     assert price_rect.left() < len(short_bars)
     assert price_rect.right() > 0.0
     assert price_rect.right() <= len(short_bars) + 10.0
+
+
+def test_main_window_switching_from_long_series_to_short_series_refits_viewport(
+    render_window: MainWindow,
+) -> None:
+    first_day = datetime(2025, 1, 2, tzinfo=timezone.utc)
+    long_series = OHLCVSeries(
+        "ES=F",
+        Timeframe.DAILY,
+        [
+            Bar(
+                first_day + timedelta(days=i),
+                6_800.0 + (i % 5),
+                6_810.0 + (i % 5),
+                6_790.0 + (i % 5),
+                6_805.0 + (i % 5),
+                500_000 + i * 100,
+            )
+            for i in range(300)
+        ],
+    )
+    short_series = OHLCVSeries(
+        "ANT",
+        Timeframe.DAILY,
+        [
+            Bar(
+                first_day + timedelta(days=i),
+                100.0 + (i % 5),
+                105.0 + (i % 5),
+                95.0 + (i % 5),
+                102.0 + (i % 5),
+                1_000 + i * 50,
+            )
+            for i in range(11)
+        ],
+    )
+
+    render_window._state.symbol = long_series.symbol
+    render_window._state.timeframe = long_series.timeframe
+    render_window._load_state.replace_displayed_series(long_series)
+    render_window._draw_initial_series(
+        long_series, history_complete=True, source_status="connected",
+    )
+
+    vb = render_window._chart.plot_manager.price_viewbox()
+    long_rect = vb.viewRect()
+    assert float(long_rect.top()) > 6_000.0
+
+    render_window._chart.clear_all()
+    render_window._state.symbol = short_series.symbol
+    render_window._state.timeframe = short_series.timeframe
+    render_window._load_state.replace_displayed_series(short_series)
+    render_window._draw_initial_series(
+        short_series, history_complete=True, source_status="connected",
+    )
+
+    rect = vb.viewRect()
+    assert float(rect.left()) <= 0.0
+    assert float(rect.right()) >= 10.0
+    assert float(rect.right()) <= 16.0
+    assert 50.0 < float(rect.top()) <= 95.0
+    assert 109.0 <= float(rect.bottom()) < 200.0

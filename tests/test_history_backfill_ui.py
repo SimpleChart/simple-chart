@@ -127,10 +127,10 @@ def test_recent_render_then_history_merge_keeps_view_and_indicators(
     assert window._current_series is recent
     assert not window._load_state.is_terminal(request)
     assert sorted(_sma_keys(window)) == ["sma_20", "sma_5", "sma_50"]
-    assert window._data_source_status._source_dot.toolTip().endswith(": Loading indicators...")
+    assert window._data_source_status._source_dot.toolTip().endswith(": Loading older history...")
     status_bar = window.statusBar()
     assert status_bar is not None
-    assert status_bar.currentMessage() == "Loading indicators..."
+    assert status_bar.currentMessage() == "Loading older history..."
     for axis in window._chart.plot_manager._viewport_axes():
         axis.vb.set_range(250.0, 90.0, 290.0, 120.0)  # type: ignore[attr-defined]
     before = _view(window)

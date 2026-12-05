@@ -134,6 +134,7 @@ def fetch_series_with_concurrent_references(
     now: datetime,
     *,
     history_start: datetime | None = None,
+    earliest_display_start: datetime | None = None,
     cancellation_event: threading.Event | None = None,
     on_references_done: Callable[[], None] | None = None,
     cache_factory: Callable[..., Cache] = Cache,
@@ -164,6 +165,7 @@ def fetch_series_with_concurrent_references(
             timeframe,
             now,
             history_start=history_start,
+            earliest_display_start=earliest_display_start,
             cancellation_event=cancellation_event,
         )
 
@@ -194,11 +196,51 @@ def fetch_series_with_concurrent_references(
             timeframe,
             now,
             history_start=history_start,
+            earliest_display_start=earliest_display_start,
             cancellation_event=cancellation_event,
         )
     references.result()
     check_cancelled(cancellation_event)
     return series
+
+
+def read_cached_series(
+    aggregator: Aggregator,
+    cache: Cache,
+    cache_namespace: str,
+    symbol: str,
+    timeframe: Timeframe,
+    history_start: datetime,
+    history_end: datetime,
+    *,
+    include_older_contiguous: bool = True,
+    earliest_display_start: datetime | None = None,
+) -> OHLCVSeries:
+    """Read the chart's display range from cache and wrap it as an OHLCVSeries."""
+    hours = aggregator.trading_hours(symbol)
+    display_start = (
+        policy.display_history_start(
+            cache,
+            cache_namespace,
+            symbol,
+            timeframe,
+            history_start,
+            history_end,
+            hours,
+            earliest_display_start=earliest_display_start,
+        )
+        if include_older_contiguous
+        else history_start
+    )
+    read_end = daily_read_end(hours, history_end) if not timeframe.is_intraday else history_end
+    bars = cache.get_bars(
+        cache_namespace,
+        symbol,
+        timeframe,
+        datetime_to_ms(display_start),
+        datetime_to_ms(read_end),
+    )
+    return aggregator.series(symbol=symbol, timeframe=timeframe, bars=bars)
 
 
 def fetch_series(
@@ -210,6 +252,7 @@ def fetch_series(
     now: datetime,
     *,
     history_start: datetime | None = None,
+    earliest_display_start: datetime | None = None,
     cancellation_event: threading.Event | None = None,
     on_history_progress: Callable[[int], None] | None = None,
 ) -> OHLCVSeries:
@@ -237,6 +280,7 @@ def fetch_series(
             history_start,
             history_end,
             cancellation_event=cancellation_event,
+            on_history_progress=on_history_progress,
         )
     else:
         fetch_and_cache_bars(
@@ -255,40 +299,48 @@ def fetch_series(
             refresh_temporary_daily(
                 aggregator, cache, cache_namespace, symbol, now, cancellation_event,
             )
-    display_start = history_start
-    if history_start <= full_start:
-        if aggregator.native_timeframe(timeframe) != timeframe:
-            materialize_older_cached_history(
-                aggregator,
-                cache,
-                cache_namespace,
-                symbol,
-                timeframe,
-                history_start,
-                history_end,
-            )
-            check_cancelled(cancellation_event)
-        display_start = policy.display_history_start(
+    include_older = history_start <= full_start
+    if include_older and aggregator.native_timeframe(timeframe) != timeframe:
+        materialize_older_cached_history(
+            aggregator,
             cache,
             cache_namespace,
             symbol,
             timeframe,
             history_start,
             history_end,
-            hours,
+            earliest_display_start=earliest_display_start,
+            cancellation_event=cancellation_event,
         )
-    if series is not None and display_start == history_start:
-        return series
-    if not timeframe.is_intraday:
-        history_end = daily_read_end(hours, history_end)
-    bars = cache.get_bars(
+        check_cancelled(cancellation_event)
+    if series is not None:
+        display_start = (
+            policy.display_history_start(
+                cache,
+                cache_namespace,
+                symbol,
+                timeframe,
+                history_start,
+                history_end,
+                hours,
+                earliest_display_start=earliest_display_start,
+            )
+            if include_older
+            else history_start
+        )
+        if display_start == history_start:
+            return series
+    return read_cached_series(
+        aggregator,
+        cache,
         cache_namespace,
         symbol,
         timeframe,
-        datetime_to_ms(display_start),
-        datetime_to_ms(history_end),
+        history_start,
+        history_end,
+        include_older_contiguous=include_older,
+        earliest_display_start=earliest_display_start,
     )
-    return aggregator.series(symbol=symbol, timeframe=timeframe, bars=bars)
 
 
 def fetch_older_history(
@@ -302,6 +354,8 @@ def fetch_older_history(
     bars_wanted: int,
     now: datetime,
     cancellation_event: threading.Event | None,
+    *,
+    on_history_progress: Callable[[int], None] | None = None,
 ) -> tuple[OHLCVSeries | None, str]:
     """
     Extend the displayed series [displayed_start, displayed_end] back by at
@@ -360,6 +414,7 @@ def fetch_older_history(
                     change,
                     policy.history_start(native, aggregator, now, hours),
                     now,
+                    cancellation_event=cancellation_event,
                 )
                 return None, OLDER_RESET
         check_cancelled(cancellation_event)
@@ -375,6 +430,7 @@ def fetch_older_history(
                 coverage_start,
                 coverage_end=coverage_start,
                 cancellation_event=cancellation_event,
+                on_history_progress=on_history_progress,
             )
         except HistoryUnavailableError:
             return None, OLDER_EXHAUSTED
@@ -395,6 +451,7 @@ def fetch_older_history(
             symbol,
             timeframe,
             datetime_to_ms(rebuild_start),
+            cancellation_event=cancellation_event,
         )
         target_coverage = cache.get_bar_fetch_coverage(cache_namespace, symbol, timeframe)
         if target_coverage is not None:
@@ -433,6 +490,7 @@ def fetch_synthesized_series(
     history_end: datetime,
     *,
     cancellation_event: threading.Event | None = None,
+    on_history_progress: Callable[[int], None] | None = None,
 ) -> OHLCVSeries:
     check_cancelled(cancellation_event)
     hours = aggregator.trading_hours(symbol)
@@ -504,6 +562,7 @@ def fetch_synthesized_series(
             base_history_start,
             history_end,
             cancellation_event=cancellation_event,
+            on_history_progress=on_history_progress,
         ):
             return fetch_synthesized_series(
                 aggregator,
@@ -514,6 +573,7 @@ def fetch_synthesized_series(
                 history_start,
                 history_end,
                 cancellation_event=cancellation_event,
+                on_history_progress=on_history_progress,
             )
     except HistoryUnavailableError:
         if base_coverage is None:
@@ -589,12 +649,16 @@ def materialize_older_cached_history(
     timeframe: Timeframe,
     fetch_start: datetime,
     end: datetime,
+    *,
+    earliest_display_start: datetime | None = None,
+    cancellation_event: threading.Event | None = None,
 ) -> None:
     """
     Build a synthesized timeframe's bars from the base timeframe's contiguous
     cached history older than the target's own coverage, so both show the
     same history depth. Local only.
     """
+    check_cancelled(cancellation_event)
     target_coverage = cache.get_bar_fetch_coverage(
         cache_namespace,
         symbol,
@@ -612,6 +676,7 @@ def materialize_older_cached_history(
             fetch_start,
             end,
             aggregator.trading_hours(symbol),
+            earliest_display_start=earliest_display_start,
         )
     )
     if not target_coverage[0] <= datetime_to_ms(fetch_start):
@@ -623,6 +688,7 @@ def materialize_older_cached_history(
         symbol,
         timeframe,
         start_ms,
+        cancellation_event=cancellation_event,
     )
 
 
@@ -633,12 +699,15 @@ def materialize_synthesized_history(
     symbol: str,
     timeframe: Timeframe,
     start_ms: int,
+    *,
+    cancellation_event: threading.Event | None = None,
 ) -> None:
     """
     Build a synthesized timeframe's bars from start_ms to the first whole
     session of its coverage from the base timeframe's cached raw bars, and
     move its coverage start back to start_ms. Local only.
     """
+    check_cancelled(cancellation_event)
     target_coverage = cache.get_bar_fetch_coverage(
         cache_namespace,
         symbol,
@@ -660,7 +729,9 @@ def materialize_synthesized_history(
         start_ms,
         end_ms,
     )
+    check_cancelled(cancellation_event)
     materialized = _synthesize_cached(aggregator, raw_bars, timeframe, hours)
+    check_cancelled(cancellation_event)
     if not materialized:
         return
     cache.replace_materialized_bars(
@@ -708,6 +779,7 @@ def fetch_and_cache_bars(
         daily_bar_date(ms_to_datetime(stamp), hours).weekday() != 0
         for stamp in cache.bar_timestamps(cache_namespace, symbol, timeframe)
     ):
+        check_cancelled(cancellation_event)
         cache.rewind_symbol_history(
             cache_namespace,
             symbol,
@@ -759,6 +831,7 @@ def fetch_and_cache_bars(
         )
     normalized_coverage_end_ms = datetime_to_ms(normalized_coverage_end)
     if normalized_coverage_end_ms != coverage_end_ms:
+        check_cancelled(cancellation_event)
         cache.replace_bar_fetch_coverage(
             cache_namespace,
             symbol,
@@ -906,6 +979,7 @@ def refresh_cached_tail(
             change,
             window_start,
             now,
+            cancellation_event=cancellation_event,
         )
         return True
     check_cancelled(cancellation_event)
@@ -942,8 +1016,11 @@ def reset_for_basis_change(
     change: BasisChange,
     window_start: datetime,
     now: datetime,
+    *,
+    cancellation_event: threading.Event | None = None,
 ) -> None:
     """Reset a native timeframe's cache and dependents for a new adjustment basis."""
+    check_cancelled(cancellation_event)
     hours = aggregator.trading_hours(symbol)
     if aggregator.earliest_history_start(timeframe, now) is None:
         boundary_ms = policy.OLDEST_TIMESTAMP_MS
@@ -1078,18 +1155,23 @@ def fetch_bar_range(
         cache.put_bars(
             cache_namespace, symbol, timeframe, new_bars, hours=aggregator.trading_hours(symbol),
         )
+    if replace_coverage:
+        check_cancelled(cancellation_event)
     coverage_writer = (
         cache.replace_bar_fetch_coverage
         if replace_coverage
         else cache.extend_bar_fetch_coverage
     )
+    start_ms = datetime_to_ms(start)
     coverage_writer(
         cache_namespace,
         symbol,
         timeframe,
-        datetime_to_ms(start),
+        start_ms,
         effective_end_ms,
     )
+    if on_history_progress is not None:
+        on_history_progress(start_ms)
 
 
 def history_chunks(
@@ -1141,6 +1223,8 @@ def fetch_bar_range_chunked(
             bars = results.pop(committed)
             if bars:
                 cache.put_bars(cache_namespace, symbol, timeframe, bars, hours=hours)
+            if replace_next:
+                check_cancelled(cancellation_event)
             coverage_writer = (
                 cache.replace_bar_fetch_coverage
                 if replace_next

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections import deque
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
@@ -46,26 +47,26 @@ from providers.alpaca import MarketDataFeed
 
 _DELAYED_SIP_SAFE_LAG = timedelta(minutes=16)
 _SIP_ENTITLEMENT_ERROR_CODE = 40310000
-_ALPACA_REQUEST_TIMEOUT = (5.0, 15.0)
+_ALPACA_REQUEST_TIMEOUT = (5.0, 8.0)
 # Every Alpaca HTTP attempt from this process (bars, pages, snapshots, Level 1,
-# SDK retries) takes a token: 2 per second on average (120/min) with bursts of up
-# to 10, so the 3-5 requests of a new chart (quote, daily, history chunks) go out
-# together, even for two quick clicks. Any 60 s window admits at most
-# 10 + 120 = 130 requests, well under Alpaca's 200/minute account limit.
-# Background history keeps 5 tokens in reserve for the next foreground symbol
-# click (quote + daily + recent + headroom), while letting chunk 0 of a fresh
-# load start immediately instead of sleeping behind unused burst tokens.
-_REQUEST_RATE_PER_SECOND = 2.0
-_REQUEST_BURST = 10
-_BACKGROUND_RESERVE = 5
-# Alpaca serves up to 10,000 bars per response page. Size intraday chunks so
-# each stays comfortably within one page (even with extended hours) while
-# avoiding unnecessary round trips on coarser timeframes.
+# SDK retries) takes one admission in a sliding 60 s window. Any 60 s window
+# admits at most 190 requests, staying under Alpaca's 200/minute account limit.
+# Background history is admitted only while fewer than 150 admissions sit in
+# the current window, keeping 40 admissions available for foreground clicks so
+# a large download never makes user actions wait for the window to roll over.
+_REQUEST_WINDOW_SECONDS = 60.0
+_REQUEST_WINDOW_LIMIT = 190
+_BACKGROUND_WINDOW_LIMIT = 150
+# Alpaca serves up to 10,000 bars per response page and alpaca-py follows
+# next_page_token automatically, so an oversize chunk costs one extra request
+# rather than losing bars. Size intraday spans to stay under one page with
+# extended hours (5m: ~42 sessions x 192 = ~8,000; 15m: ~124 x 64;
+# 30m: ~252 x 32) while minimizing round trips.
 _INTRADAY_HISTORY_PAGE_SPANS: dict[Timeframe, timedelta] = {
     Timeframe.MIN1: timedelta(days=30),
-    Timeframe.MIN5: timedelta(days=30),
-    Timeframe.MIN15: timedelta(days=90),
-    Timeframe.MIN30: timedelta(days=180),
+    Timeframe.MIN5: timedelta(days=60),
+    Timeframe.MIN15: timedelta(days=180),
+    Timeframe.MIN30: timedelta(days=365),
 }
 # Longest a background caller sleeps before re-checking cancellation and
 # waiting foreground callers.
@@ -84,6 +85,7 @@ _TIMEFRAME_MAP = {
 }
 _REQUEST_ERRORS = (APIError, RequestsConnectionError, Timeout, InvalidHeader)
 _REUSABLE_CLIENT_ERRORS = (RequestCancelledError, APIError)
+_POOL_FLUSH_ERRORS = (RequestsConnectionError, Timeout)
 _MAX_IDLE_CLIENTS = 6
 
 
@@ -139,32 +141,32 @@ class _MarketDataClient(Protocol):
 
 class _RequestRateLimiter:
     """
-    Process-wide token bucket admitting each Alpaca HTTP attempt.
+    Process-wide sliding-window limiter admitting each Alpaca HTTP attempt.
 
-    Foreground callers need one token. A background caller is admitted only
-    while no foreground caller is waiting and more than background_reserve
-    tokens remain, so history backfill never spends the burst a user action
-    needs; any caller passing a cancellation event raises RequestCancelledError
-    instead of being admitted once cancelled. Refill, eligibility, and
-    deduction happen under one lock at the actual admission time.
+    Foreground callers are admitted while fewer than window_limit admissions
+    sit in the current window. A background caller is admitted only while no
+    foreground caller is waiting, fewer than background_limit admissions sit
+    in the current window, and it is next in background priority order; any
+    caller passing a cancellation event raises RequestCancelledError instead
+    of being admitted once cancelled. Pruning, eligibility, and admission
+    happen under one lock at the actual admission time.
     """
 
     def __init__(
         self,
-        rate_per_second: float,
-        capacity: int,
-        background_reserve: int,
+        window_seconds: float,
+        window_limit: int,
+        background_limit: int,
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], None] = time.sleep,
     ) -> None:
-        self._rate_per_second = rate_per_second
-        self._capacity = float(capacity)
-        self._background_reserve = background_reserve
+        self._window_seconds = window_seconds
+        self._window_limit = window_limit
+        self._background_limit = background_limit
         self._clock = clock
         self._sleep = sleep
         self._lock = threading.Lock()
-        self._tokens = float(capacity)
-        self._refilled_at = clock()
+        self._admissions: deque[float] = deque()
         self._foreground_waiting = 0
         self._next_waiter_seq = 0
         self._background_waiters: dict[int, tuple[int, int]] = {}
@@ -176,7 +178,7 @@ class _RequestRateLimiter:
         *,
         background: bool,
     ) -> None:
-        needed = 1.0 + (self._background_reserve if background else 0)
+        limit = self._background_limit if background else self._window_limit
         waiter_id: int | None = None
         if not background:
             with self._lock:
@@ -198,12 +200,11 @@ class _RequestRateLimiter:
                     if cancellation is not None and cancellation.is_set():
                         raise RequestCancelledError
                     now = self._clock()
-                    self._tokens = min(
-                        self._capacity,
-                        self._tokens
-                        + (now - self._refilled_at) * self._rate_per_second,
-                    )
-                    self._refilled_at = now
+                    while (
+                        self._admissions
+                        and self._admissions[0] + self._window_seconds <= now
+                    ):
+                        self._admissions.popleft()
                     is_next_bg = (
                         not background
                         or waiter_id is None
@@ -211,20 +212,18 @@ class _RequestRateLimiter:
                         == min(self._background_waiters.values())
                     )
                     if (
-                        self._tokens >= needed
+                        len(self._admissions) < limit
                         and is_next_bg
                         and (not background or self._foreground_waiting == 0)
                     ):
-                        self._tokens -= 1.0
+                        self._admissions.append(now)
                         return
-                    delay = max(
-                        (needed - self._tokens) / self._rate_per_second,
-                        0.0,
-                    )
+                    if len(self._admissions) >= limit and self._admissions:
+                        delay = self._admissions[0] + self._window_seconds - now
+                    else:
+                        delay = _BACKGROUND_POLL_SECONDS
                 if background or cancellation is not None:
-                    delay = min(delay, _BACKGROUND_POLL_SECONDS) or (
-                        _BACKGROUND_POLL_SECONDS
-                    )
+                    delay = min(delay, _BACKGROUND_POLL_SECONDS)
                 self._sleep(delay)
         finally:
             if not background:
@@ -247,9 +246,9 @@ class _RetryStatusCounter:
 
 
 _REQUEST_LIMITER = _RequestRateLimiter(
-    _REQUEST_RATE_PER_SECOND,
-    _REQUEST_BURST,
-    _BACKGROUND_RESERVE,
+    _REQUEST_WINDOW_SECONDS,
+    _REQUEST_WINDOW_LIMIT,
+    _BACKGROUND_WINDOW_LIMIT,
 )
 _RETRY_STATUS_COUNTER = _RetryStatusCounter()
 
@@ -332,6 +331,7 @@ class AlpacaProvider(DataProvider):
         )
         self._pool_lock = threading.Lock()
         self._idle_clients: list[_MarketDataClient] = []
+        self._pool_generation = 0
 
     @contextmanager
     def _borrow_client(self) -> Iterator[_MarketDataClient]:
@@ -339,28 +339,40 @@ class AlpacaProvider(DataProvider):
             yield self._injected_client
             return
         with self._pool_lock:
+            generation = self._pool_generation
             client = self._idle_clients.pop() if self._idle_clients else None
         if client is None:
             client = self._create_client()
         keep = False
+        flush = False
         try:
             yield client
             keep = True
         except _REUSABLE_CLIENT_ERRORS:
             keep = True
             raise
+        except _POOL_FLUSH_ERRORS:
+            flush = True
+            raise
         finally:
-            if keep:
-                excess: _MarketDataClient | None = None
-                with self._pool_lock:
-                    if len(self._idle_clients) < _MAX_IDLE_CLIENTS:
-                        self._idle_clients.append(client)
-                    else:
-                        excess = client
-                if excess is not None:
-                    _close_client_session(excess)
-            else:
-                _close_client_session(client)
+            to_close: list[_MarketDataClient] = []
+            with self._pool_lock:
+                if flush:
+                    to_close.append(client)
+                    if generation == self._pool_generation:
+                        to_close.extend(self._idle_clients)
+                        self._idle_clients.clear()
+                        self._pool_generation += 1
+                elif (
+                    keep
+                    and generation == self._pool_generation
+                    and len(self._idle_clients) < _MAX_IDLE_CLIENTS
+                ):
+                    self._idle_clients.append(client)
+                else:
+                    to_close.append(client)
+            for stale in to_close:
+                _close_client_session(stale)
 
     def fetch_bars(
         self,

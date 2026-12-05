@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from fractions import Fraction
 
 from data.adjustment import BasisChangeRecord
@@ -42,6 +42,15 @@ DAILY_HISTORY_START = datetime(2016, 1, 1, tzinfo=timezone.utc)
 MAX_RECENT_WINDOW_DAYS = 125
 # Bars shown by the initial view of a freshly loaded chart.
 INITIAL_VISIBLE_BARS = 200
+# Opening span (trading sessions) for a carried timeframe-switch date: target
+# session plus two sessions on each side.
+CARRIED_DATE_SESSIONS = 5
+_DEFAULT_RIGHT_MARGIN_BARS = 5
+
+# Maximum elapsed age of cached coverage to draw before the network sync.
+CACHED_FIRST_MAX_AGE_INTRADAY = timedelta(days=5)
+CACHED_FIRST_MAX_AGE_DAILY = timedelta(days=10)
+CACHED_FIRST_MAX_AGE_WEEKLY = timedelta(days=14)
 
 OLDEST_HISTORY_START = datetime(1900, 1, 1, tzinfo=timezone.utc)
 OLDER_HISTORY_CHUNK = timedelta(days=120)
@@ -111,6 +120,27 @@ def history_start(
     return first_session_open_at_or_after(cutoff, hours)
 
 
+def carried_display_start(
+    target: date,
+    timeframe: Timeframe,
+    hours: TradingHours | None,
+) -> datetime | None:
+    """
+    Earliest display start needed to open timeframe centred on target at the
+    carried-date opening width without hitting the left-edge older-history
+    threshold.
+    """
+    if not timeframe.is_intraday:
+        return None
+    bars_per_session = bars_for_n_days(1, timeframe)
+    opening_sessions = max(
+        float(CARRIED_DATE_SESSIONS),
+        (INITIAL_VISIBLE_BARS + _DEFAULT_RIGHT_MARGIN_BARS) / bars_per_session,
+    )
+    lookback_days = session_days_to_calendar_days(opening_sessions * 1.5)
+    return daily_date_start(target - timedelta(days=lookback_days), hours)
+
+
 def display_history_start(
     cache: Cache,
     cache_namespace: str,
@@ -119,11 +149,14 @@ def display_history_start(
     fetch_start: datetime,
     end: datetime,
     hours: TradingHours | None,
+    *,
+    earliest_display_start: datetime | None = None,
 ) -> datetime:
     """
     Start of the bars a chart shows once its history from fetch_start has been
     fetched: the first session open of contiguously fetched cached history when
-    it reaches back past fetch_start, floored at the intraday lookback cutoff.
+    it reaches back past fetch_start, floored at the intraday lookback cutoff
+    (or earliest_display_start when earlier).
     """
     if not timeframe.is_intraday:
         return fetch_start
@@ -131,10 +164,10 @@ def display_history_start(
     fetch_start_ms = datetime_to_ms(fetch_start)
     if coverage is None or not coverage[0] < fetch_start_ms <= coverage[1]:
         return fetch_start
-    floor = first_session_open_at_or_after(
-        end - timedelta(days=DEFAULT_LOOKBACK_DAYS),
-        hours,
-    )
+    cutoff = end - timedelta(days=DEFAULT_LOOKBACK_DAYS)
+    if earliest_display_start is not None and earliest_display_start < cutoff:
+        cutoff = earliest_display_start
+    floor = first_session_open_at_or_after(cutoff, hours)
     coverage_start = first_session_open_at_or_after(
         ms_to_datetime(coverage[0]),
         hours,
@@ -327,6 +360,61 @@ def needs_history_backfill(
         ):
             return False
     return True
+
+
+def can_draw_cached_first(
+    aggregator: Aggregator,
+    cache: Cache,
+    cache_namespace: str,
+    symbol: str,
+    timeframe: Timeframe,
+    full_history_start: datetime,
+    recent_start: datetime,
+    end: datetime,
+    *,
+    explicit_history_start: datetime | None = None,
+) -> bool:
+    """
+    True when cached bars for timeframe can be drawn immediately before the
+    network sync (rules 1-5, coverage metadata only). Callers check rule 6
+    (bar count) on the display read.
+    """
+    if explicit_history_start is not None:
+        return False
+    if needs_history_backfill(
+        aggregator,
+        cache,
+        cache_namespace,
+        symbol,
+        timeframe,
+        full_history_start,
+        recent_start,
+    ):
+        return False
+    history_start_ms = datetime_to_ms(full_history_start)
+    coverage = cache.get_bar_fetch_coverage(cache_namespace, symbol, timeframe)
+    if coverage is None or coverage[0] > history_start_ms:
+        return False
+    base_timeframe = aggregator.native_timeframe(timeframe)
+    if base_timeframe != timeframe:
+        hours = aggregator.trading_hours(symbol)
+        if is_legacy_target_coverage(aggregator, timeframe, coverage, hours):
+            return False
+        base_coverage = cache.get_bar_fetch_coverage(
+            cache_namespace, symbol, base_timeframe,
+        )
+        if base_coverage is None or base_coverage[0] > history_start_ms:
+            return False
+    max_age = (
+        CACHED_FIRST_MAX_AGE_INTRADAY
+        if timeframe.is_intraday
+        else (
+            CACHED_FIRST_MAX_AGE_DAILY
+            if timeframe == Timeframe.DAILY
+            else CACHED_FIRST_MAX_AGE_WEEKLY
+        )
+    )
+    return end - ms_to_datetime(coverage[1]) <= max_age
 
 
 def exchange_week_start(hours: TradingHours, moment: datetime) -> datetime:

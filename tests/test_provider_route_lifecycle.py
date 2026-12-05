@@ -1,16 +1,24 @@
 from collections.abc import Iterator
 from datetime import UTC, datetime, time, timedelta
+import json
+import os
 from pathlib import Path
+import subprocess
+import sys
 import threading
 from typing import Any
 from unittest.mock import Mock
 
 import pytest
 from PyQt6.QtCore import QTimer
+from PyQt6.QtWidgets import QApplication
+from requests import PreparedRequest, Response  # type: ignore[import-untyped]
+from requests.adapters import HTTPAdapter  # type: ignore[import-untyped]
 
 import app.controller as controller_module
 import app.provider_session as provider_session_module
 from app.controller import MainWindow
+from app.dialogs import ApplicationMessageDialog
 from chart.window import ChartWidget
 from data.provider.routing import DataRoute as _DataRoute
 from data.provider.registry import ProviderRegistry
@@ -27,7 +35,9 @@ from data.provider.credentials import (
     UnavailableCredentialStore,
 )
 from providers.alpaca import ALPACA_PAPER_CONNECTION_ID, MarketDataFeed
+from providers.alpaca import implementation as alpaca_provider
 from providers.alpaca.implementation import AlpacaProvider
+from simplechart.extensions._guard import queue_notice, take_notices
 
 
 
@@ -98,14 +108,7 @@ class _QuoteProvider(DataProvider):
 def quote_window(
     provider_registry: ProviderRegistry,
     qtbot: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-    request: pytest.FixtureRequest,
 ) -> Iterator[tuple[MainWindow, _QuoteProvider, _QuoteProvider]]:
-    if getattr(request, "param", False):
-        monkeypatch.setattr(
-            controller_module,
-            "is_wayland_platform",
-            lambda _platform: True,
-        )
     real_load = MainWindow._load
     real_snapshots = MainWindow._refresh_watchlist_snapshots
     real_level1 = MainWindow._refresh_level1
@@ -557,13 +560,17 @@ def test_close_drains_chart_quotes_and_validation_while_gui_stays_responsive(
         window._quotes._level1_worker.completed.connect(
             lambda: level1_completed.append(True)
         )
+        finalized_signals: list[bool] = []
+        window.close_finalized.connect(lambda: finalized_signals.append(True))
         QTimer.singleShot(0, window.close)
         qtbot.waitUntil(
-            lambda: status.currentMessage() == "Closing...",
+            lambda: window._closing and not window.isVisible(),
             timeout=500,
         )
         heartbeat_after_close = len(heartbeat)
-        assert window.isVisible()
+        assert not window.isVisible()
+        assert not window._close_finalized
+        assert finalized_signals == []
         assert central_widget.isEnabled()
         assert not window._app_header.isEnabled()
         assert not window._watchlist.isEnabled()
@@ -582,7 +589,8 @@ def test_close_drains_chart_quotes_and_validation_while_gui_stays_responsive(
 
         QTimer.singleShot(0, deliver_queued_validation_callbacks)
         qtbot.waitUntil(callback_delivered.is_set, timeout=500)
-        assert status.currentMessage() == "Closing..."
+        assert not window.isVisible()
+        assert not window._close_finalized
         assert window._provider_session._pending_route is pending_validation_route
         assert window._selected_route is original_route
         assert warnings == []
@@ -594,7 +602,9 @@ def test_close_drains_chart_quotes_and_validation_while_gui_stays_responsive(
 
         release_chart.set()
         qtbot.waitUntil(lambda: not window._chart_load_tasks, timeout=1000)
-        assert window.isVisible()
+        assert not window.isVisible()
+        assert not window._close_finalized
+        assert finalized_signals == []
         assert cache_closes == []
 
         market.release_snapshots.set()
@@ -611,7 +621,8 @@ def test_close_drains_chart_quotes_and_validation_while_gui_stays_responsive(
 
         release_validation.set()
         qtbot.waitUntil(lambda: window._provider_session._validation_thread is None, timeout=1000)
-        qtbot.waitUntil(lambda: not window.isVisible(), timeout=1000)
+        qtbot.waitUntil(lambda: window._close_finalized, timeout=1000)
+        assert finalized_signals == [True]
         assert window._selected_route is original_route
         assert window._provider_session._pending_route is None
         assert warnings == []
@@ -632,6 +643,7 @@ def test_close_without_workers_defers_final_close_and_closes_cache_once(
 ) -> None:
     window, _, _ = quote_window
     cache_closes: list[bool] = []
+    finalized: list[bool] = []
     original_close = window._cache.close
 
     def close_cache() -> None:
@@ -639,52 +651,200 @@ def test_close_without_workers_defers_final_close_and_closes_cache_once(
         original_close()
 
     monkeypatch.setattr(window._cache, "close", close_cache)
+    window.close_finalized.connect(lambda: finalized.append(True))
     window.show()
 
     window.close()
-    assert window.isVisible()
+    assert not window.isVisible()
+    assert not window._close_finalized
+    assert finalized == []
     assert cache_closes == []
     window.close()
 
-    qtbot.waitUntil(lambda: not window.isVisible(), timeout=1000)
+    qtbot.waitUntil(lambda: window._close_finalized, timeout=1000)
+    assert finalized == [True]
     assert cache_closes == [True]
 
 
-@pytest.mark.parametrize("quote_window", [True], indirect=True)
-def test_custom_chrome_stays_enabled_and_minimizes_during_close(
+def test_close_hides_window_at_once_and_emits_close_finalized_after_worker_ends(
     quote_window: tuple[MainWindow, _QuoteProvider, _QuoteProvider],
     qtbot: Any,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     window, market, _ = quote_window
-    title_bar = window._window_title_bar
-    assert title_bar is not None
-    assert window._uses_custom_window_chrome
+    quit_calls: list[bool] = []
+    monkeypatch.setattr(QApplication, "quit", staticmethod(lambda: quit_calls.append(True)))
+    finalized: list[bool] = []
+    window.close_finalized.connect(lambda: finalized.append(window._close_finalized))
+
     market.release_quotes.clear()
     window._refresh_level1()
     qtbot.waitUntil(market.quote_started.is_set, timeout=1000)
     window.show()
-    QTimer.singleShot(0, window.close)
-    status = window.statusBar()
-    assert status is not None
-    qtbot.waitUntil(
-        lambda: status.currentMessage() == "Closing...",
-        timeout=1000,
-    )
+    assert window.isVisible()
 
-    central_widget = window.centralWidget()
-    assert central_widget is not None
-    assert title_bar._minimize_button.isEnabled()
-    assert central_widget.isEnabled()
-    assert not window._app_header.isEnabled()
-    assert not window._watchlist.isEnabled()
-    assert not window._symbol_bar.isEnabled()
-    assert not window._chart.isEnabled()
-    title_bar._minimize_button.click()
-    assert window.isMinimized()
+    window.close()
+
+    assert not window.isVisible()
+    assert not window._close_finalized
+    assert finalized == []
 
     market.release_quotes.set()
     qtbot.waitUntil(lambda: window._quotes._level1_thread is None, timeout=1000)
-    qtbot.waitUntil(lambda: not window.isVisible(), timeout=1000)
+    qtbot.waitUntil(lambda: window._close_finalized, timeout=1000)
+
+    assert finalized == [True]
+    assert quit_calls == []
+
+
+def test_close_closes_open_extension_notice_dialog_while_worker_is_blocked(
+    quote_window: tuple[MainWindow, _QuoteProvider, _QuoteProvider],
+    qtbot: Any,
+) -> None:
+    window, market, _ = quote_window
+    market.release_quotes.clear()
+    window._refresh_level1()
+    qtbot.waitUntil(market.quote_started.is_set, timeout=1000)
+    window.show()
+
+    try:
+        queue_notice("First plugin notice.")
+        qtbot.waitUntil(
+            lambda: any(
+                dialog.isVisible()
+                for dialog in window.findChildren(ApplicationMessageDialog)
+            ),
+            timeout=1000,
+        )
+        first_dialog = next(
+            dialog
+            for dialog in window.findChildren(ApplicationMessageDialog)
+            if dialog.isVisible()
+        )
+        first_dialog.accept()
+        qtbot.waitUntil(
+            lambda: not window.findChildren(ApplicationMessageDialog),
+            timeout=1000,
+        )
+
+        queue_notice("Second plugin notice.")
+        qtbot.waitUntil(
+            lambda: any(
+                dialog.isVisible()
+                for dialog in window.findChildren(ApplicationMessageDialog)
+            ),
+            timeout=1000,
+        )
+        notice_dialog = next(
+            dialog
+            for dialog in window.findChildren(ApplicationMessageDialog)
+            if dialog.isVisible()
+        )
+
+        window.close()
+
+        assert not window.isVisible()
+        assert not notice_dialog.isVisible()
+        assert not window._close_finalized
+    finally:
+        take_notices()
+        market.release_quotes.set()
+        qtbot.waitUntil(lambda: window._quotes._level1_thread is None, timeout=1000)
+        if window._closing:
+            qtbot.waitUntil(lambda: window._close_finalized, timeout=1000)
+
+
+def test_main_quits_only_on_close_finalized_even_with_symbol_details_open(
+    tmp_path: Path,
+) -> None:
+    root = Path(__file__).resolve().parents[1]
+    script = """
+import sys
+import threading
+from datetime import UTC, datetime
+from PyQt6.QtCore import QTimer
+
+from data.models import Bar
+from providers.yahoo.implementation import YFinanceProvider
+
+profile_started = threading.Event()
+release_profile = threading.Event()
+
+YFinanceProvider.fetch_bars = lambda self, s, tf, start, end: [
+    Bar(datetime(2026, 11, 2, 14, 30, tzinfo=UTC), 10.0, 11.0, 9.0, 10.5, 100)
+]
+YFinanceProvider.fetch_snapshots = lambda self, symbols: {}
+YFinanceProvider.fetch_level1 = lambda self, symbol: None
+YFinanceProvider.fetch_company_name = lambda self, symbol: None
+YFinanceProvider.fetch_news = lambda self, symbol: ()
+YFinanceProvider.fetch_upcoming_earnings = lambda self, symbol: None
+YFinanceProvider.fetch_past_earnings = lambda self, symbol: ()
+YFinanceProvider.fetch_dividend_dates = lambda self, symbol: ()
+
+def blocked_profile(self, symbol):
+    profile_started.set()
+    release_profile.wait(timeout=5.0)
+    return None
+
+YFinanceProvider.fetch_profile = blocked_profile
+
+import app.controller as controller_module
+original_show = controller_module.MainWindow.show
+finalized_events = []
+
+def instrumented_show(self):
+    original_show(self)
+    self.close_finalized.connect(lambda: (finalized_events.append(True), print("close_finalized_emitted", flush=True)))
+
+    def open_details():
+        self._symbol_details.show("SPY", None)
+        poll_timer = QTimer(self)
+        poll_timer.setInterval(10)
+
+        def check_started():
+            if not profile_started.is_set():
+                return
+            poll_timer.stop()
+            dialog = self._symbol_details.dialog
+            assert dialog is not None and dialog.isVisible()
+            assert self.isVisible()
+            self.close()
+            assert not self.isVisible()
+            assert not dialog.isVisible()
+            assert not self._close_finalized
+            assert finalized_events == []
+
+            def confirm_still_alive():
+                assert not self._close_finalized
+                assert finalized_events == []
+                print("alive_while_hidden_and_blocked", flush=True)
+                release_profile.set()
+
+            QTimer.singleShot(80, confirm_still_alive)
+
+        poll_timer.timeout.connect(check_started)
+        poll_timer.start()
+
+    QTimer.singleShot(0, open_details)
+
+controller_module.MainWindow.show = instrumented_show
+
+from main import main
+
+main()
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", script, "--db", str(tmp_path / "db" / "close.db")],
+        cwd=root,
+        env={**os.environ, "HOME": str(tmp_path), "QT_QPA_PLATFORM": "offscreen"},
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "alive_while_hidden_and_blocked" in result.stdout, result.stdout + result.stderr
+    assert "close_finalized_emitted" in result.stdout, result.stdout + result.stderr
 
 
 def test_quote_errors_finish_and_allow_current_route_retry(
@@ -1140,3 +1300,173 @@ def test_reactivating_connection_uses_new_routes_provider_for_next_load(
     assert len(first_provider.calls) == first_calls_before_reactivation
     assert any(symbol == "NVDA" for symbol, *_ in second_provider.calls)
     assert factory_calls == [ALPACA_PAPER_CONNECTION_ID]
+
+
+def test_switching_symbol_cancels_inflight_level1_and_skips_company_name(
+    quote_window: tuple[MainWindow, _QuoteProvider, _QuoteProvider],
+    qtbot: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    window, market, yahoo = quote_window
+    name_calls: list[str] = []
+    received: list[Level1Quote] = []
+
+    def quote_without_name(symbol: str) -> Level1Quote | None:
+        market.quote_calls.append(symbol)
+        market.quote_started.set()
+        market.release_quotes.wait(timeout=3)
+        return Level1Quote(
+            symbol=symbol,
+            company_name=None,
+            last_price=10.0,
+            change=None,
+            change_percent=None,
+            bid=None,
+            bid_size=None,
+            ask=None,
+            ask_size=None,
+            open=None,
+            high=None,
+            low=None,
+            volume=None,
+            previous_close=None,
+        )
+
+    def record_name(symbol: str) -> str | None:
+        name_calls.append(symbol)
+        return f"{symbol} Corp"
+
+    monkeypatch.setattr(market, "fetch_level1", quote_without_name)
+    monkeypatch.setattr(yahoo, "fetch_company_name", record_name)
+    monkeypatch.setattr(window._app_header, "set_quote", received.append)
+
+    market.release_quotes.clear()
+    window._refresh_level1()
+    qtbot.waitUntil(market.quote_started.is_set, timeout=1000)
+    spy_cancel = window._quotes._level1_cancellation_event
+    assert spy_cancel is not None and not spy_cancel.is_set()
+
+    window._on_symbol_changed("QQQ")
+    assert spy_cancel.is_set()
+
+    market.release_quotes.set()
+    qtbot.waitUntil(
+        lambda: window._quotes._level1_thread is None
+        and any(quote.symbol == "QQQ" for quote in received),
+        timeout=2000,
+    )
+
+    assert "SPY" not in name_calls
+    assert "QQQ" in name_calls
+    assert [quote.symbol for quote in received] == ["QQQ"]
+
+
+def test_cancelled_level1_request_leaves_alpaca_limiter_without_sending_http(
+    quote_window: tuple[MainWindow, _QuoteProvider, _QuoteProvider],
+    qtbot: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    window, _, yahoo = quote_window
+    clock_lock = threading.Lock()
+    now = [1000.0]
+    waiting_in_limiter = threading.Event()
+    sent_urls: list[str] = []
+    received: list[Level1Quote] = []
+    status_errors: list[str] = []
+
+    def clock() -> float:
+        with clock_lock:
+            return now[0]
+
+    def sleep(_seconds: float) -> None:
+        waiting_in_limiter.set()
+        threading.Event().wait(0.005)
+
+    limiter = alpaca_provider._RequestRateLimiter(
+        alpaca_provider._REQUEST_WINDOW_SECONDS,
+        alpaca_provider._REQUEST_WINDOW_LIMIT,
+        alpaca_provider._BACKGROUND_WINDOW_LIMIT,
+        clock,
+        sleep,
+    )
+    # Fill the window so the first Level 1 request blocks inside the limiter.
+    for _ in range(alpaca_provider._REQUEST_WINDOW_LIMIT):
+        limiter.wait(background=False)
+
+    def fake_send(
+        _adapter: HTTPAdapter,
+        request: PreparedRequest,
+        **_kwargs: object,
+    ) -> Response:
+        sent_urls.append(str(request.url))
+        response = Response()
+        response.status_code = 200
+        response._content = json.dumps(
+            {
+                "QQQ": {
+                    "latestTrade": {
+                        "t": "2026-01-05T20:00:00Z",
+                        "p": 500.0,
+                        "s": 100,
+                    },
+                    "dailyBar": {
+                        "t": "2026-01-05T14:30:00Z",
+                        "o": 495.0,
+                        "h": 501.0,
+                        "l": 494.0,
+                        "c": 500.0,
+                        "v": 1000,
+                        "n": 10,
+                        "vw": 499.0,
+                    },
+                    "prevDailyBar": {
+                        "t": "2026-01-02T14:30:00Z",
+                        "o": 490.0,
+                        "h": 496.0,
+                        "l": 489.0,
+                        "c": 495.0,
+                        "v": 900,
+                        "n": 10,
+                        "vw": 494.0,
+                    },
+                }
+            }
+        ).encode()
+        response.headers["Content-Type"] = "application/json"
+        response.request = request
+        return response
+
+    monkeypatch.setattr(HTTPAdapter, "send", fake_send)
+    monkeypatch.setattr(alpaca_provider, "_REQUEST_LIMITER", limiter)
+    monkeypatch.setattr(yahoo, "fetch_company_name", lambda _symbol: "Invesco QQQ")
+    monkeypatch.setattr(window._app_header, "set_quote", received.append)
+    window._quotes.status_message.connect(
+        lambda message, _timeout: status_errors.append(message)
+    )
+
+    provider = AlpacaProvider("synthetic-key", "synthetic-secret", MarketDataFeed.IEX)
+    window._router.selected_route = _DataRoute(
+        Aggregator(provider), alpaca_paper_connection(), window._provider_registry,
+    )
+    try:
+        window._refresh_level1()
+        qtbot.waitUntil(waiting_in_limiter.is_set, timeout=1500)
+        assert sent_urls == []
+
+        window._on_symbol_changed("QQQ")
+        with clock_lock:
+            now[0] += alpaca_provider._REQUEST_WINDOW_SECONDS
+
+        qtbot.waitUntil(
+            lambda: window._quotes._level1_thread is None
+            and any(quote.symbol == "QQQ" for quote in received),
+            timeout=2000,
+        )
+    finally:
+        with clock_lock:
+            now[0] += 100.0
+        for client in provider._idle_clients:
+            alpaca_provider._close_client_session(client)
+
+    assert sent_urls and all("QQQ" in url and "SPY" not in url for url in sent_urls)
+    assert status_errors == []

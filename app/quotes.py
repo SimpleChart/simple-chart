@@ -20,6 +20,7 @@ from data.aggregator import Aggregator
 from data.bar_sync import SyncCancelled, check_cancelled
 from data.cache import Cache
 from data.models import Level1Quote, MarketSnapshot
+from data.provider.base import RequestCancelledError, cancellable_requests
 from data.provider.config import ProviderConnection
 from data.provider.registry import ProviderRegistry
 from data.provider.routing import CapabilityRouter, DataRoute
@@ -192,7 +193,10 @@ class Level1Worker(QObject):
     def run(self) -> None:
         try:
             check_cancelled(self._cancellation_event)
-            with self._cache_factory(self._db_path, registry=self._registry) as cache:
+            with (
+                cancellable_requests(self._cancellation_event),
+                self._cache_factory(self._db_path, registry=self._registry) as cache,
+            ):
                 check_cancelled(self._cancellation_event)
                 quote = self._aggregator.fetch_level1(self._request.symbol)
                 check_cancelled(self._cancellation_event)
@@ -216,7 +220,7 @@ class Level1Worker(QObject):
                     if company_name != quote.company_name:
                         quote = replace(quote, company_name=company_name)
             self.finished.emit(self._request, quote)
-        except SyncCancelled:
+        except (SyncCancelled, RequestCancelledError):
             pass
         except Exception as exc:
             if not self._cancellation_event.is_set():
@@ -445,6 +449,8 @@ class QuoteFeed(QObject):
         if symbol != self._level1_symbol:
             self._level1_symbol = symbol
             self._level1_symbol_generation += 1
+            if self._level1_cancellation_event is not None:
+                self._level1_cancellation_event.set()
         if symbol is None:
             return
         request = Level1Request(

@@ -56,7 +56,6 @@ _MAX_Y_OVERSHOOT_RATIO = 0.25
 _PAN_AXIS_LOCK_PIXELS = 4.0
 _FREE_X_PAN_BARS = 1_000_000.0
 _DEFAULT_WHEEL_SCALE_FACTOR = -1.0 / 8.0
-_NEWEST_BAR_MIN_X_FRACTION = 0.9
 
 
 class _PointLike(Protocol):
@@ -277,17 +276,24 @@ class ChartViewBox(pg.ViewBox):  # type: ignore[misc]
         tr = self.targetRect()
         left = float(tr.left())
         right = float(tr.right())
-        width = right - left
-        if width <= 0.0:
+        if right <= left:
             return False
         last_x = float(self.bar_count - 1)
-        return left + _NEWEST_BAR_MIN_X_FRACTION * width <= last_x <= right
+        return left <= last_x <= right
 
-    def center_on_bars(self, first_index: int, last_index: int) -> None:
+    def center_on_bars(
+        self,
+        first_index: int,
+        last_index: int,
+        *,
+        min_width: float | None = None,
+    ) -> None:
         if self.bar_count <= 0:
             return
         tr = self.targetRect()
         width = float(tr.right()) - float(tr.left())
+        if min_width is not None:
+            width = max(width, min_width)
         center = (first_index + last_index) / 2.0
         half = width / 2.0
         self.update_y_zoom(center - half, center + half)
@@ -359,7 +365,8 @@ class ChartViewBox(pg.ViewBox):  # type: ignore[misc]
                 hi = float(view_rect.bottom())
                 count = 0
 
-        if count > 0 and (right - left) < float(view_rect.width()) - 1e-9 and (right - left) < _MIN_ZOOM_POINTS:
+        min_zoom = min(float(_MIN_ZOOM_POINTS), _right_edge_x(self.bar_count) + _SIDE_MARGIN)
+        if count > 0 and (right - left) < float(view_rect.width()) - 1e-9 and (right - left) < min_zoom:
             return None
 
         if not self.v_autozoom or count == 0:

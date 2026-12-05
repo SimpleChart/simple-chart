@@ -29,6 +29,9 @@ class ChartLoadRequest:
     # History start a symbol refresh rewound this chart's timeframe to; None
     # reads the clock.
     history_start: datetime | None = None
+    # Earlier display floor for a carried timeframe-switch date; lowers only
+    # display_history_start's lookback cutoff when cache coverage reaches it.
+    earliest_display_start: datetime | None = field(default=None, compare=False)
 
     @property
     def cache_namespace(self) -> str:
@@ -39,8 +42,10 @@ class ChartLoadPhase(Enum):
     IDLE = "idle"
     QUEUED = "queued"
     LOADING = "loading"
+    CACHED = "cached"
     PARTIAL = "partial"
     PARTIAL_FAILED = "partial_failed"
+    STALE = "stale"
     SETTLED = "settled"
     FAILED = "failed"
 
@@ -48,6 +53,10 @@ class ChartLoadPhase(Enum):
 class FinishAction(Enum):
     IGNORE = "ignore"
     DRAW = "draw"
+    REDRAW = "redraw"
+    EMPTY = "empty"
+    UNCHANGED = "unchanged"
+    MERGE = "merge"
     HOLD_MERGE = "hold_merge"
 
 
@@ -55,6 +64,7 @@ class FailAction(Enum):
     IGNORE = "ignore"
     LOAD_ERROR = "load_error"
     PARTIAL_ERROR = "partial_error"
+    CACHED_ERROR = "cached_error"
 
 
 class OlderDoneAction(Enum):
@@ -97,6 +107,7 @@ class ChartLoadState:
         self._older_history_stopped: ChartLoadRequest | None = None
         self._older_history_exhausted: ChartLoadRequest | None = None
         self._go_to_date_target: GoToDateTarget | None = None
+        self._draw_held = False
 
     @property
     def phase(self) -> ChartLoadPhase:
@@ -166,8 +177,16 @@ class ChartLoadState:
         )
 
     @property
+    def draw_held(self) -> bool:
+        return self._draw_held
+
+    @property
     def interactive_series(self) -> OHLCVSeries | None:
-        return None if self.awaiting_first_draw else self._displayed_series
+        return (
+            None
+            if self.awaiting_first_draw or self._draw_held
+            else self._displayed_series
+        )
 
     @property
     def displayed_history_complete(self) -> bool:
@@ -184,9 +203,10 @@ class ChartLoadState:
                 ChartLoadPhase.SETTLED,
                 ChartLoadPhase.FAILED,
                 ChartLoadPhase.PARTIAL_FAILED,
+                ChartLoadPhase.STALE,
             )
             or (
-                self._phase is ChartLoadPhase.PARTIAL
+                self._phase in (ChartLoadPhase.PARTIAL, ChartLoadPhase.CACHED)
                 and self._held_history_merge is not None
             )
         )
@@ -206,6 +226,7 @@ class ChartLoadState:
             in (
                 ChartLoadPhase.QUEUED,
                 ChartLoadPhase.LOADING,
+                ChartLoadPhase.CACHED,
                 ChartLoadPhase.PARTIAL,
             )
             and self._held_history_merge is None
@@ -268,6 +289,32 @@ class ChartLoadState:
             return None
         return request, start_ms, displayed
 
+    def _settled_state_matches(
+        self,
+        request: ChartLoadRequest,
+        *,
+        allow_stale: bool,
+        symbol: str | None,
+        timeframe: Timeframe,
+        connection: ProviderConnection,
+    ) -> bool:
+        phases = (
+            (ChartLoadPhase.SETTLED, ChartLoadPhase.STALE)
+            if allow_stale
+            else (ChartLoadPhase.SETTLED,)
+        )
+        return (
+            not self._stopping
+            and self._phase in phases
+            and request == self._current_request
+            and symbol == request.symbol
+            and timeframe == request.timeframe
+            and connection == request.connection
+            and self._displayed_series is not None
+            and self._held_history_merge is None
+            and self._held_older_merge is None
+        )
+
     def older_result_applies(
         self,
         request: ChartLoadRequest,
@@ -276,16 +323,12 @@ class ChartLoadState:
         timeframe: Timeframe,
         connection: ProviderConnection,
     ) -> bool:
-        return (
-            not self._stopping
-            and self._phase is ChartLoadPhase.SETTLED
-            and request == self._current_request
-            and symbol == request.symbol
-            and timeframe == request.timeframe
-            and connection == request.connection
-            and self._displayed_series is not None
-            and self._held_history_merge is None
-            and self._held_older_merge is None
+        return self._settled_state_matches(
+            request,
+            allow_stale=False,
+            symbol=symbol,
+            timeframe=timeframe,
+            connection=connection,
         )
 
     def live_result_applies(
@@ -298,8 +341,9 @@ class ChartLoadState:
         connection: ProviderConnection,
     ) -> bool:
         return (
-            self.older_result_applies(
+            self._settled_state_matches(
                 request,
+                allow_stale=True,
                 symbol=symbol,
                 timeframe=timeframe,
                 connection=connection,
@@ -310,6 +354,7 @@ class ChartLoadState:
     def _settled_pair(
         self,
         *,
+        allow_stale: bool,
         symbol: str | None,
         timeframe: Timeframe,
         connection: ProviderConnection | None,
@@ -328,8 +373,9 @@ class ChartLoadState:
             or task_running_for_symbol
             or symbol_refresh_pending
             or connection is None
-            or not self.older_result_applies(
+            or not self._settled_state_matches(
                 request,
+                allow_stale=allow_stale,
                 symbol=symbol,
                 timeframe=timeframe,
                 connection=connection,
@@ -347,7 +393,10 @@ class ChartLoadState:
         task_running_for_symbol: bool,
         symbol_refresh_pending: bool = False,
     ) -> tuple[ChartLoadRequest, OHLCVSeries] | None:
+        if self._draw_held:
+            return None
         return self._settled_pair(
+            allow_stale=True,
             symbol=symbol,
             timeframe=timeframe,
             connection=connection,
@@ -365,6 +414,7 @@ class ChartLoadState:
         symbol_refresh_pending: bool = False,
     ) -> tuple[ChartLoadRequest, OHLCVSeries] | None:
         settled = self._settled_pair(
+            allow_stale=False,
             symbol=symbol,
             timeframe=timeframe,
             connection=connection,
@@ -394,6 +444,7 @@ class ChartLoadState:
         self._held_history_merge = None
         self._held_older_merge = None
         self._go_to_date_target = None
+        self._draw_held = False
         self._history_progress_ms = None
         self._history_refresh_deferred = False
         self._older_history_stopped = None
@@ -411,6 +462,31 @@ class ChartLoadState:
         self._pending_request = None
         self._phase = ChartLoadPhase.LOADING
         return request
+
+    def cached_shown(
+        self,
+        request: ChartLoadRequest,
+        series: OHLCVSeries,
+        *,
+        symbol: str | None,
+        timeframe: Timeframe,
+        connection: ProviderConnection,
+    ) -> bool:
+        if (
+            self._phase not in (ChartLoadPhase.QUEUED, ChartLoadPhase.LOADING)
+            or not self.is_current_request(
+                request,
+                symbol=symbol,
+                timeframe=timeframe,
+                connection=connection,
+            )
+        ):
+            return False
+        self._phase = ChartLoadPhase.CACHED
+        self._pending_request = None
+        self._displayed_series = series
+        self._displayed_history_complete = True
+        return True
 
     def recent_shown(
         self,
@@ -475,6 +551,8 @@ class ChartLoadState:
         timeframe: Timeframe,
         connection: ProviderConnection,
         live: bool = False,
+        interacting: bool = False,
+        references_changed: bool = False,
     ) -> FinishAction:
         if not self.is_current_request(
             request,
@@ -486,6 +564,34 @@ class ChartLoadState:
         if self._phase is ChartLoadPhase.PARTIAL:
             self._held_history_merge = HeldMerge(request, series, live=live)
             return FinishAction.HOLD_MERGE
+        if self._phase is ChartLoadPhase.CACHED:
+            displayed = self._displayed_series
+            if not series.bars:
+                self._phase = ChartLoadPhase.SETTLED
+                self._pending_request = None
+                self._history_progress_ms = None
+                self._history_refresh_deferred = False
+                return FinishAction.EMPTY
+            if (
+                displayed is None
+                or not displayed.bars
+                or series.bars[0] != displayed.bars[0]
+            ):
+                self._phase = ChartLoadPhase.SETTLED
+                self._pending_request = None
+                self._history_progress_ms = None
+                self._history_refresh_deferred = False
+                return FinishAction.REDRAW
+            if interacting:
+                self._held_history_merge = HeldMerge(request, series, live=True)
+                return FinishAction.HOLD_MERGE
+            self._phase = ChartLoadPhase.SETTLED
+            self._pending_request = None
+            self._history_progress_ms = None
+            self._history_refresh_deferred = False
+            if series.bars == displayed.bars and not references_changed:
+                return FinishAction.UNCHANGED
+            return FinishAction.MERGE
         self._phase = ChartLoadPhase.SETTLED
         self._pending_request = None
         self._history_progress_ms = None
@@ -511,9 +617,14 @@ class ChartLoadState:
             self._phase = ChartLoadPhase.PARTIAL_FAILED
             self._older_history_stopped = request
             return FailAction.PARTIAL_ERROR
+        if self._phase is ChartLoadPhase.CACHED:
+            self._phase = ChartLoadPhase.STALE
+            self._pending_request = None
+            return FailAction.CACHED_ERROR
         self._phase = ChartLoadPhase.FAILED
         self._pending_request = None
         self._go_to_date_target = None
+        self._draw_held = False
         return FailAction.LOAD_ERROR
 
     def pop_held_older_merge(self) -> HeldMerge | None:
@@ -535,20 +646,48 @@ class ChartLoadState:
         request = held.request
         if (
             self._stopping
-            or self._phase is not ChartLoadPhase.PARTIAL
+            or self._phase not in (ChartLoadPhase.PARTIAL, ChartLoadPhase.CACHED)
             or request != self._current_request
             or symbol != request.symbol
             or timeframe != request.timeframe
             or connection != request.connection
         ):
-            if (
-                not self._stopping
-                and self._phase is ChartLoadPhase.PARTIAL
-                and request == self._current_request
-            ):
-                self._phase = ChartLoadPhase.PARTIAL_FAILED
+            if not self._stopping and request == self._current_request:
+                if self._phase is ChartLoadPhase.PARTIAL:
+                    self._phase = ChartLoadPhase.PARTIAL_FAILED
+                elif self._phase is ChartLoadPhase.CACHED:
+                    self._phase = ChartLoadPhase.STALE
             return None
         return held
+
+    def settle_cached_unchanged(self) -> None:
+        self._phase = ChartLoadPhase.SETTLED
+        self._pending_request = None
+        self._history_progress_ms = None
+        self._history_refresh_deferred = False
+
+    def recover_from_stale(
+        self,
+        request: ChartLoadRequest,
+        displayed: OHLCVSeries,
+        *,
+        symbol: str | None,
+        timeframe: Timeframe,
+        connection: ProviderConnection,
+    ) -> bool:
+        if (
+            self._phase is not ChartLoadPhase.STALE
+            or not self.live_result_applies(
+                request,
+                displayed,
+                symbol=symbol,
+                timeframe=timeframe,
+                connection=connection,
+            )
+        ):
+            return False
+        self._phase = ChartLoadPhase.SETTLED
+        return True
 
     def history_merged(
         self, series: OHLCVSeries, *, history_complete: bool = True,
@@ -643,16 +782,49 @@ class ChartLoadState:
     def clear_go_to_date(self) -> None:
         self._go_to_date_target = None
 
+    def hold_carried_draw(
+        self,
+        *,
+        earliest_session: date | None,
+        waiting_for_full_day: bool = False,
+    ) -> bool:
+        if (
+            self._stopping
+            or self._displayed_series is None
+            or self._phase
+            not in (
+                ChartLoadPhase.CACHED,
+                ChartLoadPhase.PARTIAL,
+                ChartLoadPhase.SETTLED,
+            )
+            or self.older_history_is_stopped()
+        ):
+            return False
+        target = self._go_to_date_target
+        if target is None or not target.carried or earliest_session is None:
+            return False
+        if not (target.date < earliest_session or waiting_for_full_day):
+            return False
+        self._draw_held = True
+        return True
+
+    def release_draw_hold(self) -> bool:
+        if not self._draw_held:
+            return False
+        self._draw_held = False
+        return True
+
     def stop(self) -> None:
         self._stopping = True
-        if (
-            self._phase is ChartLoadPhase.PARTIAL
-            and self._held_history_merge is not None
-        ):
-            self._phase = ChartLoadPhase.PARTIAL_FAILED
+        if self._held_history_merge is not None:
+            if self._phase is ChartLoadPhase.PARTIAL:
+                self._phase = ChartLoadPhase.PARTIAL_FAILED
+            elif self._phase is ChartLoadPhase.CACHED:
+                self._phase = ChartLoadPhase.STALE
         self._pending_request = None
         self._held_history_merge = None
         self._held_older_merge = None
         self._go_to_date_target = None
+        self._draw_held = False
         self._history_progress_ms = None
         self._history_refresh_deferred = False

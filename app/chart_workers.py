@@ -69,6 +69,7 @@ class FetchWorker(QObject):
     cancellation. completed fires exactly once on every terminal path.
     """
 
+    cached_ready: pyqtSignal = pyqtSignal(object, object)
     recent_ready: pyqtSignal = pyqtSignal(object, object)
     # (request, earliest contiguous cached bar timestamp in UTC ms) after each
     # committed backfill chunk; carries no bars.
@@ -126,7 +127,9 @@ class FetchWorker(QObject):
                     series = self._fetch_chart_series(self._aggregator, cache, now)
                 except BasisReset:
                     # Paged timeframe reset for a new adjustment basis: cold reload recent-first.
-                    series = self._fetch_chart_series(self._aggregator, cache, now)
+                    series = self._fetch_chart_series(
+                        self._aggregator, cache, now, allow_cached_first=False,
+                    )
             check_cancelled(self._cancellation_event)
             # Built off the UI thread; rendering reuses the cached arrays.
             series_arrays(series)
@@ -149,6 +152,8 @@ class FetchWorker(QObject):
         aggregator: Aggregator,
         cache: Cache,
         now: datetime,
+        *,
+        allow_cached_first: bool = True,
     ) -> OHLCVSeries:
         symbol = self._request.symbol
         timeframe = self._request.timeframe
@@ -167,6 +172,7 @@ class FetchWorker(QObject):
             self._request.lookback_bars,
             hours=hours,
         )
+        earliest_display_start = self._request.earliest_display_start
         if history_policy.needs_history_backfill(
             aggregator,
             cache,
@@ -203,9 +209,55 @@ class FetchWorker(QObject):
                     timeframe,
                     now,
                     history_start=history_start,
+                    earliest_display_start=earliest_display_start,
                     cancellation_event=self._cancellation_event,
                     on_history_progress=self._emit_history_progress,
                 )
+        if allow_cached_first and history_policy.can_draw_cached_first(
+            aggregator,
+            cache,
+            cache_namespace,
+            symbol,
+            timeframe,
+            history_start,
+            recent_start,
+            history_end,
+            explicit_history_start=self._request.history_start,
+        ):
+            if (
+                earliest_display_start is not None
+                and aggregator.native_timeframe(timeframe) != timeframe
+            ):
+                bar_sync.materialize_older_cached_history(
+                    aggregator,
+                    cache,
+                    cache_namespace,
+                    symbol,
+                    timeframe,
+                    history_start,
+                    history_end,
+                    earliest_display_start=earliest_display_start,
+                    cancellation_event=self._cancellation_event,
+                )
+            cached = bar_sync.read_cached_series(
+                aggregator,
+                cache,
+                cache_namespace,
+                symbol,
+                timeframe,
+                history_start,
+                history_end,
+                earliest_display_start=earliest_display_start,
+            )
+            check_cancelled(self._cancellation_event)
+            min_bars = (
+                history_policy.INITIAL_VISIBLE_BARS if timeframe.is_intraday else 1
+            )
+            if len(cached.bars) >= min_bars:
+                series_arrays(cached)
+                check_cancelled(self._cancellation_event)
+                self._record_step("cached read")
+                self.cached_ready.emit(self._request, cached)
         return bar_sync.fetch_series_with_concurrent_references(
             aggregator,
             self._db_path,
@@ -215,6 +267,7 @@ class FetchWorker(QObject):
             timeframe,
             now,
             history_start=history_start,
+            earliest_display_start=earliest_display_start,
             cancellation_event=self._cancellation_event,
             on_references_done=self._record_daily_done,
             cache_factory=self._cache_factory,
@@ -224,6 +277,7 @@ class FetchWorker(QObject):
 class OlderHistoryWorker(QObject):
     """Loads history older than the displayed series at background priority."""
 
+    history_progress: pyqtSignal = pyqtSignal(object, object)
     finished: pyqtSignal = pyqtSignal(object, object, str)
     error: pyqtSignal = pyqtSignal(object, str)
     completed: pyqtSignal = pyqtSignal()
@@ -254,6 +308,10 @@ class OlderHistoryWorker(QObject):
         self._clock = clock
         self._cache_factory = cache_factory
 
+    def _emit_history_progress(self, earliest_ms: int) -> None:
+        if not self._cancellation_event.is_set():
+            self.history_progress.emit(self._request, earliest_ms)
+
     def run(self) -> None:
         request = self._request
         try:
@@ -272,6 +330,7 @@ class OlderHistoryWorker(QObject):
                     self._bars_wanted,
                     self._clock(),
                     self._cancellation_event,
+                    on_history_progress=self._emit_history_progress,
                 )
             check_cancelled(self._cancellation_event)
             if series is not None:

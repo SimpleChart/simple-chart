@@ -129,6 +129,7 @@ def main() -> None:
         provider_connection_id=args.provider,
         provider_registry=provider_registry,
     )
+    window.close_finalized.connect(app.quit)
     window.setWindowIcon(app_icon)
     window.show()
 

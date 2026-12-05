@@ -219,6 +219,58 @@ def test_closest_zoom_stops_at_twenty_bars(qtbot: QtBot) -> None:
     assert float(vb.viewRect().width()) == pytest.approx(20.0, abs=1e-3)
 
 
+def _daily_series(
+    symbol: str,
+    count: int,
+    base_price: float,
+    base_volume: int,
+) -> OHLCVSeries:
+    bars = [
+        Bar(
+            timestamp=_FIRST + timedelta(days=i),
+            open=base_price + (i % 5),
+            high=base_price + 2.0 + (i % 5),
+            low=base_price - 2.0 + (i % 5),
+            close=base_price + 1.0 + (i % 5),
+            volume=base_volume + i * 50,
+        )
+        for i in range(count)
+    ]
+    return OHLCVSeries(symbol, Timeframe.DAILY, bars)
+
+
+def test_short_series_fits_viewport_after_long_series_and_refuses_narrower_zoom(
+    qtbot: QtBot,
+) -> None:
+    long_series = _daily_series("ES=F", 300, 6_800.0, 500_000)
+    short_series = _daily_series("ANT", 11, 100.0, 1_000)
+
+    chart = _chart(qtbot, 300, series=long_series)
+    chart.plot_manager.clear_all()
+    chart.plot_manager.draw_candles(short_series)
+    chart.plot_manager.draw_volume(short_series)
+    chart.plot_manager.refresh()
+    QApplication.processEvents()
+
+    vb = chart.plot_manager.price_viewbox()
+    vol_vb = chart._volume_panel.ax.vb
+    rect = vb.viewRect()
+    vol_rect = vol_vb.viewRect()
+
+    assert float(rect.left()) == pytest.approx(-0.5, abs=1e-3)
+    assert float(rect.right()) == pytest.approx(15.5, abs=1e-3)
+    assert 90.0 < float(rect.top()) <= 98.0
+    assert 106.0 <= float(rect.bottom()) < 120.0
+
+    assert float(vol_rect.left()) == pytest.approx(-0.5, abs=1e-3)
+    assert float(vol_rect.right()) == pytest.approx(15.5, abs=1e-3)
+    assert float(vol_rect.top()) == pytest.approx(0.0, abs=1e-9)
+    assert 1_500.0 < float(vol_rect.bottom()) < 10_000.0
+
+    assert vb.update_y_zoom(2.0, 10.0) is None
+    assert float(vb.viewRect().width()) == pytest.approx(16.0, abs=1e-3)
+
+
 def test_pinch_zoom_refits_price_y_and_respects_closest_zoom_limit(qtbot: QtBot) -> None:
     chart = _chart(qtbot, 200, series=_trending_series(200))
     vb = chart.plot_manager.price_viewbox()

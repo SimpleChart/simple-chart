@@ -1,5 +1,6 @@
 import json
 import logging
+import math
 import threading
 import time
 from collections.abc import Callable
@@ -154,7 +155,7 @@ def test_production_alpaca_transport_supplies_default_request_timeout(
     adapter.send(request)
     adapter.send(request, timeout=2.0)
 
-    assert observed_timeouts == [(5.0, 15.0), 2.0]
+    assert observed_timeouts == [(5.0, 8.0), 2.0]
 
 
 def test_fetch_bars_maps_request_and_filters_extended_hours() -> None:
@@ -486,9 +487,9 @@ def test_history_page_span_chunks_intraday_history_only() -> None:
     provider = AlpacaProvider("key", "secret", MarketDataFeed.IEX, _FakeClient())
 
     assert provider.history_page_span(Timeframe.MIN1) == timedelta(days=30)
-    assert provider.history_page_span(Timeframe.MIN5) == timedelta(days=30)
-    assert provider.history_page_span(Timeframe.MIN15) == timedelta(days=90)
-    assert provider.history_page_span(Timeframe.MIN30) == timedelta(days=180)
+    assert provider.history_page_span(Timeframe.MIN5) == timedelta(days=60)
+    assert provider.history_page_span(Timeframe.MIN15) == timedelta(days=180)
+    assert provider.history_page_span(Timeframe.MIN30) == timedelta(days=365)
     assert provider.history_page_span(Timeframe.DAILY) is None
     assert provider.history_page_span(Timeframe.WEEKLY) is None
 
@@ -807,6 +808,240 @@ def test_api_error_and_cancelled_request_return_client_to_pool(
     assert len(created[0].bar_requests) == 1
 
 
+@pytest.mark.parametrize(
+    "raised",
+    [
+        RequestsConnectionError("connection reset"),
+        Timeout("read timed out"),
+    ],
+)
+def test_connection_error_or_timeout_closes_active_and_all_idle_clients_outside_lock(
+    monkeypatch: pytest.MonkeyPatch,
+    raised: Exception,
+) -> None:
+    created: list[_PooledFakeClient] = []
+    created_lock = threading.Lock()
+    barrier = threading.Barrier(3)
+    fail_first = [False]
+    lock_states_during_close: list[bool] = []
+    provider_ref: list[AlpacaProvider] = []
+
+    class LockCheckingSession(_FakeSession):
+        def close(self) -> None:
+            lock_states_during_close.append(provider_ref[0]._pool_lock.locked())
+            super().close()
+
+    def create_client(api_key_id: str, api_secret: str) -> _PooledFakeClient:
+        with created_lock:
+            index = len(created)
+
+            def on_bars() -> None:
+                if not fail_first[0]:
+                    barrier.wait(timeout=2.0)
+                elif index == 2:
+                    raise raised
+
+            client = _PooledFakeClient(on_bars=on_bars)
+            client._session = LockCheckingSession()
+            created.append(client)
+        return client
+
+    monkeypatch.setattr(
+        alpaca_provider,
+        "_create_stock_historical_data_client",
+        create_client,
+    )
+    provider = AlpacaProvider("key", "secret", MarketDataFeed.IEX)
+    provider_ref.append(provider)
+    start = datetime(2026, 1, 5, tzinfo=UTC)
+    end = datetime(2026, 1, 6, tzinfo=UTC)
+
+    # Populate three pooled clients concurrently so all three sit idle.
+    threads = [
+        threading.Thread(
+            target=provider.fetch_bars,
+            args=("SPY", Timeframe.MIN5, start, end),
+        )
+        for _ in range(3)
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=2.0)
+        assert not thread.is_alive()
+    assert len(created) == 3
+    assert len(provider._idle_clients) == 3
+
+    # Put client[2] at the top of the LIFO stack so the next borrow uses it.
+    provider._idle_clients = [created[0], created[1], created[2]]
+    fail_first[0] = True
+    with pytest.raises(ProviderUnreachableError):
+        provider.fetch_bars("SPY", Timeframe.MIN5, start, end)
+
+    assert provider._idle_clients == []
+    assert all(client._session.closed for client in created)
+    assert lock_states_during_close == [False, False, False]
+
+
+@pytest.mark.parametrize(
+    ("second_error", "expected_error"),
+    [
+        (None, None),
+        (RequestCancelledError(), RequestCancelledError),
+        (APIError('{"code":40010001,"message":"bad request"}'), APIError),  # type: ignore[no-untyped-call]
+    ],
+)
+def test_client_borrowed_before_flush_is_closed_even_on_success_cancel_or_api_error(
+    monkeypatch: pytest.MonkeyPatch,
+    second_error: Exception | None,
+    expected_error: type[Exception] | None,
+) -> None:
+    created: list[_PooledFakeClient] = []
+    created_lock = threading.Lock()
+    both_borrowed = threading.Barrier(2)
+    flush_done = threading.Event()
+
+    def create_client(api_key_id: str, api_secret: str) -> _PooledFakeClient:
+        with created_lock:
+            index = len(created)
+
+            def on_bars() -> None:
+                both_borrowed.wait(timeout=2.0)
+                if index == 0:
+                    raise Timeout("read timed out")
+                assert flush_done.wait(timeout=2.0)
+                if second_error is not None:
+                    raise second_error
+
+            client = _PooledFakeClient(on_bars=on_bars)
+            created.append(client)
+        return client
+
+    monkeypatch.setattr(
+        alpaca_provider,
+        "_create_stock_historical_data_client",
+        create_client,
+    )
+    provider = AlpacaProvider("key", "secret", MarketDataFeed.IEX)
+    start = datetime(2026, 1, 5, tzinfo=UTC)
+    end = datetime(2026, 1, 6, tzinfo=UTC)
+    first_errors: list[Exception] = []
+    second_errors: list[Exception] = []
+
+    def run_first() -> None:
+        try:
+            provider.fetch_bars("SPY", Timeframe.MIN5, start, end)
+        except Exception as exc:
+            first_errors.append(exc)
+        finally:
+            flush_done.set()
+
+    def run_second() -> None:
+        try:
+            provider.fetch_bars("SPY", Timeframe.MIN5, start, end)
+        except Exception as exc:
+            second_errors.append(exc)
+
+    t1 = threading.Thread(target=run_first)
+    t2 = threading.Thread(target=run_second)
+    t1.start()
+    t2.start()
+    t1.join(timeout=2.0)
+    t2.join(timeout=2.0)
+    assert not t1.is_alive() and not t2.is_alive()
+
+    assert len(created) == 2
+    assert len(first_errors) == 1 and isinstance(first_errors[0], ProviderUnreachableError)
+    if expected_error is None:
+        assert second_errors == []
+    else:
+        assert len(second_errors) == 1 and isinstance(second_errors[0], expected_error)
+    assert created[0]._session.closed
+    assert created[1]._session.closed
+    assert provider._idle_clients == []
+
+
+def test_late_timeout_from_older_generation_closes_only_its_own_client(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    created: list[_PooledFakeClient] = []
+    created_lock = threading.Lock()
+    both_old_borrowed = threading.Barrier(2)
+    release_late_timeout = threading.Event()
+    flush_done = threading.Event()
+
+    def create_client(api_key_id: str, api_secret: str) -> _PooledFakeClient:
+        with created_lock:
+            index = len(created)
+
+            def on_bars() -> None:
+                if index == 0:
+                    both_old_borrowed.wait(timeout=2.0)
+                    assert release_late_timeout.wait(timeout=2.0)
+                    raise Timeout("late timeout from older generation")
+                if index == 1:
+                    both_old_borrowed.wait(timeout=2.0)
+                    raise RequestsConnectionError("network dropped")
+
+            client = _PooledFakeClient(on_bars=on_bars)
+            created.append(client)
+        return client
+
+    monkeypatch.setattr(
+        alpaca_provider,
+        "_create_stock_historical_data_client",
+        create_client,
+    )
+    provider = AlpacaProvider("key", "secret", MarketDataFeed.IEX)
+    start = datetime(2026, 1, 5, tzinfo=UTC)
+    end = datetime(2026, 1, 6, tzinfo=UTC)
+    late_errors: list[Exception] = []
+    flush_errors: list[Exception] = []
+
+    def run_late() -> None:
+        try:
+            provider.fetch_bars("SPY", Timeframe.MIN5, start, end)
+        except Exception as exc:
+            late_errors.append(exc)
+
+    def run_flush() -> None:
+        try:
+            provider.fetch_bars("SPY", Timeframe.MIN5, start, end)
+        except Exception as exc:
+            flush_errors.append(exc)
+        finally:
+            flush_done.set()
+
+    t_late = threading.Thread(target=run_late)
+    t_flush = threading.Thread(target=run_flush)
+    t_late.start()
+    t_flush.start()
+    assert flush_done.wait(timeout=2.0)
+    t_flush.join(timeout=2.0)
+    assert not t_flush.is_alive()
+    assert len(flush_errors) == 1 and isinstance(flush_errors[0], ProviderUnreachableError)
+
+    # A fresh request after the network returns creates a healthy gen-1 client.
+    provider.fetch_bars("SPY", Timeframe.MIN5, start, end)
+    assert len(created) == 3
+    fresh_client = created[2]
+    assert provider._idle_clients == [fresh_client]
+    assert not fresh_client._session.closed
+    gen_after_recovery = provider._pool_generation
+
+    # Now the older gen-0 client finishes with a late timeout.
+    release_late_timeout.set()
+    t_late.join(timeout=2.0)
+    assert not t_late.is_alive()
+
+    assert len(late_errors) == 1 and isinstance(late_errors[0], ProviderUnreachableError)
+    assert created[0]._session.closed
+    assert created[1]._session.closed
+    assert not fresh_client._session.closed
+    assert provider._idle_clients == [fresh_client]
+    assert provider._pool_generation == gen_after_recovery
+
+
 def test_injected_client_bypasses_pool_and_is_never_closed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1115,7 +1350,7 @@ def test_cancellation_during_sdk_retry_wait_sends_no_retry(
 
 
 def _unlimited() -> "alpaca_provider._RequestRateLimiter":
-    return alpaca_provider._RequestRateLimiter(1e9, 1_000_000, 0)
+    return alpaca_provider._RequestRateLimiter(1.0, 1_000_000, 1_000_000)
 
 
 class _FakeTime:
@@ -1130,14 +1365,17 @@ class _FakeTime:
 
     def sleep(self, seconds: float) -> None:
         self.sleeps.append(seconds)
-        self.now += seconds
+        target = self.now + seconds
+        while target - self.now < seconds:
+            target = math.nextafter(target, math.inf)
+        self.now = target
 
 
 def _limiter(fake: _FakeTime) -> "alpaca_provider._RequestRateLimiter":
-    return alpaca_provider._RequestRateLimiter(2.0, 6, 3, fake.clock, fake.sleep)
+    return alpaca_provider._RequestRateLimiter(60.0, 6, 3, fake.clock, fake.sleep)
 
 
-def test_limiter_admits_a_burst_of_six_then_paces_at_two_per_second() -> None:
+def test_limiter_admits_window_limit_then_waits_for_oldest_to_expire() -> None:
     fake = _FakeTime()
     limiter = _limiter(fake)
 
@@ -1146,10 +1384,10 @@ def test_limiter_admits_a_burst_of_six_then_paces_at_two_per_second() -> None:
     assert fake.sleeps == []
     limiter.wait(background=False)
 
-    assert fake.sleeps == [pytest.approx(0.5)]
+    assert fake.sleeps == [pytest.approx(60.0)]
 
 
-def test_long_idle_restores_exactly_the_burst_capacity() -> None:
+def test_long_idle_restores_full_window_capacity() -> None:
     fake = _FakeTime()
     limiter = _limiter(fake)
     for _ in range(6):
@@ -1161,24 +1399,26 @@ def test_long_idle_restores_exactly_the_burst_capacity() -> None:
     assert fake.sleeps == []
     limiter.wait(background=False)
 
-    assert fake.sleeps == [pytest.approx(0.5)]
+    assert fake.sleeps == [pytest.approx(60.0)]
 
 
-def test_background_keeps_a_reserve_for_foreground_and_polls_credit_once() -> None:
+def test_background_keeps_a_reserve_for_foreground_and_polls_until_expiry() -> None:
     fake = _FakeTime()
     limiter = _limiter(fake)
-    for _ in range(3):
-        limiter.wait(background=False)  # three tokens left: exactly the reserve
+    limiter.wait(background=False)  # t = 1000.0
+    fake.now += 1.0  # t = 1001.0
+    for _ in range(2):
+        limiter.wait(background=False)  # 3 admissions == background_limit; 3 left for foreground
     start = fake.now
 
     limiter.wait(threading.Event(), background=True)
 
-    # Needs a fourth token: 0.5 s at 2 tokens/s, credited once across 50 ms polls.
-    assert fake.now - start == pytest.approx(0.5)
+    # Waits until the oldest admission (1000.0) ages out at 1060.0 across 50 ms polls.
+    assert fake.now - start == pytest.approx(59.0)
     assert all(delay <= 0.05 + 1e-9 for delay in fake.sleeps)
     fake.sleeps.clear()
     for _ in range(3):
-        limiter.wait(background=False)  # the reserve is intact for a click
+        limiter.wait(background=False)  # the foreground reserve is intact
     assert fake.sleeps == []
 
 
@@ -1196,12 +1436,12 @@ def test_background_is_not_admitted_while_foreground_waits() -> None:
 
     limiter._sleep = sleep
 
-    limiter.wait(threading.Event(), background=True)  # full bucket, yet must wait for foreground
+    limiter.wait(threading.Event(), background=True)  # empty window, yet must wait for foreground
 
     assert len(polls) == 2
 
 
-def test_cancelled_background_waiter_consumes_no_token() -> None:
+def test_cancelled_background_waiter_records_no_admission() -> None:
     fake = _FakeTime()
     cancellation = threading.Event()
     limiter = _limiter(fake)
@@ -1216,25 +1456,31 @@ def test_cancelled_background_waiter_consumes_no_token() -> None:
     with pytest.raises(RequestCancelledError):
         limiter.wait(cancellation, background=True)
 
+    assert len(limiter._admissions) == 6
     limiter._sleep = fake.sleep
-    tokens_before = limiter._tokens
-    limiter.wait(background=False)  # the cancelled caller left its credit for this one
-    assert tokens_before >= 0.0
+    fake.now = 1060.0
+    for _ in range(6):
+        limiter.wait(background=False)  # cancelled caller took no slot in the next window
+    assert fake.sleeps == []
 
 
-def test_late_wakeups_share_one_token_balance() -> None:
+def test_late_wakeups_share_one_window() -> None:
     fake = _FakeTime()
     limiter = _limiter(fake)
-    for _ in range(6):
-        limiter.wait(background=False)
+    limiter.wait(background=False)  # oldest at 1000.0
+    fake.now += 1.0
+    limiter.wait(background=False)  # second oldest at 1001.0
+    fake.now += 1.0
+    for _ in range(4):
+        limiter.wait(background=False)  # remaining 4 at 1002.0
     admitted: list[float] = []
     nested = [False]
 
     def sleep(seconds: float) -> None:
         fake.now += seconds
         if not nested[0]:
-            # While the first caller sleeps, a newer caller takes the token
-            # that its wakeup was counting on.
+            # While the first caller sleeps until 1060.0, a newer caller takes the
+            # slot freed by the 1000.0 admission.
             nested[0] = True
             limiter.wait(background=False)
             admitted.append(fake.now)
@@ -1243,34 +1489,140 @@ def test_late_wakeups_share_one_token_balance() -> None:
     limiter.wait(background=False)
     admitted.append(fake.now)
 
-    assert len(admitted) == 2
-    assert admitted[1] - 1000.0 >= 1.0 - 1e-9  # two refilled tokens needed 1.0 s
+    assert admitted == [pytest.approx(1060.0), pytest.approx(1061.0)]
 
 
-def test_no_sixty_second_window_exceeds_126_admissions() -> None:
+def test_no_sixty_second_window_exceeds_window_limit() -> None:
     fake = _FakeTime()
     limiter = _limiter(fake)
     admissions: list[float] = []
+    bg_admissions: list[float] = []
     # Saturating mixed traffic with idle gaps, for five minutes.
     while fake.now < 1300.0:
         is_background = bool(len(admissions) % 3)
         limiter.wait(threading.Event() if is_background else None, background=is_background)
         admissions.append(fake.now)
-        if len(admissions) % 50 == 0:
+        if is_background:
+            bg_admissions.append(fake.now)
+        if len(admissions) % 10 == 0:
             fake.now += 7.0
     for index, start in enumerate(admissions):
         in_window = [t for t in admissions[index:] if t < start + 60.0]
-        assert len(in_window) <= 126
+        assert len(in_window) <= 6
+    for index, start in enumerate(bg_admissions):
+        in_window = [t for t in bg_admissions[index:] if t < start + 60.0]
+        assert len(in_window) <= 3
 
 
 def test_production_limiter_stays_well_under_alpacas_minute_limit() -> None:
-    worst_minute = (
-        alpaca_provider._REQUEST_BURST + 60 * alpaca_provider._REQUEST_RATE_PER_SECOND
+    assert alpaca_provider._REQUEST_WINDOW_SECONDS == 60.0
+    assert alpaca_provider._REQUEST_WINDOW_LIMIT <= 190  # Alpaca allows 200 historical requests/minute
+    assert alpaca_provider._BACKGROUND_WINDOW_LIMIT < alpaca_provider._REQUEST_WINDOW_LIMIT
+    assert (
+        alpaca_provider._REQUEST_WINDOW_LIMIT - alpaca_provider._BACKGROUND_WINDOW_LIMIT
+        >= 40
     )
 
-    assert worst_minute <= 150  # Alpaca allows 200 historical requests/minute
-    # Two consecutive new-symbol clicks (up to 5 requests each) fit in one burst.
-    assert alpaca_provider._REQUEST_BURST >= 10
+
+def _production_limiter(fake: _FakeTime) -> "alpaca_provider._RequestRateLimiter":
+    return alpaca_provider._RequestRateLimiter(
+        alpaca_provider._REQUEST_WINDOW_SECONDS,
+        alpaca_provider._REQUEST_WINDOW_LIMIT,
+        alpaca_provider._BACKGROUND_WINDOW_LIMIT,
+        fake.clock,
+        fake.sleep,
+    )
+
+
+def test_production_limiter_admits_190_foreground_requests_without_waiting() -> None:
+    fake = _FakeTime()
+    limiter = _production_limiter(fake)
+
+    assert alpaca_provider._REQUEST_WINDOW_LIMIT == 190
+    for _ in range(190):
+        limiter.wait(background=False)
+    assert fake.sleeps == []
+
+    limiter.wait(background=False)
+    assert fake.sleeps == [pytest.approx(alpaca_provider._REQUEST_WINDOW_SECONDS)]
+
+
+def test_production_limiter_background_burst_stops_at_reserve_and_yields_to_foreground() -> None:
+    fake = _FakeTime()
+    limiter = _production_limiter(fake)
+    fg_reserve = (
+        alpaca_provider._REQUEST_WINDOW_LIMIT
+        - alpaca_provider._BACKGROUND_WINDOW_LIMIT
+    )
+
+    assert alpaca_provider._BACKGROUND_WINDOW_LIMIT == 150
+    assert fg_reserve == 40
+    for _ in range(alpaca_provider._BACKGROUND_WINDOW_LIMIT):
+        limiter.wait(threading.Event(), background=True)
+    assert fake.sleeps == []
+
+    # The 40-admission foreground reserve stays intact for immediate clicks.
+    bg_cancel = threading.Event()
+    bg_stopped_at_reserve = [False]
+
+    def stop_at_reserve(_seconds: float) -> None:
+        bg_stopped_at_reserve[0] = True
+        bg_cancel.set()
+
+    limiter._sleep = stop_at_reserve
+    with pytest.raises(RequestCancelledError):
+        limiter.wait(bg_cancel, background=True)
+    assert bg_stopped_at_reserve[0]
+
+    limiter._sleep = fake.sleep
+    for _ in range(fg_reserve):
+        limiter.wait(background=False)
+    assert fake.sleeps == []
+
+    # Window is now full (190): a real foreground caller waiting for the window
+    # to open blocks a background caller even once the window clears.
+    bg_yielded: list[float] = []
+    bg_cancel_2 = threading.Event()
+    sleep_calls = [0]
+
+    def sleep_with_background_contender(seconds: float) -> None:
+        sleep_calls[0] += 1
+        if sleep_calls[0] == 1:
+            fake.now += alpaca_provider._REQUEST_WINDOW_SECONDS
+            try:
+                limiter.wait(bg_cancel_2, background=True)
+            except RequestCancelledError:
+                pass
+            else:
+                bg_yielded.append(-1.0)
+            return
+        bg_yielded.append(seconds)
+        bg_cancel_2.set()
+
+    limiter._sleep = sleep_with_background_contender
+    limiter.wait(background=False)
+
+    assert bg_yielded and bg_yielded[0] >= 0.0
+    assert limiter._foreground_waiting == 0
+
+
+def test_production_limiter_no_sixty_second_window_exceeds_190() -> None:
+    fake = _FakeTime()
+    limiter = _production_limiter(fake)
+    admissions: list[float] = []
+    while fake.now < 1000.0 + 300.0:
+        is_background = bool(len(admissions) % 4 == 0 and len(admissions) > 250)
+        limiter.wait(threading.Event() if is_background else None, background=is_background)
+        admissions.append(fake.now)
+        if len(admissions) == 250:
+            fake.now += 100.0  # idle long enough for the window to clear
+    peak = max(
+        sum(1 for t in admissions[index:] if t < start + 60.0)
+        for index, start in enumerate(admissions)
+    )
+
+    assert peak <= 190
+    assert peak >= 189
 
 
 def test_cancelled_background_caller_leaves_the_reserve_intact() -> None:
@@ -1311,7 +1663,7 @@ def test_real_waiting_foreground_caller_blocks_background_admission() -> None:
     fake = _FakeTime()
     limiter = _limiter(fake)
     for _ in range(6):
-        limiter.wait(background=False)  # empty bucket: the next foreground caller must wait
+        limiter.wait(background=False)  # full window: the next foreground caller must wait
     background_blocked: list[float] = []
     background_cancel = threading.Event()
     sleep_calls = [0]
@@ -1319,9 +1671,9 @@ def test_real_waiting_foreground_caller_blocks_background_admission() -> None:
     def sleep(seconds: float) -> None:
         sleep_calls[0] += 1
         if sleep_calls[0] == 1:
-            # Foreground is sleeping for its token. Give background enough
-            # credit (4 tokens) and try to admit it now.
-            fake.now += 2.0
+            # Foreground is sleeping for its slot. Clear the window so background
+            # would otherwise be eligible and try to admit it now.
+            fake.now += 60.0
             try:
                 limiter.wait(background_cancel, background=True)
             except RequestCancelledError:
@@ -1355,9 +1707,11 @@ def test_background_waiters_are_admitted_in_chunk_order() -> None:
             entered.wait(timeout=2.0)
         threading.Event().wait(0.005)
 
-    limiter = alpaca_provider._RequestRateLimiter(2.0, 6, 3, clock, sync_sleep)
-    for _ in range(3):
-        limiter.wait(background=False)  # 3 tokens left == reserve; background needs 4
+    limiter = alpaca_provider._RequestRateLimiter(60.0, 6, 3, clock, sync_sleep)
+    for offset in (0.0, 1.0, 2.0):
+        with clock_lock:
+            now[0] = 1000.0 + offset
+        limiter.wait(background=False)  # 3 admissions == background_limit
 
     admitted: list[int] = []
     admitted_lock = threading.Lock()
@@ -1372,10 +1726,10 @@ def test_background_waiters_are_admitted_in_chunk_order() -> None:
         t.start()
     entered.wait(timeout=2.0)
 
-    # Release one token at a time; order 0 must always be admitted first, then 1, then 2.
-    for expected_count in (1, 2, 3):
+    # Age out one admission at a time; order 0 must always be admitted first, then 1, then 2.
+    for expected_count, wake_at in ((1, 1060.0), (2, 1061.0), (3, 1062.0)):
         with clock_lock:
-            now[0] += 0.5
+            now[0] = wake_at
         deadline = time.monotonic() + 2.0
         while time.monotonic() < deadline:
             with admitted_lock:
@@ -1408,9 +1762,11 @@ def test_unordered_background_request_not_starved_by_chunked_backfill() -> None:
             event.set()
         threading.Event().wait(0.005)
 
-    limiter = alpaca_provider._RequestRateLimiter(2.0, 6, 3, clock, sync_sleep)
-    for _ in range(3):
-        limiter.wait(background=False)  # 3 tokens left == reserve; background needs 4
+    limiter = alpaca_provider._RequestRateLimiter(60.0, 6, 3, clock, sync_sleep)
+    for offset in (0.0, 1.0, 2.0):
+        with clock_lock:
+            now[0] = 1000.0 + offset
+        limiter.wait(background=False)  # 3 admissions == background_limit
 
     total_chunks = 8
     window = 4
@@ -1444,9 +1800,10 @@ def test_unordered_background_request_not_starved_by_chunked_backfill() -> None:
         assert event.wait(timeout=2.0)
 
     next_chunk = window
-    for expected_count in range(1, total_chunks + 2):
+    for step in range(total_chunks + 1):
+        expected_count = step + 1
         with clock_lock:
-            now[0] += 0.5
+            now[0] = 1000.0 + (step // 3 + 1) * 60.0 + (step % 3)
         deadline = time.monotonic() + 2.0
         while time.monotonic() < deadline:
             with admitted_lock:
@@ -1472,21 +1829,217 @@ def test_unordered_background_request_not_starved_by_chunked_backfill() -> None:
 
 def test_saturating_foreground_traffic_never_exceeds_the_minute_bound() -> None:
     fake = _FakeTime()
-    limiter = _limiter(fake)  # rate 2/s, capacity 6
+    limiter = _limiter(fake)  # 60 s window, limit 6
     admissions: list[float] = []
     while fake.now < 1000.0 + 300.0:
         limiter.wait(background=False)
         admissions.append(fake.now)
-        if len(admissions) == 200:
-            fake.now += 100.0  # idle: the bucket refills to capacity
-    bound = 6 + 60 * 2  # capacity + one minute of refill
+        if len(admissions) == 12:
+            fake.now += 100.0  # idle: the window clears completely
+    bound = 6
     peak = max(
-        sum(1 for t in admissions[index:] if t <= start + 60.0)
+        sum(1 for t in admissions[index:] if t < start + 60.0)
         for index, start in enumerate(admissions)
     )
 
     assert peak <= bound
-    assert peak >= bound - 1  # the trace really is saturating
+    assert peak == bound  # the trace really is saturating
+
+
+def test_production_limiter_window_caps_total_at_190_and_background_at_150() -> None:
+    fake = _FakeTime()
+    limiter = _production_limiter(fake)
+    all_admissions: list[float] = []
+    bg_admissions: list[float] = []
+
+    # First stretch: saturating background traffic (proves background cap at 150).
+    for _ in range(200):
+        limiter.wait(threading.Event(), background=True)
+        all_admissions.append(fake.now)
+        bg_admissions.append(fake.now)
+
+    # Next stretch: mixed foreground and background traffic with idle gaps over 5+ minutes.
+    fake.now += 75.0
+    start_mixed = fake.now
+    step = 0
+    while fake.now < start_mixed + 300.0:
+        is_bg = (step % 200) < 100 and (step % 2 == 0)
+        limiter.wait(threading.Event() if is_bg else None, background=is_bg)
+        all_admissions.append(fake.now)
+        if is_bg:
+            bg_admissions.append(fake.now)
+        step += 1
+        if step % 230 == 0:
+            fake.now += 75.0
+
+    peak_total = max(
+        sum(1 for t in all_admissions[i:] if t < start + 60.0)
+        for i, start in enumerate(all_admissions)
+    )
+    peak_bg = max(
+        sum(1 for t in bg_admissions[i:] if t < start + 60.0)
+        for i, start in enumerate(bg_admissions)
+    )
+
+    assert peak_total <= 190
+    assert peak_bg <= 150
+    assert peak_total == 190
+    assert peak_bg == 150
+
+
+def test_production_limiter_admits_57_background_chunks_without_sleeping() -> None:
+    fake = _FakeTime()
+    limiter = _production_limiter(fake)
+
+    for order in range(57):
+        limiter.wait(threading.Event(), order=order, background=True)
+
+    assert fake.sleeps == []
+
+
+def test_production_limiter_at_150_background_admits_foreground_and_orders_aged_out_background() -> None:
+    fake = _FakeTime()
+    limiter = _production_limiter(fake)
+
+    # 150 background admissions in a fresh window: first 4 staggered by 1 s so we
+    # can age them out one by one later.
+    for index in range(150):
+        if index in (1, 2, 3, 4):
+            fake.now += 1.0
+        limiter.wait(threading.Event(), background=True)
+    assert fake.sleeps == []
+
+    # At 150 background admissions, a foreground caller is still admitted immediately.
+    limiter.wait(background=False)
+    assert fake.sleeps == []
+
+    # Now 151 admissions sit in the window (at 1000, 1001, 1002, 1003, and 147 at 1004).
+    # Background waiters must block until count drops below 150, then proceed in chunk order.
+    clock_lock = threading.Lock()
+    now = [fake.now]
+    entered = threading.Barrier(4)
+
+    def clock() -> float:
+        with clock_lock:
+            return now[0]
+
+    def sync_sleep(_seconds: float) -> None:
+        if not getattr(threading.current_thread(), "_synced", False):
+            setattr(threading.current_thread(), "_synced", True)
+            entered.wait(timeout=2.0)
+        threading.Event().wait(0.005)
+
+    limiter._clock = clock
+    limiter._sleep = sync_sleep
+
+    admitted: list[int] = []
+    admitted_lock = threading.Lock()
+
+    def worker(order: int) -> None:
+        limiter.wait(threading.Event(), order=order, background=True)
+        with admitted_lock:
+            admitted.append(order)
+
+    threads = [threading.Thread(target=worker, args=(order,)) for order in (2, 1, 0)]
+    for t in threads:
+        t.start()
+    entered.wait(timeout=2.0)
+
+    # Aging out the first admission (1000.0) leaves 150 in the window: still at cap.
+    with clock_lock:
+        now[0] = 1060.0
+    threading.Event().wait(0.03)
+    with admitted_lock:
+        assert admitted == []
+
+    # Aging out 1001.0, 1002.0, 1003.0 frees one background slot each, in chunk order.
+    for expected_count, wake_at in ((1, 1061.0), (2, 1062.0), (3, 1063.0)):
+        with clock_lock:
+            now[0] = wake_at
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            with admitted_lock:
+                if len(admitted) >= expected_count:
+                    break
+            threading.Event().wait(0.005)
+
+    for t in threads:
+        t.join(timeout=2.0)
+        assert not t.is_alive()
+
+    assert admitted == [0, 1, 2]
+
+
+def test_production_limiter_foreground_at_190_waits_until_oldest_is_60s_old() -> None:
+    fake = _FakeTime()
+    limiter = _production_limiter(fake)
+
+    limiter.wait(background=False)  # oldest at t = 1000.0
+    fake.now += 5.0  # t = 1005.0
+    for _ in range(189):
+        limiter.wait(background=False)
+    assert fake.sleeps == []
+
+    limiter.wait(background=False)
+
+    assert fake.sleeps == [pytest.approx(55.0)]
+    assert fake.now == pytest.approx(1060.0)
+
+
+def test_production_limiter_cancellation_while_waiting_records_no_admission() -> None:
+    fake = _FakeTime()
+    limiter = _production_limiter(fake)
+
+    for _ in range(150):
+        limiter.wait(threading.Event(), background=True)
+    assert fake.sleeps == []
+
+    bg_cancel = threading.Event()
+    bg_sleeps: list[float] = []
+
+    def cancel_bg_on_sleep(seconds: float) -> None:
+        bg_sleeps.append(seconds)
+        fake.sleep(seconds)
+        bg_cancel.set()
+
+    limiter._sleep = cancel_bg_on_sleep
+    with pytest.raises(RequestCancelledError):
+        limiter.wait(bg_cancel, background=True)
+    assert len(bg_sleeps) == 1
+    assert bg_sleeps[0] <= alpaca_provider._BACKGROUND_POLL_SECONDS + 1e-9
+
+    # 40 foreground slots remain, proving the cancelled background waiter recorded nothing.
+    fake.sleeps.clear()
+    limiter._sleep = fake.sleep
+    for _ in range(40):
+        limiter.wait(background=False)
+    assert fake.sleeps == []
+    fg_admitted_at = fake.now
+
+    # At 190 admissions, a cancelled foreground waiter also records nothing.
+    fg_cancel = threading.Event()
+    fg_sleeps: list[float] = []
+
+    def cancel_fg_on_sleep(seconds: float) -> None:
+        fg_sleeps.append(seconds)
+        fake.sleep(seconds)
+        fg_cancel.set()
+
+    limiter._sleep = cancel_fg_on_sleep
+    with pytest.raises(RequestCancelledError):
+        limiter.wait(fg_cancel, background=False)
+    assert len(fg_sleeps) == 1
+    assert fg_sleeps[0] <= alpaca_provider._BACKGROUND_POLL_SECONDS + 1e-9
+
+    # Advance past all 190 real admissions (at 1000.0 and fg_admitted_at), but NOT
+    # past the cancelled waiter's wakeup time (fg_admitted_at + 0.05): all 190
+    # slots must be free.
+    fake.sleeps.clear()
+    limiter._sleep = fake.sleep
+    fake.now = fg_admitted_at + 60.0
+    for _ in range(190):
+        limiter.wait(background=False)
+    assert fake.sleeps == []
 
 
 def test_timeframe_map_values_are_unchanged() -> None:

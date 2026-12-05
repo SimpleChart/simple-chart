@@ -66,6 +66,10 @@ class ChartColors:
     volume_down:         str   = VOLUME_DOWN
     legend_hidden:       str   = "#aaaaaa"    # a toggled-off legend label
     last_price:          str   = "#0000ff"    # last-price line and axis tag
+    overlay_background:  str   = "#eef2f4"
+    overlay_border:      str   = "#c8d0d4"
+    overlay_track:       str   = "#eeeeee"
+    overlay_accent:      str   = "#0b5cad"
 
 
 # ------------------------------------------------------------------

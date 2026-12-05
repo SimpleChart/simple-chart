@@ -88,6 +88,19 @@ def _reach_phase(
         ) is FinishAction.DRAW
         state.display_fetched(full)
         return state, req, full
+    if phase is ChartLoadPhase.CACHED:
+        assert state.cached_shown(
+            req, full, symbol=req.symbol, timeframe=req.timeframe, connection=req.connection,
+        )
+        return state, req, full
+    if phase is ChartLoadPhase.STALE:
+        assert state.cached_shown(
+            req, full, symbol=req.symbol, timeframe=req.timeframe, connection=req.connection,
+        )
+        assert state.failed(
+            req, symbol=req.symbol, timeframe=req.timeframe, connection=req.connection,
+        ) is FailAction.CACHED_ERROR
+        return state, req, full
     assert state.recent_shown(
         req, recent, symbol=req.symbol, timeframe=req.timeframe, connection=req.connection,
     )
@@ -575,6 +588,9 @@ def test_stop_from_every_phase_clears_transient_state_and_blocks_events(
         assert state.is_current_request(
             req, symbol=req.symbol, timeframe=req.timeframe, connection=req.connection,
         ) is False
+        assert state.cached_shown(
+            req, series, symbol=req.symbol, timeframe=req.timeframe, connection=req.connection,
+        ) is False
         assert state.recent_shown(
             req, series, symbol=req.symbol, timeframe=req.timeframe, connection=req.connection,
         ) is False
@@ -584,6 +600,9 @@ def test_stop_from_every_phase_clears_transient_state_and_blocks_events(
         assert state.failed(
             req, symbol=req.symbol, timeframe=req.timeframe, connection=req.connection,
         ) is FailAction.IGNORE
+        assert state.recover_from_stale(
+            req, series, symbol=req.symbol, timeframe=req.timeframe, connection=req.connection,
+        ) is False
         assert state.older_result_applies(
             req, symbol=req.symbol, timeframe=req.timeframe, connection=req.connection,
         ) is False
@@ -707,3 +726,482 @@ def test_stop_from_partial_with_held_merge_remains_terminal() -> None:
     assert state.held_history_merge is None
     assert state.phase is ChartLoadPhase.PARTIAL_FAILED
     assert state.is_terminal(req) is True
+
+
+def test_cached_phase_queries_and_stale_generation_ignored() -> None:
+    state = ChartLoadState()
+    stale = _request(state)
+    state.requested(stale)
+    req = _request(state)
+    state.requested(req)
+    assert state.dispatched() == req
+    cached = _series(count=6)
+
+    assert state.cached_shown(
+        stale, cached, symbol="XBI", timeframe=Timeframe.MIN5, connection=_CONN,
+    ) is False
+    assert state.cached_shown(
+        req, cached, symbol="SPY", timeframe=Timeframe.MIN5, connection=_CONN,
+    ) is False
+    assert state.cached_shown(
+        req, cached, symbol="XBI", timeframe=Timeframe.MIN5, connection=_CONN,
+    ) is True
+    assert state.phase is ChartLoadPhase.CACHED
+    assert state.displayed_series is cached
+    assert state.interactive_series is cached
+    assert state.awaiting_first_draw is False
+    assert state.displayed_history_complete is True
+    assert state.is_terminal(req) is False
+    assert state.is_current_request(
+        req, symbol="XBI", timeframe=Timeframe.MIN5, connection=_CONN,
+    ) is True
+    assert state.is_partial_request(req) is False
+    # Duplicate cached_shown is ignored once already in CACHED.
+    assert state.cached_shown(
+        req, cached, symbol="XBI", timeframe=Timeframe.MIN5, connection=_CONN,
+    ) is False
+    # Live refresh and older-history paging wait while CACHED.
+    assert state.settled_for_live_refresh(
+        symbol="XBI", timeframe=Timeframe.MIN5, connection=_CONN, task_running_for_symbol=False,
+    ) is None
+    assert state.settled_for_older_history(
+        symbol="XBI", timeframe=Timeframe.MIN5, connection=_CONN, task_running_for_symbol=False,
+    ) is None
+    assert state.older_result_applies(
+        req, symbol="XBI", timeframe=Timeframe.MIN5, connection=_CONN,
+    ) is False
+    assert state.live_result_applies(
+        req, cached, symbol="XBI", timeframe=Timeframe.MIN5, connection=_CONN,
+    ) is False
+    # Stale generation callbacks while CACHED are ignored.
+    assert state.finished(
+        stale, cached, symbol="XBI", timeframe=Timeframe.MIN5, connection=_CONN,
+    ) is FinishAction.IGNORE
+    assert state.failed(
+        stale, symbol="XBI", timeframe=Timeframe.MIN5, connection=_CONN,
+    ) is FailAction.IGNORE
+    assert state.phase is ChartLoadPhase.CACHED
+
+
+def test_cached_finished_classifications() -> None:
+    # Unchanged bars and references -> UNCHANGED -> SETTLED.
+    state, req, cached = _reach_phase(ChartLoadPhase.CACHED)
+    assert req is not None
+    same = OHLCVSeries(cached.symbol, cached.timeframe, list(cached.bars))
+    assert state.finished(
+        req, same, symbol="XBI", timeframe=Timeframe.MIN5, connection=_CONN,
+    ) is FinishAction.UNCHANGED
+    assert state.phase is ChartLoadPhase.SETTLED
+    assert state.is_terminal(req) is True
+
+    # Identical bars but daily references changed -> MERGE.
+    state, req, cached = _reach_phase(ChartLoadPhase.CACHED)
+    assert req is not None
+    assert state.finished(
+        req,
+        same,
+        symbol="XBI",
+        timeframe=Timeframe.MIN5,
+        connection=_CONN,
+        references_changed=True,
+    ) is FinishAction.MERGE
+    assert state.phase is ChartLoadPhase.SETTLED
+
+    # Same bar 0, appended bar -> MERGE -> history_merged updates displayed series.
+    state, req, cached = _reach_phase(ChartLoadPhase.CACHED)
+    assert req is not None
+    appended = _series(count=7)
+    assert state.finished(
+        req, appended, symbol="XBI", timeframe=Timeframe.MIN5, connection=_CONN,
+    ) is FinishAction.MERGE
+    state.history_merged(appended, history_complete=True)
+    assert state.phase is ChartLoadPhase.SETTLED
+    assert state.displayed_series is appended
+
+    # Bar 0 value changed (same timestamp, e.g. split) -> REDRAW even mid-drag.
+    state, req, cached = _reach_phase(ChartLoadPhase.CACHED)
+    assert req is not None
+    first = cached.bars[0]
+    rescaled = OHLCVSeries(
+        cached.symbol,
+        cached.timeframe,
+        [
+            Bar(first.timestamp, first.open * 0.5, first.high * 0.5, first.low * 0.5, first.close * 0.5, first.volume * 2),
+            *cached.bars[1:],
+        ],
+    )
+    assert state.finished(
+        req,
+        rescaled,
+        symbol="XBI",
+        timeframe=Timeframe.MIN5,
+        connection=_CONN,
+        interacting=True,
+    ) is FinishAction.REDRAW
+    assert state.phase is ChartLoadPhase.SETTLED
+    assert state.held_history_merge is None
+
+    # Bar 0 timestamp changed -> REDRAW even mid-drag.
+    state, req, _cached = _reach_phase(ChartLoadPhase.CACHED)
+    assert req is not None
+    shifted = _series(count=6, start=datetime(2026, 6, 1, 13, 35, tzinfo=UTC))
+    assert state.finished(
+        req,
+        shifted,
+        symbol="XBI",
+        timeframe=Timeframe.MIN5,
+        connection=_CONN,
+        interacting=True,
+    ) is FinishAction.REDRAW
+    assert state.phase is ChartLoadPhase.SETTLED
+
+    # Empty result -> EMPTY even mid-drag.
+    state, req, _cached = _reach_phase(ChartLoadPhase.CACHED)
+    assert req is not None
+    empty = OHLCVSeries("XBI", Timeframe.MIN5, [])
+    assert state.finished(
+        req,
+        empty,
+        symbol="XBI",
+        timeframe=Timeframe.MIN5,
+        connection=_CONN,
+        interacting=True,
+    ) is FinishAction.EMPTY
+    assert state.phase is ChartLoadPhase.SETTLED
+    assert state.held_history_merge is None
+
+
+def test_cached_recent_shown_transitions_to_partial_for_basis_reset() -> None:
+    state, req, _cached = _reach_phase(ChartLoadPhase.CACHED)
+    assert req is not None
+    recent = _series(count=3, start=datetime(2026, 6, 1, 14, 0, tzinfo=UTC))
+
+    assert state.recent_shown(
+        req, recent, symbol="XBI", timeframe=Timeframe.MIN5, connection=_CONN,
+    ) is True
+    assert state.phase is ChartLoadPhase.PARTIAL
+    assert state.displayed_series is recent
+    assert state.displayed_history_complete is False
+
+
+def test_cached_held_results_unchanged_merge_mismatch_and_stop() -> None:
+    # Unchanged result held during drag stays CACHED until flushed.
+    state, req, cached = _reach_phase(ChartLoadPhase.CACHED)
+    assert req is not None
+    same = OHLCVSeries(cached.symbol, cached.timeframe, list(cached.bars))
+    assert state.finished(
+        req, same, symbol="XBI", timeframe=Timeframe.MIN5, connection=_CONN, interacting=True,
+    ) is FinishAction.HOLD_MERGE
+    assert state.phase is ChartLoadPhase.CACHED
+    assert state.held_history_merge == HeldMerge(req, same, live=True)
+    assert state.is_terminal(req) is True
+    assert state.is_current_request(
+        req, symbol="XBI", timeframe=Timeframe.MIN5, connection=_CONN,
+    ) is False
+    assert state.settled_for_live_refresh(
+        symbol="XBI", timeframe=Timeframe.MIN5, connection=_CONN, task_running_for_symbol=False,
+    ) is None
+    assert state.settled_for_older_history(
+        symbol="XBI", timeframe=Timeframe.MIN5, connection=_CONN, task_running_for_symbol=False,
+    ) is None
+
+    flushed = state.pop_held_history_merge(
+        symbol="XBI", timeframe=Timeframe.MIN5, connection=_CONN,
+    )
+    assert flushed == HeldMerge(req, same, live=True)
+    state.settle_cached_unchanged()
+    assert _phase(state) is ChartLoadPhase.SETTLED
+    assert state.displayed_series is cached
+
+    # View mismatch on flush discards and transitions to STALE without reopening.
+    state2, req2, _cached2 = _reach_phase(ChartLoadPhase.CACHED)
+    assert req2 is not None
+    updated = _series(count=7)
+    assert state2.finished(
+        req2, updated, symbol="XBI", timeframe=Timeframe.MIN5, connection=_CONN, interacting=True,
+    ) is FinishAction.HOLD_MERGE
+    assert state2.pop_held_history_merge(
+        symbol="SPY", timeframe=Timeframe.MIN5, connection=_CONN,
+    ) is None
+    assert state2.phase is ChartLoadPhase.STALE
+    assert state2.is_terminal(req2) is True
+
+    # Stop from CACHED with held result stays terminal.
+    state3, req3, _cached3 = _reach_phase(ChartLoadPhase.CACHED)
+    assert req3 is not None
+    assert state3.finished(
+        req3, updated, symbol="XBI", timeframe=Timeframe.MIN5, connection=_CONN, interacting=True,
+    ) is FinishAction.HOLD_MERGE
+    assert state3.is_terminal(req3) is True
+    state3.stop()
+    assert state3.stopping is True
+    assert state3.held_history_merge is None
+    assert state3.phase is ChartLoadPhase.STALE
+    assert state3.is_terminal(req3) is True
+
+
+def test_stale_blocks_older_without_stopping_it_and_recovers_on_live_success() -> None:
+    state, req, cached = _reach_phase(ChartLoadPhase.CACHED)
+    assert req is not None
+    target_day = date(2026, 4, 1)
+    state.go_to_date_requested(target_day, 1_690_000_000_000)
+
+    assert state.failed(
+        req, symbol="XBI", timeframe=Timeframe.MIN5, connection=_CONN,
+    ) is FailAction.CACHED_ERROR
+    assert state.phase is ChartLoadPhase.STALE
+    assert state.is_terminal(req) is True
+    assert state.is_current_request(
+        req, symbol="XBI", timeframe=Timeframe.MIN5, connection=_CONN,
+    ) is False
+    assert state.awaiting_first_draw is False
+    assert state.interactive_series is cached
+    assert state.displayed_history_complete is True
+    # Pending Go to Date target stays so controller can resolve it against cached bars.
+    assert state.go_to_date_target == GoToDateTarget(target_day, 1_690_000_000_000, False)
+    # STALE blocks older-history paging but does not mark older history as stopped.
+    assert state.older_history_is_stopped() is False
+    assert state.older_history_is_exhausted() is False
+    assert state.settled_for_older_history(
+        symbol="XBI", timeframe=Timeframe.MIN5, connection=_CONN, task_running_for_symbol=False,
+    ) is None
+    assert state.older_result_applies(
+        req, symbol="XBI", timeframe=Timeframe.MIN5, connection=_CONN,
+    ) is False
+    # Live refresh is permitted while STALE so recovery can run.
+    assert state.settled_for_live_refresh(
+        symbol="XBI", timeframe=Timeframe.MIN5, connection=_CONN, task_running_for_symbol=False,
+    ) == (req, cached)
+    assert state.live_result_applies(
+        req, cached, symbol="XBI", timeframe=Timeframe.MIN5, connection=_CONN,
+    ) is True
+
+    # Stale generation / wrong displayed series / view mismatch cannot recover.
+    stale_req = ChartLoadRequest(req.generation - 1, req.symbol, req.timeframe, req.connection)
+    assert state.recover_from_stale(
+        stale_req, cached, symbol="XBI", timeframe=Timeframe.MIN5, connection=_CONN,
+    ) is False
+    assert state.recover_from_stale(
+        req, _series(count=6), symbol="XBI", timeframe=Timeframe.MIN5, connection=_CONN,
+    ) is False
+    assert state.recover_from_stale(
+        req, cached, symbol="SPY", timeframe=Timeframe.MIN5, connection=_CONN,
+    ) is False
+    assert state.phase is ChartLoadPhase.STALE
+
+    # Unchanged live-refresh recovery transitions STALE -> SETTLED and re-enables older history.
+    assert state.recover_from_stale(
+        req, cached, symbol="XBI", timeframe=Timeframe.MIN5, connection=_CONN,
+    ) is True
+    assert _phase(state) is ChartLoadPhase.SETTLED
+    assert state.recover_from_stale(
+        req, cached, symbol="XBI", timeframe=Timeframe.MIN5, connection=_CONN,
+    ) is False
+    assert state.settled_for_older_history(
+        symbol="XBI", timeframe=Timeframe.MIN5, connection=_CONN, task_running_for_symbol=False,
+    ) == (req, cached)
+    assert state.older_result_applies(
+        req, symbol="XBI", timeframe=Timeframe.MIN5, connection=_CONN,
+    ) is True
+
+    # Merged live-refresh recovery also transitions STALE -> SETTLED.
+    state2, req2, _cached2 = _reach_phase(ChartLoadPhase.STALE)
+    assert req2 is not None
+    updated = _series(count=7)
+    state2.history_merged(updated, history_complete=True)
+    assert state2.phase is ChartLoadPhase.SETTLED
+    assert state2.displayed_series is updated
+    assert state2.settled_for_older_history(
+        symbol="XBI", timeframe=Timeframe.MIN5, connection=_CONN, task_running_for_symbol=False,
+    ) == (req2, updated)
+
+
+@pytest.mark.parametrize(
+    "phase",
+    [ChartLoadPhase.CACHED, ChartLoadPhase.PARTIAL, ChartLoadPhase.SETTLED],
+)
+def test_carried_draw_hold_enter_blocks_interaction_and_releases(
+    phase: ChartLoadPhase,
+) -> None:
+    state, req, series = _reach_phase(phase)
+    assert req is not None
+    assert state.draw_held is False
+    assert state.interactive_series is series
+    assert state.release_draw_hold() is False
+
+    target_day = date(2026, 5, 1)
+    assert state.go_to_date_requested(target_day, 1_777_642_200_000, carried=True) is True
+    assert state.hold_carried_draw(earliest_session=date(2026, 6, 1)) is True
+    assert state.draw_held is True
+    assert state.displayed_series is series
+    assert state.awaiting_first_draw is False
+    assert state.interactive_series is None
+
+    if phase is ChartLoadPhase.SETTLED:
+        assert state.settled_for_live_refresh(
+            symbol="XBI",
+            timeframe=Timeframe.MIN5,
+            connection=_CONN,
+            task_running_for_symbol=False,
+        ) is None
+        assert state.settled_for_older_history(
+            symbol="XBI",
+            timeframe=Timeframe.MIN5,
+            connection=_CONN,
+            task_running_for_symbol=False,
+        ) == (req, series)
+
+    assert state.release_draw_hold() is True
+    assert state.draw_held is False
+    assert state.interactive_series is series
+    assert state.release_draw_hold() is False
+
+    if phase is ChartLoadPhase.SETTLED:
+        assert state.settled_for_live_refresh(
+            symbol="XBI",
+            timeframe=Timeframe.MIN5,
+            connection=_CONN,
+            task_running_for_symbol=False,
+        ) == (req, series)
+
+
+def test_carried_draw_hold_waiting_for_full_day_and_covered_target() -> None:
+    state, _req, series = _reach_phase(ChartLoadPhase.PARTIAL)
+    target_day = date(2026, 6, 1)
+    assert state.go_to_date_requested(target_day, 1_780_320_600_000, carried=True) is True
+
+    # Covered target with complete day is not held.
+    assert state.hold_carried_draw(
+        earliest_session=target_day, waiting_for_full_day=False,
+    ) is False
+    assert state.draw_held is False
+    assert state.interactive_series is series
+
+    # Same first session while still waiting for the full day enters the hold.
+    assert state.hold_carried_draw(
+        earliest_session=target_day, waiting_for_full_day=True,
+    ) is True
+    assert state.draw_held is True
+    assert state.interactive_series is None
+
+    # Once covered, hold_carried_draw returns False while keeping draw_held until released.
+    assert state.hold_carried_draw(
+        earliest_session=target_day, waiting_for_full_day=False,
+    ) is False
+    assert state.draw_held is True
+    assert state.release_draw_hold() is True
+    assert state.draw_held is False
+    assert state.interactive_series is series
+
+
+@pytest.mark.parametrize(
+    "phase",
+    [
+        ChartLoadPhase.IDLE,
+        ChartLoadPhase.QUEUED,
+        ChartLoadPhase.LOADING,
+        ChartLoadPhase.FAILED,
+        ChartLoadPhase.STALE,
+        ChartLoadPhase.PARTIAL_FAILED,
+    ],
+)
+def test_carried_draw_hold_rejects_disallowed_phases(phase: ChartLoadPhase) -> None:
+    state, _req, _series = _reach_phase(phase)
+    state.go_to_date_requested(date(2026, 5, 1), 1_777_642_200_000, carried=True)
+    assert state.hold_carried_draw(earliest_session=date(2026, 6, 1)) is False
+    assert state.draw_held is False
+
+
+def test_carried_draw_hold_rejects_non_carried_empty_or_stopped_older_history() -> None:
+    state, req, _series = _reach_phase(ChartLoadPhase.SETTLED)
+    assert req is not None
+
+    # No target.
+    assert state.hold_carried_draw(earliest_session=date(2026, 6, 1)) is False
+    assert state.draw_held is False
+
+    # Non-carried Ctrl+G target never enters hold.
+    state.go_to_date_requested(date(2026, 5, 1), 1_777_642_200_000, carried=False)
+    assert state.hold_carried_draw(earliest_session=date(2026, 6, 1)) is False
+    assert state.draw_held is False
+
+    # Empty series (earliest_session=None) never enters hold.
+    state.go_to_date_requested(date(2026, 5, 1), 1_777_642_200_000, carried=True)
+    assert state.hold_carried_draw(earliest_session=None) is False
+    assert state.draw_held is False
+
+    # Stopped/exhausted older history never enters hold.
+    assert state.older_done(
+        req,
+        None,
+        exhausted=True,
+        symbol=req.symbol,
+        timeframe=req.timeframe,
+        connection=req.connection,
+    ) is OlderDoneAction.NO_SERIES
+    assert state.hold_carried_draw(earliest_session=date(2026, 6, 1)) is False
+    assert state.draw_held is False
+
+
+def test_carried_draw_hold_cleared_by_requested_and_stop() -> None:
+    state, _req, _series = _reach_phase(ChartLoadPhase.CACHED)
+    state.go_to_date_requested(date(2026, 5, 1), 1_777_642_200_000, carried=True)
+    assert state.hold_carried_draw(earliest_session=date(2026, 6, 1)) is True
+    assert state.draw_held is True
+
+    # A new load automatically clears the hold.
+    next_req = _request(state, symbol="SPY")
+    assert state.requested(next_req) is True
+    assert state.draw_held is False
+
+    # stop() clears an active hold and prevents re-entering one.
+    state2, _req2, _series2 = _reach_phase(ChartLoadPhase.SETTLED)
+    state2.go_to_date_requested(date(2026, 5, 1), 1_777_642_200_000, carried=True)
+    assert state2.hold_carried_draw(earliest_session=date(2026, 6, 1)) is True
+    assert state2.draw_held is True
+    state2.stop()
+    assert state2.draw_held is False
+    assert state2.hold_carried_draw(earliest_session=date(2026, 6, 1)) is False
+    assert state2.draw_held is False
+
+
+@pytest.mark.parametrize(
+    ("phase", "expected_action"),
+    [
+        (ChartLoadPhase.CACHED, FailAction.CACHED_ERROR),
+        (ChartLoadPhase.PARTIAL, FailAction.PARTIAL_ERROR),
+    ],
+)
+def test_carried_draw_hold_survives_cached_or_partial_failure_for_explicit_release(
+    phase: ChartLoadPhase,
+    expected_action: FailAction,
+) -> None:
+    state, req, series = _reach_phase(phase)
+    assert req is not None
+    state.go_to_date_requested(date(2026, 5, 1), 1_777_642_200_000, carried=True)
+    assert state.hold_carried_draw(earliest_session=date(2026, 6, 1)) is True
+
+    assert state.failed(
+        req, symbol=req.symbol, timeframe=req.timeframe, connection=req.connection,
+    ) is expected_action
+    assert state.draw_held is True
+    assert state.interactive_series is None
+    assert state.hold_carried_draw(earliest_session=date(2026, 6, 1)) is False
+    assert state.release_draw_hold() is True
+    assert state.draw_held is False
+    assert state.interactive_series is series
+
+
+def test_clear_go_to_date_keeps_draw_hold_for_explicit_release() -> None:
+    state, _req, series = _reach_phase(ChartLoadPhase.SETTLED)
+    state.go_to_date_requested(date(2026, 5, 1), 1_777_642_200_000, carried=True)
+    assert state.hold_carried_draw(earliest_session=date(2026, 6, 1)) is True
+
+    state.clear_go_to_date()
+    assert state.go_to_date_target is None
+    assert state.draw_held is True
+    assert state.interactive_series is None
+
+    assert state.release_draw_hold() is True
+    assert state.draw_held is False
+    assert state.interactive_series is series

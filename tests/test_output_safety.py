@@ -775,7 +775,7 @@ def test_fatal_exit_keeps_committed_data_and_written_load_timing(
             from datetime import UTC, datetime
             from pathlib import Path
 
-            from PyQt6.QtCore import QTimer
+            from PyQt6.QtCore import QObject, QTimer, pyqtSignal
 
             import app.controller
             from app.load_timing import LoadTimingLog
@@ -784,8 +784,11 @@ def test_fatal_exit_keeps_committed_data_and_written_load_timing(
             from data.provider.registry import ProviderRegistry
 
 
-            class FatalDuringLoad:
+            class FatalDuringLoad(QObject):
+                close_finalized = pyqtSignal()
+
                 def __init__(self, db_path: str, provider_connection_id: str | None, *, provider_registry: ProviderRegistry) -> None:
+                    super().__init__()
                     self._cache = Cache(db_path, registry=provider_registry)
                     self._cache.put_bars("yfinance", "TEST", Timeframe.DAILY, [
                         Bar(datetime(2026, 11, day, tzinfo=UTC), 10.0, 11.0, 9.0, 10.5, 1000)

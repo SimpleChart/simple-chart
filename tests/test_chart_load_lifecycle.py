@@ -10,9 +10,10 @@ import pytest
 
 import app.chart_workers as chart_workers_module
 import app.controller as controller_module
+from app.chart_load_state import ChartLoadPhase
 from app.chart_workers import FetchWorker as _FetchWorker
 from app.controller import MainWindow
-from data import bar_sync
+from data import bar_sync, history_policy
 from data.provider.spec import CredentialField
 from data.provider.registry import ProviderRegistry
 from data.aggregator import Aggregator
@@ -271,8 +272,9 @@ def test_finished_task_promotes_latest_pending_request(
     connection = window._selected_route.connection
     request = window._make_chart_load_request("NVDA", Timeframe.DAILY, connection)
     tasks = cast(dict[int, Any], window._chart_load_tasks)
-    tasks[1] = _finished_task_stub(request)
-    tasks[2] = _finished_task_stub(request)
+    max_tasks = controller_module._MAX_ACTIVE_CHART_LOADS
+    for slot in range(1, max_tasks + 1):
+        tasks[slot] = _finished_task_stub(request)
     window._load_state.requested(request)
     started: list[Any] = []
     monkeypatch.setattr(window, "_start_chart_load", started.append)
@@ -284,7 +286,8 @@ def test_finished_task_promotes_latest_pending_request(
 
     assert started == [request]
     assert window._load_state.pending_request is None
-    window._on_chart_thread_finished(2)
+    for slot in range(2, max_tasks + 1):
+        window._on_chart_thread_finished(slot)
     assert started == [request]
     assert tasks == {}
 
@@ -299,8 +302,8 @@ def test_finished_task_preserves_active_debounce_window(
     tasks = cast(dict[int, Any], window._chart_load_tasks)
     connection = window._selected_route.connection
     old_request = window._make_chart_load_request("XLE", Timeframe.DAILY, connection)
-    tasks[1] = _finished_task_stub(old_request)
-    tasks[2] = _finished_task_stub(old_request)
+    for slot in range(1, controller_module._MAX_ACTIVE_CHART_LOADS + 1):
+        tasks[slot] = _finished_task_stub(old_request)
     started: list[Any] = []
     monkeypatch.setattr(window, "_start_chart_load", started.append)
 
@@ -1494,3 +1497,330 @@ def test_real_alpaca_factory_and_cache_support_two_chart_workers(
     assert len(fetch_thread_ids) == 2
     assert len(set(fetch_thread_ids)) == 2
     assert main_thread_id not in fetch_thread_ids
+
+
+def test_two_cancelled_blocked_loads_allow_new_cached_click_to_dispatch_and_draw(
+    provider_registry: ProviderRegistry,
+    qtbot: Any,
+    tmp_path: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    window, _ = _window(provider_registry, qtbot, tmp_path, monkeypatch)
+    connection = window._selected_route.connection
+    now = datetime(2026, 11, 4, 15, 0, tzinfo=UTC)
+
+    class FixedDateTime(datetime):
+        @classmethod
+        def now(cls, tz: Any = None) -> "FixedDateTime":
+            return cls(2026, 11, 4, 15, 0, tzinfo=tz or UTC)
+
+    monkeypatch.setattr(controller_module, "datetime", FixedDateTime)
+    monkeypatch.setattr(chart_workers_module, "datetime", FixedDateTime)
+    bars = [
+        Bar(now - timedelta(days=offset), 100.0, 101.0, 99.0, 100.5, 1_000)
+        for offset in range(10, 0, -1)
+    ]
+    blocked_symbols = {"XLE", "TSLA"}
+    started_blocked: set[str] = set()
+    started_lock = threading.Lock()
+    two_blocked = threading.Event()
+    nvda_entered = threading.Event()
+    release_all = threading.Event()
+
+    class BlockingProvider(DataProvider):
+        def fetch_bars(
+            self,
+            symbol: str,
+            timeframe: Timeframe,
+            start: datetime,
+            end: datetime,
+        ) -> list[Bar]:
+            if symbol in blocked_symbols:
+                with started_lock:
+                    started_blocked.add(symbol)
+                    if started_blocked == blocked_symbols:
+                        two_blocked.set()
+            elif symbol == "NVDA":
+                nvda_entered.set()
+            if not release_all.wait(timeout=3.0):
+                raise RuntimeError("provider was not released")
+            return list(bars)
+
+        def fetch_snapshots(self, _symbols: list[str]) -> dict[str, MarketSnapshot]:
+            return {}
+
+        def fetch_level1(self, symbol: str) -> Level1Quote | None:
+            return None
+
+        def native_timeframes(self) -> list[Timeframe]:
+            return [Timeframe.DAILY]
+
+    provider = BlockingProvider()
+    _set_route_provider(window, provider)
+    aggregator = window._selected_route.aggregator
+    history_end = history_policy.history_end(Timeframe.DAILY, aggregator, now)
+    history_start = history_policy.history_start(
+        Timeframe.DAILY, aggregator, history_end, aggregator.trading_hours("NVDA"),
+    )
+    window._cache.put_bars(connection.cache_namespace, "NVDA", Timeframe.DAILY, bars)
+    window._cache.replace_bar_fetch_coverage(
+        connection.cache_namespace,
+        "NVDA",
+        Timeframe.DAILY,
+        int(history_start.timestamp() * 1000),
+        int(history_end.timestamp() * 1000),
+    )
+
+    try:
+        for symbol in ("XLE", "TSLA"):
+            req = window._make_chart_load_request(symbol, Timeframe.DAILY, connection)
+            window._start_chart_load(req)
+        qtbot.waitUntil(two_blocked.is_set, timeout=1500)
+
+        window._state.timeframe = Timeframe.DAILY
+        window._chart_load_timer.setInterval(0)
+        window._on_symbol_changed("NVDA")
+
+        # Both earlier loads are still blocked and cancelled, yet NVDA dispatches
+        # immediately and draws its cached bars while its own network refresh blocks.
+        qtbot.waitUntil(
+            lambda: window._load_state.phase is ChartLoadPhase.CACHED
+            and window._current_series is not None
+            and window._current_series.symbol == "NVDA",
+            timeout=1500,
+        )
+        qtbot.waitUntil(nvda_entered.is_set, timeout=1500)
+        assert len(window._chart_load_tasks) == 3
+    finally:
+        release_all.set()
+        qtbot.waitUntil(lambda: not window._chart_load_tasks, timeout=2000)
+
+
+def test_ninth_chart_load_waits_until_an_active_slot_finishes(
+    provider_registry: ProviderRegistry,
+    qtbot: Any,
+    tmp_path: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    window, production_load = _window(provider_registry, qtbot, tmp_path, monkeypatch)
+    connection = window._selected_route.connection
+    max_slots = controller_module._MAX_ACTIVE_CHART_LOADS
+    assert max_slots == 8
+    gates = {f"SYM{i}": threading.Event() for i in range(max_slots)}
+    started: set[str] = set()
+    started_lock = threading.Lock()
+    all_eight_started = threading.Event()
+    ninth_started = threading.Event()
+
+    class GatedProvider(DataProvider):
+        def fetch_bars(
+            self,
+            symbol: str,
+            timeframe: Timeframe,
+            start: datetime,
+            end: datetime,
+        ) -> list[Bar]:
+            if symbol in gates:
+                with started_lock:
+                    started.add(symbol)
+                    if len(started) == max_slots:
+                        all_eight_started.set()
+                assert gates[symbol].wait(timeout=3.0)
+            elif symbol == "NINTH":
+                ninth_started.set()
+            return [Bar(start, 10.0, 11.0, 9.0, 10.5, 100)]
+
+        def fetch_snapshots(self, _symbols: list[str]) -> dict[str, MarketSnapshot]:
+            return {}
+
+        def fetch_level1(self, symbol: str) -> Level1Quote | None:
+            return None
+
+        def native_timeframes(self) -> list[Timeframe]:
+            return [Timeframe.DAILY]
+
+    _set_route_provider(window, GatedProvider())
+    try:
+        for symbol in gates:
+            req = window._make_chart_load_request(symbol, Timeframe.DAILY, connection)
+            window._start_chart_load(req)
+        qtbot.waitUntil(all_eight_started.is_set, timeout=2000)
+        assert len(window._chart_load_tasks) == max_slots
+
+        window._state.symbol = "NINTH"
+        window._state.timeframe = Timeframe.DAILY
+        window._chart_load_timer.setInterval(0)
+        production_load(window)
+        qtbot.waitUntil(lambda: not window._chart_load_timer.isActive(), timeout=500)
+
+        assert window._load_state.pending_request is not None
+        assert window._load_state.pending_request.symbol == "NINTH"
+        assert not ninth_started.is_set()
+        assert len(window._chart_load_tasks) == max_slots
+
+        gates["SYM0"].set()
+        qtbot.waitUntil(ninth_started.is_set, timeout=1500)
+        assert window._load_state.pending_request is None
+    finally:
+        for gate in gates.values():
+            gate.set()
+        qtbot.waitUntil(lambda: not window._chart_load_tasks, timeout=2000)
+
+
+def test_cancelled_same_symbol_worker_does_not_reset_bars_or_rewrite_coverage(
+    tmp_path: Any,
+) -> None:
+    namespace = "test-provider"
+    symbol = "NVDA"
+    base_day = datetime(2026, 11, 2, 14, 30, tzinfo=UTC)
+    now = datetime(2026, 11, 6, 21, 0, tzinfo=UTC)
+    existing_daily = [
+        Bar(base_day + timedelta(days=i), 100.0, 102.0, 98.0, 100.0, 1_000)
+        for i in range(4)
+    ]
+    split_daily = [
+        Bar(base_day + timedelta(days=i), 50.0, 51.0, 49.0, 50.0, 2_000)
+        for i in range(4)
+    ]
+    cov_start_ms = int(base_day.timestamp() * 1000)
+    cov_end_ms = int(datetime(2026, 11, 6, 5, 0, tzinfo=UTC).timestamp() * 1000)
+
+    # 1. Cancelled during tail refresh when provider returns a split: must not reset bars.
+    basis_cancel = threading.Event()
+
+    class SplitOnCancelProvider(DataProvider):
+        def fetch_bars(
+            self,
+            symbol: str,
+            timeframe: Timeframe,
+            start: datetime,
+            end: datetime,
+        ) -> list[Bar]:
+            basis_cancel.set()
+            return list(split_daily)
+
+        def native_timeframes(self) -> list[Timeframe]:
+            return [Timeframe.DAILY, Timeframe.WEEKLY, Timeframe.MIN5]
+
+    with Cache(str(tmp_path / "cancel-writes.db"), registry=startup_registry()) as cache:
+        cache.put_bars(namespace, symbol, Timeframe.DAILY, existing_daily)
+        cache.replace_bar_fetch_coverage(
+            namespace, symbol, Timeframe.DAILY, cov_start_ms, cov_end_ms,
+        )
+        agg = Aggregator(SplitOnCancelProvider())
+        with pytest.raises(bar_sync.SyncCancelled):
+            bar_sync.fetch_and_cache_bars(
+                agg,
+                cache,
+                namespace,
+                symbol,
+                Timeframe.DAILY,
+                base_day,
+                now,
+                cancellation_event=basis_cancel,
+            )
+        assert cache.get_bars(
+            namespace, symbol, Timeframe.DAILY, 0, int(now.timestamp() * 1000),
+        ) == existing_daily
+        assert cache.get_bar_fetch_coverage(namespace, symbol, Timeframe.DAILY) == (
+            cov_start_ms,
+            cov_end_ms,
+        )
+
+        # 2. Cancelled during single-range replace_coverage write: coverage untouched.
+        replace_cancel = threading.Event()
+        newer_cov = (cov_start_ms, int(now.timestamp() * 1000))
+        cache.replace_bar_fetch_coverage(
+            namespace, symbol, Timeframe.MIN5, newer_cov[0], newer_cov[1],
+        )
+
+        class ReplaceCancelProvider(DataProvider):
+            def fetch_bars(
+                self,
+                symbol: str,
+                timeframe: Timeframe,
+                start: datetime,
+                end: datetime,
+            ) -> list[Bar]:
+                replace_cancel.set()
+                return [Bar(start, 10.0, 11.0, 9.0, 10.5, 100)]
+
+            def native_timeframes(self) -> list[Timeframe]:
+                return [Timeframe.MIN5]
+
+        with pytest.raises(bar_sync.SyncCancelled):
+            bar_sync.fetch_bar_range(
+                Aggregator(ReplaceCancelProvider()),
+                cache,
+                namespace,
+                symbol,
+                Timeframe.MIN5,
+                now - timedelta(days=1),
+                now,
+                replace_coverage=True,
+                cancellation_event=replace_cancel,
+            )
+        assert cache.get_bar_fetch_coverage(namespace, symbol, Timeframe.MIN5) == newer_cov
+
+        # 3. Cancelled before rewind_symbol_history on non-Monday weekly bars: bars kept.
+        tuesday_bar = Bar(datetime(2026, 11, 3, 5, 0, tzinfo=UTC), 10.0, 11.0, 9.0, 10.5, 100)
+        cache.put_bars(namespace, symbol, Timeframe.WEEKLY, [tuesday_bar])
+        rewind_cancel = threading.Event()
+        original_timestamps = cache.bar_timestamps
+
+        def timestamps_then_cancel(*args: Any, **kwargs: Any) -> list[int]:
+            result = original_timestamps(*args, **kwargs)
+            rewind_cancel.set()
+            return result
+
+        cache.bar_timestamps = timestamps_then_cancel  # type: ignore[method-assign]
+        try:
+            with pytest.raises(bar_sync.SyncCancelled):
+                bar_sync.fetch_and_cache_bars(
+                    agg,
+                    cache,
+                    namespace,
+                    symbol,
+                    Timeframe.WEEKLY,
+                    base_day,
+                    now,
+                    cancellation_event=rewind_cancel,
+                )
+        finally:
+            cache.bar_timestamps = original_timestamps  # type: ignore[method-assign]
+        assert cache.get_bars(
+            namespace, symbol, Timeframe.WEEKLY, 0, int(now.timestamp() * 1000),
+        ) == [tuesday_bar]
+
+        # 4. Cancelled before materialize_older_cached_history / materialize_synthesized_history.
+        synth_cancel = threading.Event()
+        synth_cancel.set()
+        synth_start = datetime(2026, 11, 4, 14, 30, tzinfo=UTC)
+        synth_bar = Bar(synth_start, 20.0, 21.0, 19.0, 20.5, 500)
+        synth_cov = (int(synth_start.timestamp() * 1000), int(now.timestamp() * 1000))
+        cache.put_bars(namespace, symbol, Timeframe.MIN65, [synth_bar])
+        cache.replace_bar_fetch_coverage(
+            namespace, symbol, Timeframe.MIN65, synth_cov[0], synth_cov[1],
+        )
+        with pytest.raises(bar_sync.SyncCancelled):
+            bar_sync.materialize_older_cached_history(
+                agg,
+                cache,
+                namespace,
+                symbol,
+                Timeframe.MIN65,
+                synth_start,
+                now,
+                cancellation_event=synth_cancel,
+            )
+        with pytest.raises(bar_sync.SyncCancelled):
+            bar_sync.materialize_synthesized_history(
+                agg,
+                cache,
+                namespace,
+                symbol,
+                Timeframe.MIN65,
+                cov_start_ms,
+                cancellation_event=synth_cancel,
+            )
+        assert cache.get_bar_fetch_coverage(namespace, symbol, Timeframe.MIN65) == synth_cov

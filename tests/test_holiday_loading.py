@@ -370,7 +370,7 @@ def _assert_loads_complete_cleanly(
         assert errors == [] and warnings == []
         assert len(delivered) == 1
         assert _bar_tuples(delivered[0].bars) == expected_bars
-        assert window._current_series is delivered[0]
+        assert window._current_series == delivered[0]
         assert window._load_state.displayed_history_complete
         plot_manager = window._chart.plot_manager
         assert plot_manager._candle_plot is not None

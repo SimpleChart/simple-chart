@@ -298,6 +298,42 @@ def test_background_history_error_status_bar_is_shielded(
 
 
 @pytest.mark.parametrize(
+    "label", sorted(_SITE_SOURCES),
+)
+def test_cached_refresh_error_status_bar_is_shielded(
+    provider_registry: ProviderRegistry,
+    qtbot: Any,
+    tmp_path: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    error_server: LocalErrorServer,
+    label: str,
+) -> None:
+    window = _window(provider_registry, qtbot, tmp_path, monkeypatch)
+    shown = capture_message_dialogs(monkeypatch)
+    exc = _real_error(error_server, label)
+    request = _current_request(window, Timeframe.MIN5)
+    window._on_chart_cached_ready(request, _series(300))
+    worker = _FetchWorker(
+        window._db_path,
+        provider_registry.aggregator(request.connection, _FailingProvider(exc)),
+        request,
+        registry=provider_registry,
+    )
+    worker.error.connect(window._on_chart_fetch_error)
+    _capture_logs(caplog)
+
+    worker.run()
+
+    expected = _expected(label, "Loading XBI 5m history")
+    assert shown == []
+    assert _status_text(window) == (
+        f"XBI 5m: showing cached bars. The refresh failed: {expected}"
+    )
+    _assert_shielded([widget_text(window)], exc, caplog)
+
+
+@pytest.mark.parametrize(
     "label", ["alpaca_invalid_header", "alpaca_http_client_invalid_header"],
 )
 def test_quote_error_status_bar_is_shielded(
