@@ -45,7 +45,6 @@ VOLUME_DOWN      = "#ff3d3d66"   # CANDLE_DOWN at ~40% opacity
 
 LAST_PRICE_LINE_ALPHA = "80"   # 50% opacity
 LAST_PRICE_TAG_ALPHA  = "b3"   # 70% opacity
-LAST_PRICE_TAG_TEXT   = "#ffffff"
 
 
 # ------------------------------------------------------------------
@@ -70,6 +69,7 @@ class ChartColors:
     overlay_border:      str   = "#c8d0d4"
     overlay_track:       str   = "#eeeeee"
     overlay_accent:      str   = "#0b5cad"
+    last_price_text:     str   = "#ffffff"
 
 
 # ------------------------------------------------------------------

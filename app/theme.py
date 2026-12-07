@@ -13,6 +13,12 @@ from PyQt6.QtWidgets import QApplication
 
 _COLOR = re.compile(r"#[0-9a-f]{6}(?:[0-9a-f]{2})?")
 _KEY = re.compile(r"[a-z][a-z0-9_]*")
+_ALPHA_COLOR_KEYS = {"grid", "crosshair", "candle_up", "candle_down", "volume_up", "volume_down"}
+_ALPHA_VARIABLE_KEYS = _ALPHA_COLOR_KEYS | {
+    f"{key}_{suffix}"
+    for key in _ALPHA_COLOR_KEYS
+    for suffix in ("lighten_1", "lighten_2", "lighten_3", "darken_1", "darken_2", "darken_3", "text")
+}
 _STEP = 0.075
 _BUILTIN_DIR = Path(__file__).parent / "themes"
 
@@ -22,6 +28,7 @@ class Theme:
     name: str
     dark: bool
     colors: dict[str, str]
+    uses_platform_style: bool = False
 
 
 @dataclass(frozen=True)
@@ -43,11 +50,16 @@ def _table(raw: dict[str, Any], section: str) -> dict[str, str]:
     table = raw.get(section, {})
     if not isinstance(table, dict):
         raise ValueError(f"[{section}] must be a table")
+    alpha_keys = _ALPHA_COLOR_KEYS if section == "colors" else _ALPHA_VARIABLE_KEYS
     out: dict[str, str] = {}
     for key, value in table.items():
         if not _KEY.fullmatch(key):
             raise ValueError(f"[{section}] invalid key {key!r}")
-        out[key] = _color(value, f"{section}.{key}")
+        where = f"{section}.{key}"
+        color = _color(value, where)
+        if len(color) == 9 and key not in alpha_keys:
+            raise ValueError(f"{where}: alpha is not allowed")
+        out[key] = color
     return out
 
 
@@ -82,6 +94,13 @@ def _hex(r: float, g: float, b: float) -> str:
     return "#" + "".join(f"{round(c * 255):02x}" for c in (r, g, b))
 
 
+def composite_color(foreground: str, background: str, alpha: float) -> str:
+    return _hex(*(
+        alpha * f + (1 - alpha) * b
+        for f, b in zip(_rgb(foreground), _rgb(background), strict=True)
+    ))
+
+
 def _luminance(color: str) -> float:
     r, g, b = (c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in _rgb(color))
     return 0.2126 * r + 0.7152 * g + 0.0722 * b
@@ -93,7 +112,7 @@ def contrast_text(color: str) -> str:
     return "#ffffff" if 1.05 / (lum + 0.05) > (lum + 0.05) / 0.05 else "#000000"
 
 
-def _resolve(spec: _Spec) -> Theme:
+def _resolve(spec: _Spec, *, uses_platform_style: bool = False) -> Theme:
     colors = dict(spec.base)
     for key, value in spec.base.items():
         h, lightness, s = colorsys.rgb_to_hls(*_rgb(value))
@@ -110,7 +129,7 @@ def _resolve(spec: _Spec) -> Theme:
         if key not in colors:
             raise ValueError(f"unknown variable {key!r}")
         colors[key] = value
-    return Theme(spec.name, spec.dark, colors)
+    return Theme(spec.name, spec.dark, colors, uses_platform_style=uses_platform_style)
 
 
 def _builtin_specs() -> dict[str, _Spec]:
@@ -121,28 +140,38 @@ def _builtin_specs() -> dict[str, _Spec]:
     return specs
 
 
-def load_themes(user_dir: Path) -> tuple[dict[str, Theme], list[str]]:
-    """Return themes by display name (built-ins first) and notices for skipped user files."""
+def load_themes(user_dir: Path, *, project_dir: Path | None = None) -> tuple[dict[str, Theme], list[str]]:
+    """Return themes by display name and notices for skipped files."""
     specs = _builtin_specs()
-    themes = {spec.name: _resolve(spec) for spec in specs.values()}
+    themes = {
+        spec.name.casefold(): _resolve(spec, uses_platform_style=key == "light")
+        for key, spec in specs.items()
+    }
+    reserved = set(themes)
     notices: list[str] = []
-    for path in sorted(user_dir.glob("*.toml")):
-        try:
-            text = path.read_text(encoding="utf-8")
-            inherits = tomllib.loads(text).get("inherits", "light")
-            if isinstance(inherits, str):
-                inherits = inherits.lower()
-            if not isinstance(inherits, str) or inherits not in specs:
-                raise ValueError(f"unknown inherits {inherits!r}")
-            spec = _parse(text, specs[inherits], specs["light"])
-            if not spec.name.isprintable():
-                raise ValueError(f"invalid theme name {spec.name!r}")
-            if spec.name.lower() in {name.lower() for name in themes}:
-                raise ValueError(f"duplicate theme name {spec.name!r}")
-            themes[spec.name] = _resolve(spec)
-        except (OSError, ValueError, RecursionError) as exc:
-            notices.append(f"Theme file {path.name} skipped: {exc}")
-    return themes, notices
+    for folder in (project_dir, user_dir):
+        if folder is None:
+            continue
+        folder_themes: dict[str, Theme] = {}
+        for path in sorted(folder.glob("*.toml")):
+            try:
+                text = path.read_text(encoding="utf-8")
+                inherits = tomllib.loads(text).get("inherits", "light")
+                if isinstance(inherits, str):
+                    inherits = inherits.lower()
+                if not isinstance(inherits, str) or inherits not in specs:
+                    raise ValueError(f"unknown inherits {inherits!r}")
+                spec = _parse(text, specs[inherits], specs["light"])
+                if not spec.name.isprintable():
+                    raise ValueError(f"invalid theme name {spec.name!r}")
+                name = spec.name.casefold()
+                if name in reserved or name in folder_themes:
+                    raise ValueError(f"duplicate theme name {spec.name!r}")
+                folder_themes[name] = _resolve(spec)
+            except (OSError, ValueError, RecursionError) as exc:
+                notices.append(f"Theme file {path.name} in {folder} skipped: {exc}")
+        themes.update(folder_themes)
+    return {theme.name: theme for theme in themes.values()}, notices
 
 
 def render_stylesheet(template: str, theme: Theme) -> str:
@@ -157,7 +186,7 @@ def active_theme() -> Theme:
     """The currently active theme; Light until one is applied."""
     global _active
     if _active is None:
-        _active = _resolve(_builtin_specs()["light"])
+        _active = _resolve(_builtin_specs()["light"], uses_platform_style=True)
     return _active
 
 
@@ -206,13 +235,13 @@ def _palette(theme: Theme) -> QPalette:
 
 
 def apply_theme(app: QApplication, theme: Theme) -> None:
-    """Make theme the application's: stylesheet, and for dark themes Fusion plus a palette.
+    """Apply the theme's stylesheet and, for custom themes and Dark, Fusion and its palette.
 
-    Light keeps or restores the platform style and palette so it looks as it always has.
+    Built-in Light keeps or restores the platform style and palette.
     """
     global _active, _platform_theme
     _active = theme
-    if theme.dark:
+    if not theme.uses_platform_style:
         if _platform_theme is None:
             palette = QPalette(app.palette())
             if app.styleSheet():

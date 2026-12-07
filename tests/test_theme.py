@@ -2,6 +2,7 @@ from pathlib import Path
 
 import pytest
 
+import app.theme as theme_module
 from app.theme import Theme, load_themes, render_stylesheet
 
 
@@ -23,6 +24,18 @@ def test_light_loads() -> None:
     assert notices == []
 
 
+def test_only_builtin_light_uses_platform_style(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _write(tmp_path, 'name = "Light Child"\ninherits = "light"\n', "light-child.toml")
+    _write(tmp_path, 'name = "Dark Child"\ninherits = "dark"\n', "dark-child.toml")
+    themes, notices = _load(tmp_path)
+    assert notices == []
+    assert [name for name, theme in themes.items() if theme.uses_platform_style] == ["Light"]
+    monkeypatch.setattr(theme_module, "_active", None)
+    assert theme_module.active_theme().uses_platform_style
+
+
 def test_derived_keys_exist() -> None:
     colors = load_themes(Path("/nonexistent-theme-dir"))[0]["Light"].colors
     for suffix in ("lighten_1", "lighten_3", "darken_1", "darken_3", "text"):
@@ -38,10 +51,12 @@ def test_derivation_steps_lightness(tmp_path: Path) -> None:
 
 
 def test_derivation_keeps_alpha(tmp_path: Path) -> None:
-    _write(tmp_path, 'name = "A"\n[colors]\nprimary = "#80808040"\n')
-    colors = _load(tmp_path)[0]["A"].colors
-    assert colors["primary_lighten_2"].endswith("40")
-    assert len(colors["primary_lighten_2"]) == 9
+    _write(tmp_path, 'name = "A"\n[colors]\nvolume_up = "#80808040"\n')
+    themes, notices = _load(tmp_path)
+    assert notices == []
+    colors = themes["A"].colors
+    assert colors["volume_up"] == "#80808040"
+    assert colors["volume_up_lighten_2"] == "#a6a6a640"
 
 
 def test_lightness_clamps(tmp_path: Path) -> None:
@@ -79,16 +94,30 @@ def test_variables_override_derived(tmp_path: Path) -> None:
     assert _load(tmp_path)[0]["V"].colors["primary_darken_1"] == "#1e4fd8"
 
 
+def test_chart_variables_accept_alpha(tmp_path: Path) -> None:
+    _write(
+        tmp_path,
+        'name = "V"\n[variables]\nvolume_up = "#11223344"\nvolume_up_lighten_1 = "#22334455"\n',
+    )
+    themes, notices = _load(tmp_path)
+    assert notices == []
+    assert themes["V"].colors["volume_up"] == "#11223344"
+    assert themes["V"].colors["volume_up_lighten_1"] == "#22334455"
+
+
 @pytest.mark.parametrize(
     ("text", "reason"),
     [
         ('name = "X"\n[colors\n', ""),
         ('name = "X"\n[colors]\nprimary = "blue"\n', "#rrggbb"),
         ('name = "X"\n[colors]\nnope = "#000000"\n', "unknown color key"),
+        ('name = "X"\n[colors]\nlast_price = "#00000080"\n', "colors.last_price: alpha"),
+        ('name = "X"\n[colors]\nvolume_up_lighten_1 = "#00000080"\n', "colors.volume_up_lighten_1: alpha"),
         ('name = "X"\ninherits = "ghost"\n', "inherits"),
         ('[colors]\nprimary = "#000000"\n', "missing name"),
         ('name = "Light"\n', "duplicate"),
         ('name = "X"\n[variables]\nnope_darken_1 = "#000000"\n', "unknown variable"),
+        ('name = "X"\n[variables]\nprimary_darken_1 = "#00000080"\n', "variables.primary_darken_1: alpha"),
     ],
 )
 def test_invalid_user_theme_skipped_with_notice(tmp_path: Path, text: str, reason: str) -> None:

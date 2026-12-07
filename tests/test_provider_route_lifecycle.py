@@ -762,6 +762,7 @@ def test_main_quits_only_on_close_finalized_even_with_symbol_details_open(
 import sys
 import threading
 from datetime import UTC, datetime
+from pathlib import Path
 from PyQt6.QtCore import QTimer
 
 from data.models import Bar
@@ -789,6 +790,8 @@ def blocked_profile(self, symbol):
 YFinanceProvider.fetch_profile = blocked_profile
 
 import app.controller as controller_module
+controller_module.PROJECT_THEMES_DIR = Path.home() / "project-themes"
+controller_module.USER_THEMES_DIR = Path.home() / "user-themes"
 original_show = controller_module.MainWindow.show
 finalized_events = []
 

@@ -36,7 +36,6 @@ from chart.styles import (
     ChartColors,
     LAST_PRICE_LINE_ALPHA,
     LAST_PRICE_TAG_ALPHA,
-    LAST_PRICE_TAG_TEXT,
     LINE_WIDTH_INDICATOR,
 )
 from chart.viewport import (
@@ -373,7 +372,7 @@ class PlotManager:
 
         text_item = _RoundedTag(
             f"{close:.2f}",
-            LAST_PRICE_TAG_TEXT,
+            self._colors.last_price_text,
             self._colors.last_price + LAST_PRICE_TAG_ALPHA,
         )
         text_item.textItem.document().setDocumentMargin(_LAST_PRICE_TAG_PADDING)

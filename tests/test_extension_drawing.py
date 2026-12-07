@@ -537,7 +537,8 @@ def test_process_survives_repaint_with_output_safety_installed(tmp_path: Path) -
             patch.multiple(MainWindow, _load=noop, _select_earnings_symbol=noop,
                            _refresh_live_bars=noop, _refresh_level1=noop,
                            _refresh_watchlist_snapshots=noop),
-            patch("app.controller.USER_THEMES_DIR", Path("test-themes")),
+            patch("app.controller.PROJECT_THEMES_DIR", Path("project-themes")),
+            patch("app.controller.USER_THEMES_DIR", Path("user-themes")),
             patch("app.controller.initialize_keyring_credential_store",
                   return_value=CredentialStoreAccess(UnavailableCredentialStore("test"), False, "test")),
         ):

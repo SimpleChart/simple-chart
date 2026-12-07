@@ -5,12 +5,15 @@ broken user theme is announced instead of crashing. Uses the live-refresh
 window harness.
 """
 
+import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
 import pytest
+from PyQt6.QtCore import QRect
 from PyQt6.QtGui import QColor, QImage, QPainter, QPalette
-from PyQt6.QtWidgets import QApplication, QComboBox, QDialog, QLabel, QToolButton
+from PyQt6.QtWidgets import QApplication, QComboBox, QDialog, QLabel, QToolButton, QWidget
 
 import app.controller as controller_module
 import app.theme as theme_module
@@ -159,6 +162,144 @@ def test_a_broken_user_theme_is_announced_and_does_not_stop_startup(
     assert window._theme_names == ["Light", "Dark", "Mine"]
 
 
+@pytest.fixture
+def theme_folders(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path]:
+    project, user = tmp_path / "project-themes", tmp_path / "user-themes"
+    project.mkdir()
+    user.mkdir()
+    monkeypatch.setattr(controller_module, "PROJECT_THEMES_DIR", project)
+    monkeypatch.setattr(controller_module, "USER_THEMES_DIR", user)
+    return project, user
+
+
+def test_project_themes_path_is_independent_of_working_directory(tmp_path: Path) -> None:
+    root = Path(__file__).resolve().parents[1]
+    result = subprocess.run(
+        [
+            sys.executable, "-c",
+            "import sys\n"
+            "sys.path.insert(0, sys.argv[1])\n"
+            "from app.controller import PROJECT_THEMES_DIR\n"
+            "print(PROJECT_THEMES_DIR)",
+            str(root),
+        ],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == str(root / "themes")
+
+
+@pytest.mark.parametrize(
+    ("user_copy", "selected", "background"),
+    [
+        (None, "Slate", "#334455"),
+        ('name = "sLaTe"\n[colors]\nbackground = "#667788"\n', "sLaTe", "#667788"),
+        ('name = "sLaTe"\n[colors\n', "Slate", "#334455"),
+    ],
+    ids=["project-only", "personal-override", "malformed-override"],
+)
+def test_project_themes_reach_startup_and_settings(
+    qtbot: Any,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    theme_folders: tuple[Path, Path],
+    user_copy: str | None,
+    selected: str,
+    background: str,
+) -> None:
+    project, user = theme_folders
+    (project / "a.toml").write_text('name = "Slate"\n[colors]\nbackground = "#334455"\n', encoding="utf-8")
+    (project / "b.toml").write_text('name = "Amber"\n', encoding="utf-8")
+    (user / "a.toml").write_text(_MINE, encoding="utf-8")
+    if user_copy is not None:
+        (user / "z.toml").write_text(user_copy, encoding="utf-8")
+
+    window = _window_with_theme(qtbot, tmp_path, monkeypatch, selected)
+    assert window._chart._master.backgroundBrush().color().name() == background
+    notices = take_notices()
+    if user_copy is not None and selected == "Slate":
+        assert len(notices) == 1
+        assert str(user) in notices[0] and "z.toml" in notices[0]
+    else:
+        assert notices == []
+
+    def run(dialog: ApplicationSettingsDialog) -> int:
+        combo = dialog.findChild(QComboBox, "theme")
+        assert combo is not None
+        assert [combo.itemText(i) for i in range(combo.count())] == ["Light", "Dark", selected, "Amber", "Mine"]
+        assert combo.currentText() == selected
+        dialog.reject()
+        return dialog.result()
+
+    monkeypatch.setattr(ApplicationSettingsDialog, "exec", run)
+    window._on_application_settings()
+
+
+def test_builtin_theme_names_are_reserved_in_both_folders(
+    qtbot: Any,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    theme_folders: tuple[Path, Path],
+) -> None:
+    for folder in theme_folders:
+        (folder / "one.toml").write_text('name = "lIgHt"\n', encoding="utf-8")
+        (folder / "two.toml").write_text('name = "dArK"\n', encoding="utf-8")
+
+    window = _window_with_theme(qtbot, tmp_path, monkeypatch, None)
+
+    assert window._theme_names == ["Light", "Dark"]
+    notices = take_notices()
+    assert len(notices) == 4
+    for folder in theme_folders:
+        for filename in ("one.toml", "two.toml"):
+            assert any(str(folder) in notice and filename in notice for notice in notices)
+
+
+@pytest.mark.parametrize("source", ["project", "user"])
+def test_first_valid_theme_within_a_folder_wins(
+    qtbot: Any,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    theme_folders: tuple[Path, Path],
+    source: str,
+) -> None:
+    project, user = theme_folders
+    folder = project if source == "project" else user
+    (folder / "a.toml").write_text('name = "Mine"\n[variables]\nunknown = "#112233"\n', encoding="utf-8")
+    (folder / "b.toml").write_text(_MINE, encoding="utf-8")
+    (folder / "c.toml").write_text('name = "mINE"\n', encoding="utf-8")
+
+    window = _window_with_theme(qtbot, tmp_path, monkeypatch, "Mine")
+
+    assert window._theme_names == ["Light", "Dark", "Mine"]
+    assert window._chart._master.backgroundBrush().color().name() == "#ff00ff"
+    notices = take_notices()
+    assert len(notices) == 2
+    assert str(folder) in notices[0] and "a.toml" in notices[0] and "unknown variable" in notices[0]
+    assert str(folder) in notices[1] and "c.toml" in notices[1] and "duplicate theme name" in notices[1]
+
+
+def test_missing_project_themes_folder_is_silent(
+    qtbot: Any,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    theme_folders: tuple[Path, Path],
+) -> None:
+    _, user = theme_folders
+    monkeypatch.setattr(controller_module, "PROJECT_THEMES_DIR", tmp_path / "missing")
+    (user / "mine.toml").write_text(_MINE, encoding="utf-8")
+
+    window = _window_with_theme(qtbot, tmp_path, monkeypatch, "Mine")
+
+    assert window._theme_names == ["Light", "Dark", "Mine"]
+    assert window._chart._master.backgroundBrush().color().name() == "#ff00ff"
+    assert take_notices() == []
+
+
 def _settings_dialog(cache: Cache, names: list[str]) -> ApplicationSettingsDialog:
     return ApplicationSettingsDialog(
         cache,
@@ -250,6 +391,79 @@ def _choose_theme_in_settings(
 
     monkeypatch.setattr(ApplicationSettingsDialog, "exec", run)
     window._on_application_settings()
+
+
+def test_light_child_paints_settings_and_switching_to_light_restores_platform(
+    qtbot: Any,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app = QApplication.instance()
+    assert isinstance(app, QApplication)
+    app.setStyleSheet("")
+    platform_style = app.setStyle("Windows")
+    assert platform_style is not None and platform_style.objectName() == "windows"
+    platform_palette = QPalette(app.palette())
+    themes_dir = tmp_path / "themes"
+    themes_dir.mkdir()
+    (themes_dir / "gray.toml").write_text(
+        'name = "Gray"\ninherits = "light"\n[colors]\nbackground = "#e3e5e8"\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(controller_module, "USER_THEMES_DIR", themes_dir)
+
+    window = _window_with_theme(qtbot, tmp_path, monkeypatch, "Gray")
+    assert not theme_module.active_theme().dark
+    sheet = app.styleSheet()
+    app.setStyleSheet("")
+    style = app.style()
+    assert style is not None and style.objectName() == "fusion"
+    app.setStyleSheet(sheet)
+
+    def run(dialog: ApplicationSettingsDialog) -> int:
+        content = dialog.findChild(QWidget, "dialogContent")
+        combo = dialog.findChild(QComboBox, "theme")
+        assert content is not None and combo is not None
+        dialog.show()
+        pixel = dialog.grab(QRect(content.x() + 4, content.y() + 4, 1, 1)).toImage()
+        assert pixel.pixelColor(0, 0) == QColor("#e3e5e8")
+        assert combo.currentText() == "Gray"
+        combo.setCurrentText("Light")
+        dialog.accept()
+        return dialog.result()
+
+    monkeypatch.setattr(ApplicationSettingsDialog, "exec", run)
+    window._on_application_settings()
+    assert window._cache.get_theme() == "Light"
+    assert app.palette() == platform_palette
+    app.setStyleSheet("")
+    restored_style = app.style()
+    assert restored_style is not None and restored_style.objectName() == "windows"
+
+
+def test_last_price_tag_contrasts_with_composited_fill(
+    qtbot: Any,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    themes_dir = tmp_path / "themes"
+    themes_dir.mkdir()
+    (themes_dir / "gray.toml").write_text(
+        'name = "Gray"\ninherits = "light"\n[colors]\nlast_price = "#666666"\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(controller_module, "USER_THEMES_DIR", themes_dir)
+    window = _window_with_theme(qtbot, tmp_path, monkeypatch, "Gray")
+    _show(qtbot, window, Timeframe.DAILY)
+
+    assert active_colors()["last_price_text"] == "#ffffff"
+    manager = window._chart.plot_manager
+    label = manager._last_price_label
+    assert label is not None and label.text_item.color.name() == "#000000"
+
+    _choose_theme_in_settings(window, monkeypatch, "Dark")
+    label = manager._last_price_label
+    assert label is not None and label.text_item.color.name() == "#ffffff"
 
 
 def test_settings_theme_roundtrip_light_dark_light_restores_platform_style_and_palette(

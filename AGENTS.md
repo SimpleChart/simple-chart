@@ -204,6 +204,15 @@ All locations load automatically on next launch — no manual controller
 wiring required. The `register_extension()` call at the bottom of the
 indicator file fires on import.
 
+## Where themes live
+
+- **Built-in themes** live in `app/themes/`. Use `app/themes/light.toml` as
+  the reference for theme keys.
+- **Project themes** live in the repository's root `themes/` folder and are
+  available in development installs only. The folder is excluded from packaged installs.
+- **Personal themes** live in `~/.simplechart/themes/` and override project
+  themes with the same name, regardless of case.
+
 ## Where data providers live
 
 Project data sources are packages under `providers/` with a module-level

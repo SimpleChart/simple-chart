@@ -158,7 +158,8 @@ def _theme_state_restored(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pyt
     # style, palette, stylesheet and active theme back after every test.
     controller = sys.modules.get("app.controller")
     if controller is not None:
-        monkeypatch.setattr(controller, "USER_THEMES_DIR", tmp_path_factory.mktemp("themes"))
+        monkeypatch.setattr(controller, "PROJECT_THEMES_DIR", tmp_path_factory.mktemp("project-themes"))
+        monkeypatch.setattr(controller, "USER_THEMES_DIR", tmp_path_factory.mktemp("user-themes"))
     app = QApplication.instance()
     if isinstance(app, QApplication) and not _BASE_STYLE:
         current_style = app.style()
@@ -175,12 +176,13 @@ def _theme_state_restored(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pyt
     theme._active = active
     theme._platform_theme = platform_theme
     app = QApplication.instance()
-    # Only a dark theme changes the style and palette. A MainWindow's light
-    # stylesheet is left in place: resetting it for every test would restyle
-    # every widget earlier tests left alive, which slows the suite sharply.
-    if isinstance(app, QApplication) and palette is not None and app.palette() != palette:
-        app.setStyleSheet("")  # a stylesheet hides the base style's name
-        app.setStyle(style)
-        app.setPalette(palette)
-    if isinstance(app, QApplication) and app.styleSheet() != sheet:
-        app.setStyleSheet(sheet)
+    if isinstance(app, QApplication):
+        if style and app.styleSheet():
+            app.setStyleSheet("")  # a stylesheet hides the base style's name
+        current_style = app.style()
+        if style and current_style is not None and current_style.objectName() != style:
+            app.setStyle(style)
+        if palette is not None and app.palette() != palette:
+            app.setPalette(palette)
+        if app.styleSheet() != sheet:
+            app.setStyleSheet(sheet)

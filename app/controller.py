@@ -87,14 +87,14 @@ from app.quotes import QuoteFeed
 from app.state import State
 from app.symbol_bar import STOCK_ONLY_TIMEFRAMES, SymbolBar
 from app.symbol_details import SymbolDetails
-from app.theme import Theme, apply_theme, load_themes
+from app.theme import Theme, apply_theme, composite_color, contrast_text, load_themes
 from app.watchlist import WatchlistWidget
 from app.window_chrome import (
     MainWindowTitleBar,
     WindowResizeController,
     is_wayland_platform,
 )
-from chart.styles import ChartColors
+from chart.styles import LAST_PRICE_TAG_ALPHA, ChartColors
 from chart.window import ChartWidget
 from data import bar_sync, history_policy
 from data.cache import Cache
@@ -117,6 +117,7 @@ from data.trading_hours import TradingHours
 from simplechart.api import MarkerRender, series_arrays
 from simplechart.extensions._guard import is_disabled, queue_notice
 
+PROJECT_THEMES_DIR = Path(__file__).resolve().parent.parent / "themes"
 USER_THEMES_DIR = Path.home() / ".simplechart" / "themes"
 
 # Default initial extension set loaded on every newly opened symbol.
@@ -196,6 +197,8 @@ def _chart_colors(theme: Theme) -> ChartColors:
     c = theme.colors
     # Grid lines use the axis color; the theme's grid supplies their alpha.
     grid_alpha = int(c["grid"][7:9] or "ff", 16)
+    tag_alpha = int(LAST_PRICE_TAG_ALPHA, 16) / 255
+    tag_fill = composite_color(c["last_price"], c["background"], tag_alpha)
     return ChartColors(
         background=c["background"],
         foreground=c["foreground"],
@@ -208,6 +211,7 @@ def _chart_colors(theme: Theme) -> ChartColors:
         volume_down=c["volume_down"],
         legend_hidden=c["text_disabled"],
         last_price=c["last_price"],
+        last_price_text=contrast_text(tag_fill),
         overlay_background=c["panel"],
         overlay_border=c["panel_border"],
         overlay_track=c["raised"],
@@ -554,7 +558,7 @@ class MainWindow(QMainWindow):
             status_bar.clearMessage()
 
     def _start_theme(self) -> Theme:
-        themes, notices = load_themes(USER_THEMES_DIR)
+        themes, notices = load_themes(USER_THEMES_DIR, project_dir=PROJECT_THEMES_DIR)
         saved = self._cache.get_theme()
         theme = themes.get(saved)
         if theme is None:
