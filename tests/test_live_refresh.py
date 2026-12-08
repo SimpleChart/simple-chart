@@ -144,12 +144,12 @@ def _poll(qtbot: Any, window: MainWindow, at: datetime, monkeypatch: pytest.Monk
 
 
 def _view(window: MainWindow) -> tuple[float, float]:
-    rect = window._chart.plot_manager.price_viewbox().viewRect()
+    rect = window._single_pane._chart.plot_manager.price_viewbox().viewRect()
     return float(rect.left()), float(rect.right())
 
 
 def _price_range(window: MainWindow) -> tuple[float, float]:
-    rect = window._chart.plot_manager.price_viewbox().viewRect()
+    rect = window._single_pane._chart.plot_manager.price_viewbox().viewRect()
     top, bottom = float(rect.top()), float(rect.bottom())
     return min(top, bottom), max(top, bottom)
 
@@ -172,7 +172,7 @@ def test_a_poll_adds_new_bars_and_updates_the_forming_bar_in_place(
     window, shown = _live_window(qtbot, tmp_path, monkeypatch, source)
     assert shown[-1].timestamp == _at(10, 25)
     cleared: list[bool] = []
-    monkeypatch.setattr(window._chart, "clear_all", lambda: cleared.append(True))
+    monkeypatch.setattr(window._single_pane._chart, "clear_all", lambda: cleared.append(True))
 
     bars = _poll(qtbot, window, _at(10, 41), monkeypatch)
     assert [bar.timestamp for bar in bars[-4:]] == [
@@ -251,7 +251,7 @@ def test_the_view_stays_put_when_panned_into_history(
     source: _LiveSource,
 ) -> None:
     window, shown = _live_window(qtbot, tmp_path, monkeypatch, source)
-    viewbox: Any = window._chart.plot_manager.price_viewbox()
+    viewbox: Any = window._single_pane._chart.plot_manager.price_viewbox()
     viewbox.setXRange(len(shown) - 600, len(shown) - 400, padding=0)
     before = _view(window)
 
@@ -267,7 +267,7 @@ def test_a_new_high_is_in_view_after_a_poll(
     source: _LiveSource,
 ) -> None:
     window, _shown = _live_window(qtbot, tmp_path, monkeypatch, source)
-    assert window._chart.plot_manager.price_viewbox().v_autozoom
+    assert window._single_pane._chart.plot_manager.price_viewbox().v_autozoom
     low, high = _price_range(window)
     source.forming_high = high + (high - low)
 
@@ -325,7 +325,7 @@ def test_no_poll_while_a_drag_is_active(
 ) -> None:
     window, _shown = _live_window(qtbot, tmp_path, monkeypatch, source)
     monkeypatch.setattr(
-        type(window._extension_runtime), "drag_active", property(lambda _self: True),
+        type(window._single_pane._extension_runtime), "drag_active", property(lambda _self: True),
     )
 
     _clock(monkeypatch, _at(10, 41))
@@ -342,7 +342,7 @@ def test_no_poll_while_older_history_loads(
 ) -> None:
     window, _shown = _live_window(qtbot, tmp_path, monkeypatch, source)
     source.gate = threading.Event()
-    window._on_older_history_wanted(100)
+    window._single_pane._on_older_history_wanted(100)
     tasks = dict(window._chart_load_tasks)
     assert [task.older for task in tasks.values()] == [True]
 
@@ -371,13 +371,13 @@ def test_a_poll_result_after_a_timeframe_change_is_dropped(
     window._refresh_live_bars()
     assert source.gated.wait(5)
 
-    window._state.timeframe = Timeframe.MIN15
-    window._load()
+    window._single_pane._state.timeframe = Timeframe.MIN15
+    window._single_pane._load()
     source.gate.set()
     bars = _settled(qtbot, window)
 
-    assert window._current_series is not None
-    assert window._current_series.timeframe == Timeframe.MIN15
+    assert window._single_pane._current_series is not None
+    assert window._single_pane._current_series.timeframe == Timeframe.MIN15
     assert bars[-1].timestamp == _at(10, 30)
 
 
@@ -393,9 +393,9 @@ def test_a_poll_result_is_dropped_when_the_displayed_series_was_replaced(
     window._refresh_live_bars()
     assert source.gated.wait(5)
 
-    window._reload_extensions()  # e.g. an indicator setting changed
-    assert window._current_series is not None
-    assert window._current_series.bars == shown
+    window._single_pane._reload_extensions()  # e.g. an indicator setting changed
+    assert window._single_pane._current_series is not None
+    assert window._single_pane._current_series.bars == shown
     source.gate.set()
     bars = _settled(qtbot, window)
     assert bars[-1].timestamp == _at(10, 25)
@@ -412,16 +412,16 @@ def test_a_poll_result_queued_before_a_load_is_not_drawn_on_the_new_chart(
     source: _LiveSource,
 ) -> None:
     window, shown = _live_window(qtbot, tmp_path, monkeypatch, source)
-    request = window._load_state.current_request
-    displayed = window._current_series
+    request = window._single_pane._load_state.current_request
+    displayed = window._single_pane._current_series
     assert request is not None and displayed is not None
     newer = OHLCVSeries(_SYMBOL, Timeframe.MIN5, [*shown, _bar(_at(10, 30))])
 
-    window._state.timeframe = Timeframe.MIN15
-    window._load()
-    window._on_live_refresh_done(request, displayed, newer)
+    window._single_pane._state.timeframe = Timeframe.MIN15
+    window._single_pane._load()
+    window._single_pane._on_live_refresh_done(request, displayed, newer)
 
-    assert window._current_series is displayed
+    assert window._single_pane._current_series is displayed
     assert _settled(qtbot, window)[-1].timestamp == _at(10, 15)
 
 
@@ -432,17 +432,17 @@ def test_a_reset_found_during_a_drag_waits_for_the_next_poll(
     source: _LiveSource,
 ) -> None:
     window, _shown = _live_window(qtbot, tmp_path, monkeypatch, source)
-    request = window._load_state.current_request
-    displayed = window._current_series
+    request = window._single_pane._load_state.current_request
+    displayed = window._single_pane._current_series
     assert request is not None and displayed is not None
     monkeypatch.setattr(
-        type(window._extension_runtime), "drag_active", property(lambda _self: True),
+        type(window._single_pane._extension_runtime), "drag_active", property(lambda _self: True),
     )
 
-    window._on_live_refresh_done(request, displayed, None)
+    window._single_pane._on_live_refresh_done(request, displayed, None)
 
-    assert window._load_state.current_request is request
-    assert window._load_state.pending_request is None
+    assert window._single_pane._load_state.current_request is request
+    assert window._single_pane._load_state.pending_request is None
 
 
 def test_a_new_load_is_not_held_back_by_a_running_poll(
@@ -457,8 +457,8 @@ def test_a_new_load_is_not_held_back_by_a_running_poll(
     window._refresh_live_bars()
     assert source.gated.wait(5)
 
-    window._state.timeframe = Timeframe.MIN15
-    window._load()
+    window._single_pane._state.timeframe = Timeframe.MIN15
+    window._single_pane._load()
 
     qtbot.waitUntil(
         lambda: any(
@@ -484,8 +484,8 @@ def test_no_poll_after_a_failed_load(
         controller_module, "show_warning", lambda _parent, title, _message: warnings.append(title),
     )
     source.fail = True
-    window._state.timeframe = Timeframe.MIN15
-    window._load()
+    window._single_pane._state.timeframe = Timeframe.MIN15
+    window._single_pane._load()
     _settled(qtbot, window)
     assert warnings == ["Load Error"]
     source.fail = False
@@ -511,7 +511,7 @@ def test_unchanged_bars_do_not_redraw(
 ) -> None:
     window, _shown = _live_window(qtbot, tmp_path, monkeypatch, source)
     merges: list[object] = []
-    monkeypatch.setattr(window, "_apply_history_merge", lambda *args, **kwargs: merges.append(args))
+    monkeypatch.setattr(window._single_pane, "_apply_history_merge", lambda *args, **kwargs: merges.append(args))
     calls = len(source.calls)
 
     _poll(qtbot, window, _at(10, 30), monkeypatch)
@@ -573,7 +573,7 @@ def test_a_failure_streak_is_logged_once_per_chart(
 
         _poll(qtbot, window, _at(10, 45), monkeypatch)
         source.fail = False
-        window._load()
+        window._single_pane._load()
         _settled(qtbot, window)
         source.fail = True
         _poll(qtbot, window, _at(10, 46), monkeypatch)
@@ -633,7 +633,7 @@ def test_a_basis_change_found_by_a_poll_keeps_older_history_like_a_reload(
     source.scale_before = _at(9, 30)
 
     polled = _poll(qtbot, window, _at(10, 41), monkeypatch)
-    window._load()
+    window._single_pane._load()
     reloaded = _settled(qtbot, window)
 
     # The chart shows what a reload shows: not the old-basis history.

@@ -12,6 +12,7 @@ from PyQt6.QtWidgets import QApplication
 
 import app.controller as controller
 from app.application_settings import ApplicationSettingsDialog
+from app.chart_pane import ChartPane
 from app.controller import MainWindow
 from data.models import (
     Bar, Level1Quote, MarketSnapshot, NewsArticle, SymbolMatch, SymbolProfile, Timeframe,
@@ -146,14 +147,16 @@ def routing_window(
         cache.add_to_watchlist("ACME")
         cache.set_chart_event_visibility(True, True)
     with monkeypatch.context() as startup:
-        startup.setattr(MainWindow, "_load", lambda window: None)
+        startup.setattr(ChartPane, "_load", lambda pane, *args, **kwargs: None)
         startup.setattr(MainWindow, "_refresh_watchlist_snapshots", lambda window: None)
+        startup.setattr(MainWindow, "_refresh_level1", lambda window: None)
+        startup.setattr(MainWindow, "_select_earnings_symbol", lambda window, _symbol: None)
         window = MainWindow(db_path, provider_registry=registry)
-    monkeypatch.setattr(window, "_on_fetch_error", lambda message: None)
-    monkeypatch.setattr(window, "_render", lambda series, history_complete: None)
+    monkeypatch.setattr(window._single_pane, "_on_fetch_error", lambda message: None)
+    monkeypatch.setattr(window._single_pane, "_render", lambda series, history_complete: None)
     monkeypatch.setattr(controller, "show_warning", lambda parent, title, message: None)
     window._quotes._timer.stop()
-    window._state.symbol = "ACME"
+    window._single_pane._state.symbol = "ACME"
     try:
         yield window, providers
     finally:
@@ -206,7 +209,7 @@ def test_capabilities_route_each_production_request_and_attribute_details(
     atlas = providers["atlas"]
     fallback = providers[YAHOO.name]
     _activate(window, "atlas", qtbot)
-    qtbot.waitUntil(lambda: window._load_state.pending_request is None and not window._chart_load_tasks)
+    qtbot.waitUntil(lambda: window._single_pane._load_state.pending_request is None and not window._chart_load_tasks)
     window._open_symbol_details()
     search_results: list[tuple[SymbolMatch, ...]] = []
     window._symbol_bar.search.results.connect(search_results.append)
@@ -228,7 +231,7 @@ def test_capabilities_route_each_production_request_and_attribute_details(
     assert search_results[-1] == (SymbolMatch("ACME", "Yahoo", "Exchange"),)
 
     _activate(window, "profileonly", qtbot)
-    qtbot.waitUntil(lambda: window._load_state.pending_request is None and not window._data_workers_busy())
+    qtbot.waitUntil(lambda: window._single_pane._load_state.pending_request is None and not window._data_workers_busy())
     assert "Profile Only Data" in dialog._profile.toPlainText()
     assert "Yahoo Finance" in dialog._tabs.tabToolTip(dialog._tabs.indexOf(dialog._news))
     assert (Capability.NEWS, "ACME") not in providers["profileonly"].calls

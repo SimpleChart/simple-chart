@@ -11,6 +11,7 @@ from PyQt6.QtWidgets import QDialog, QPushButton, QSizeGrip
 import app.controller as controller_module
 from app.application_settings import ApplicationSettingsDialog, ConnectionDialog
 from app.bar_comparison import BarComparisonService
+from app.chart_pane import ChartPane
 from app.controller import MainWindow
 from app.provider_session import build_startup_routes as _build_startup_routes
 from data.provider.base import DataProvider
@@ -85,7 +86,7 @@ def test_main_window_preflights_once_and_passes_result_to_settings(
         preflight_calls += 1
         return access
 
-    def skip_load(window: MainWindow) -> None:
+    def skip_load(pane: ChartPane, *args: object, **kwargs: object) -> None:
         pass
 
     def skip_snapshots(window: MainWindow) -> None:
@@ -130,12 +131,13 @@ def test_main_window_preflights_once_and_passes_result_to_settings(
         "initialize_keyring_credential_store",
         initialize_store,
     )
-    monkeypatch.setattr(MainWindow, "_load", skip_load)
+    monkeypatch.setattr(ChartPane, "_load", skip_load)
     monkeypatch.setattr(
         MainWindow,
         "_refresh_watchlist_snapshots",
         skip_snapshots,
     )
+    monkeypatch.setattr(MainWindow, "_refresh_level1", skip_snapshots)
     monkeypatch.setattr(
         controller_module,
         "ApplicationSettingsDialog",
@@ -169,7 +171,7 @@ def test_main_window_opens_resizable_application_settings(
 ) -> None:
     dialogs: list[ApplicationSettingsDialog] = []
 
-    def skip_load(window: MainWindow) -> None:
+    def skip_load(pane: ChartPane, *args: object, **kwargs: object) -> None:
         pass
 
     def skip_snapshots(window: MainWindow) -> None:
@@ -182,12 +184,13 @@ def test_main_window_opens_resizable_application_settings(
         dialog.reject()
         return QDialog.DialogCode.Rejected
 
-    monkeypatch.setattr(MainWindow, "_load", skip_load)
+    monkeypatch.setattr(ChartPane, "_load", skip_load)
     monkeypatch.setattr(
         MainWindow,
         "_refresh_watchlist_snapshots",
         skip_snapshots,
     )
+    monkeypatch.setattr(MainWindow, "_refresh_level1", skip_snapshots)
     monkeypatch.setattr(
         ApplicationSettingsDialog,
         "exec",
@@ -229,14 +232,15 @@ def test_settings_bar_change_reloads_chart_when_dialog_is_cancelled(
         def configured_connections(self) -> frozenset[str]:
             return frozenset()
 
-    monkeypatch.setattr(MainWindow, "_load", lambda window: None)
+    monkeypatch.setattr(ChartPane, "_load", lambda pane, *args, **kwargs: None)
     monkeypatch.setattr(
         MainWindow,
         "_refresh_watchlist_snapshots",
         lambda window: None,
     )
+    monkeypatch.setattr(MainWindow, "_refresh_level1", lambda window: None)
     monkeypatch.setattr(
-        MainWindow,
+        ChartPane,
         "_reload_extensions",
         lambda window, *, draw_bars=True, preserve_view=True: reload_calls.append(
             (draw_bars, preserve_view)
@@ -268,38 +272,39 @@ def test_extension_only_reload_reuses_existing_correction_notice(
         Timeframe.DAILY,
         [Bar(timestamp, 100.0, 110.0, 90.0, 100.0, 1_000)],
     )
-    monkeypatch.setattr(MainWindow, "_load", lambda window: None)
+    monkeypatch.setattr(ChartPane, "_load", lambda pane, *args, **kwargs: None)
     monkeypatch.setattr(
         MainWindow,
         "_refresh_watchlist_snapshots",
         lambda window: None,
     )
+    monkeypatch.setattr(MainWindow, "_refresh_level1", lambda window: None)
     monkeypatch.setattr(
-        MainWindow,
+        ChartPane,
         "_update_bar_correction_notice",
         lambda window, current: notice_calls.append(current),
     )
 
     window = MainWindow(str(tmp_path / "test.db"), provider_registry=provider_registry)
     qtbot.addWidget(window)
-    window._load_state.replace_displayed_series(series)
+    window._single_pane._load_state.replace_displayed_series(series)
     monkeypatch.setattr(
-        window._extension_runtime,
+        window._single_pane._extension_runtime,
         "render_all",
         lambda current, history_complete=True: [],
     )
     monkeypatch.setattr(
-        window._extensions,
+        window._single_pane._extensions,
         "remove_stale_renders",
         lambda render_passes: None,
     )
     monkeypatch.setattr(
-        window._chart.plot_manager,
+        window._single_pane._chart.plot_manager,
         "refresh",
         lambda *, preserve_view: None,
     )
 
-    window._reload_extensions(draw_bars=False)
+    window._single_pane._reload_extensions(draw_bars=False)
 
     assert notice_calls == []
 
@@ -310,14 +315,14 @@ def test_fetch_completion_surfaces_conflicted_bar_correction_notice(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(MainWindow, "_load", lambda window: None)
+    monkeypatch.setattr(ChartPane, "_load", lambda pane, *args, **kwargs: None)
     monkeypatch.setattr(
         MainWindow,
         "_refresh_watchlist_snapshots",
         lambda window: None,
     )
     monkeypatch.setattr(MainWindow, "_refresh_level1", lambda window: None)
-    monkeypatch.setattr(MainWindow, "_render", lambda window, series, history_complete=True: None)
+    monkeypatch.setattr(ChartPane, "_render", lambda window, series, history_complete=True: None)
 
     window = MainWindow(str(tmp_path / "test.db"), provider_registry=provider_registry)
     qtbot.addWidget(window)
@@ -352,7 +357,7 @@ def test_fetch_completion_surfaces_conflicted_bar_correction_notice(
         int(timestamp.timestamp() * 1000),
     )
 
-    window._on_fetch_done(OHLCVSeries("SPY", Timeframe.DAILY, bars))
+    window._single_pane._on_fetch_done(OHLCVSeries("SPY", Timeframe.DAILY, bars))
 
     status_bar = window.statusBar()
     assert status_bar is not None
@@ -366,7 +371,7 @@ def test_fetch_completion_surfaces_conflicted_bar_correction_notice(
         Timeframe.DAILY,
         timestamp,
     )
-    window._on_fetch_done(
+    window._single_pane._on_fetch_done(
         OHLCVSeries(
             "SPY",
             Timeframe.DAILY,
@@ -482,7 +487,7 @@ def _alpaca_active_window(
         "initialize_keyring_credential_store",
         lambda *, registry: CredentialStoreAccess(store, True, None),
     )
-    monkeypatch.setattr(MainWindow, "_load", lambda window: None)
+    monkeypatch.setattr(ChartPane, "_load", lambda pane, *args, **kwargs: None)
     monkeypatch.setattr(MainWindow, "_refresh_watchlist_snapshots", lambda window: None)
     monkeypatch.setattr(MainWindow, "_refresh_level1", lambda window: None)
     monkeypatch.setattr(

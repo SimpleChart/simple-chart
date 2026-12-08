@@ -7,6 +7,7 @@ and live-refresh lifecycle.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from enum import Enum
@@ -92,9 +93,13 @@ class GoToDateTarget:
 class ChartLoadState:
     """Single source of truth for the chart-load lifecycle."""
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        next_generation: Callable[[], int] | None = None,
+    ) -> None:
         self._phase = ChartLoadPhase.IDLE
         self._generation = 0
+        self._next_generation = next_generation
         self._current_request: ChartLoadRequest | None = None
         self._pending_request: ChartLoadRequest | None = None
         self._displayed_series: OHLCVSeries | None = None
@@ -431,8 +436,13 @@ class ChartLoadState:
     # ------------------------------------------------------------------
 
     def next_generation(self) -> int:
-        self._generation += 1
-        return self._generation
+        if self._next_generation is None:
+            self._generation += 1
+            return self._generation
+        generation = self._next_generation()
+        if generation > self._generation:
+            self._generation = generation
+        return generation
 
     def requested(self, request: ChartLoadRequest) -> bool:
         if self._stopping:

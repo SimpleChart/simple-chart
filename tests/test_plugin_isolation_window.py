@@ -19,6 +19,7 @@ import pytest
 from PyQt6.QtWidgets import QLabel, QMenu, QToolButton
 
 import app.controller as controller_module
+from app.chart_pane import ChartPane
 from app.controller import MainWindow
 from app.dialogs import ApplicationMessageDialog
 from app.extension_config import ExtensionConfigDialog
@@ -72,7 +73,7 @@ def _window(
             UnavailableCredentialStore("test"), False, "test",
         ),
     )
-    monkeypatch.setattr(MainWindow, "_load", lambda window: None)
+    monkeypatch.setattr(ChartPane, "_load", lambda pane, *args, **kwargs: None)
     monkeypatch.setattr(MainWindow, "_refresh_watchlist_snapshots", lambda window: None)
     monkeypatch.setattr(MainWindow, "_refresh_level1", lambda window: None)
     window = MainWindow(str(tmp_path / "test.db"), provider_registry=provider_registry)
@@ -177,17 +178,17 @@ def _scene(
     if arm_before_window:
         arm(fault)
     window = _window(provider_registry, qtbot, tmp_path, monkeypatch)
-    window._state.symbol = "XBI"
-    window._state.timeframe = Timeframe.MIN5
-    window._on_fetch_done(_series("XBI"))
-    window._state.extensions += [
+    window._single_pane._state.symbol = "XBI"
+    window._single_pane._state.timeframe = Timeframe.MIN5
+    window._single_pane._on_fetch_done(_series("XBI"))
+    window._single_pane._state.extensions += [
         ChartExtensionState(name=_FAULT, params={"color": "#ff0000"}),
         ChartExtensionState(name=_HEALTHY, params={"color": "#00ff00"}),
     ]
-    window._reload_extensions(draw_bars=False)
+    window._single_pane._reload_extensions(draw_bars=False)
     if not arm_before_window:
-        assert _FAULT_KEY in window._chart.plot_manager.active_series_keys()
-    assert _HEALTHY_KEY in window._chart.plot_manager.active_series_keys()
+        assert _FAULT_KEY in window._single_pane._chart.plot_manager.active_series_keys()
+    assert _HEALTHY_KEY in window._single_pane._chart.plot_manager.active_series_keys()
     return _Scene(window, fault, healthy, monkeypatch)
 
 
@@ -197,28 +198,28 @@ def _scene(
 
 
 def _reload(scene: _Scene) -> None:
-    scene.window._reload_extensions(draw_bars=False)
+    scene.window._single_pane._reload_extensions(draw_bars=False)
 
 
 def _interim_render(scene: _Scene) -> None:
-    scene.window._on_fetch_done(_series("XBI"), history_complete=False)
+    scene.window._single_pane._on_fetch_done(_series("XBI"), history_complete=False)
 
 
 def _chart_load_request(scene: _Scene) -> None:
-    scene.window._make_chart_load_request(
+    scene.window._single_pane._make_chart_load_request(
         "XBI", Timeframe.MIN5, scene.window._selected_route.connection,
     )
 
 
 def _switch_symbol(scene: _Scene) -> None:
-    scene.window._state.symbol = "QQQ"
-    scene.window._on_fetch_done(_series("QQQ"))
+    scene.window._single_pane._state.symbol = "QQQ"
+    scene.window._single_pane._on_fetch_done(_series("QQQ"))
 
 
 def _add_menu(scene: _Scene) -> None:
     _menu_picks(scene.monkeypatch, _FAULT_LABEL)
     _config_dialog_answers(scene.monkeypatch, ExtensionConfigDialog.DialogCode.Rejected)
-    scene.window._extensions.on_add_extension()
+    scene.window._single_pane._extensions.on_add_extension()
 
 
 def _toolbar_entries(scene: _Scene) -> None:
@@ -227,7 +228,7 @@ def _toolbar_entries(scene: _Scene) -> None:
 
 def _right_click(scene: _Scene, pick: str | None) -> None:
     _menu_picks(scene.monkeypatch, pick)
-    scene.window._extensions.on_bar_right_clicked(5.0, 100.0, 1.0, 1.0)
+    scene.window._single_pane._extensions.on_bar_right_clicked(5.0, 100.0, 1.0, 1.0)
 
 
 def _context_menu(scene: _Scene) -> None:
@@ -243,66 +244,66 @@ def _healthy_context_action(scene: _Scene) -> None:
 
 
 def _drag_start(scene: _Scene) -> None:
-    scene.window._extensions.on_drag_start(5.0, 100.0, 1.0, 1.0)
+    scene.window._single_pane._extensions.on_drag_start(5.0, 100.0, 1.0, 1.0)
 
 
 def _drag_move(scene: _Scene) -> None:
     _drag_start(scene)
-    scene.window._extensions.on_drag_move(6.0, 100.0, 1.0, 1.0)
+    scene.window._single_pane._extensions.on_drag_move(6.0, 100.0, 1.0, 1.0)
 
 
 def _drag_finish(scene: _Scene) -> None:
     _drag_move(scene)
-    scene.window._extensions.on_drag_finish(7.0, 100.0, 1.0, 1.0)
+    scene.window._single_pane._extensions.on_drag_finish(7.0, 100.0, 1.0, 1.0)
 
 
 def _drag_cancel(scene: _Scene) -> None:
     _drag_move(scene)
-    scene.window._extensions.on_drag_cancel()
+    scene.window._single_pane._extensions.on_drag_cancel()
 
 
 def _draw_start(scene: _Scene) -> None:
-    scene.window._extensions.on_drawing_tool_selected(_FAULT)
-    scene.window._extensions.on_bar_clicked(5.0, 100.0, 1.0, 1.0)
+    scene.window._single_pane._extensions.on_drawing_tool_selected(_FAULT)
+    scene.window._single_pane._extensions.on_bar_clicked(5.0, 100.0, 1.0, 1.0)
 
 
 def _draw_preview(scene: _Scene) -> None:
     _draw_start(scene)
-    scene.window._extensions.on_mouse_move(6.0, 100.0, 1.0, 1.0)
-    scene.window._extensions.flush_drawing_preview()
+    scene.window._single_pane._extensions.on_mouse_move(6.0, 100.0, 1.0, 1.0)
+    scene.window._single_pane._extensions.flush_drawing_preview()
 
 
 def _draw_advance(scene: _Scene) -> None:
     _draw_preview(scene)
-    scene.window._extensions.on_bar_clicked(7.0, 100.0, 1.0, 1.0)
+    scene.window._single_pane._extensions.on_bar_clicked(7.0, 100.0, 1.0, 1.0)
 
 
 def _draw_commit(scene: _Scene) -> None:
     _draw_preview(scene)
-    scene.window._extensions.on_commit_shortcut()
+    scene.window._single_pane._extensions.on_commit_shortcut()
 
 
 def _draw_cancel(scene: _Scene) -> None:
     _draw_preview(scene)
-    scene.window._extensions.on_cancel_shortcut()
+    scene.window._single_pane._extensions.on_cancel_shortcut()
 
 
 def _healthy_draw(scene: _Scene) -> None:
-    scene.window._extensions.on_drawing_tool_selected(_HEALTHY)
-    scene.window._extensions.on_bar_clicked(5.0, 100.0, 1.0, 1.0)
+    scene.window._single_pane._extensions.on_drawing_tool_selected(_HEALTHY)
+    scene.window._single_pane._extensions.on_bar_clicked(5.0, 100.0, 1.0, 1.0)
 
 
 def _toggle(scene: _Scene) -> None:
-    scene.window._extensions.on_extension_toggled(_FAULT_KEY)
+    scene.window._single_pane._extensions.on_extension_toggled(_FAULT_KEY)
 
 
 def _configure(scene: _Scene) -> None:
     _config_dialog_answers(scene.monkeypatch, ExtensionConfigDialog.DialogCode.Accepted)
-    scene.window._extensions.on_extension_configure(_FAULT_KEY)
+    scene.window._single_pane._extensions.on_extension_configure(_FAULT_KEY)
 
 
 def _remove(scene: _Scene) -> None:
-    scene.window._extensions.on_extension_remove(_FAULT_KEY)
+    scene.window._single_pane._extensions.on_extension_remove(_FAULT_KEY)
 
 
 @dataclass(frozen=True)
@@ -379,28 +380,28 @@ def _assert_turned_off_with_one_notice(scene: _Scene, qtbot: Any) -> None:
 
 def _assert_cleared(scene: _Scene) -> None:
     window = scene.window
-    pm = window._chart.plot_manager
-    assert window._extensions.drawing_session is None
-    assert window._extensions.active_drawing_tool != _FAULT
-    assert not window._extension_runtime.drag_active
-    assert not window._extensions.preview_keys
+    pm = window._single_pane._chart.plot_manager
+    assert window._single_pane._extensions.drawing_session is None
+    assert window._single_pane._extensions.active_drawing_tool != _FAULT
+    assert not window._single_pane._extension_runtime.drag_active
+    assert not window._single_pane._extensions.preview_keys
     assert not any(key.startswith(_FAULT) for key in pm.active_series_keys())
     assert not any(key.startswith(_FAULT) for key in pm.active_marker_keys())
-    assert not any(key.startswith(_FAULT) for key in window._chart.legend._labels)
+    assert not any(key.startswith(_FAULT) for key in window._single_pane._chart.legend._labels)
 
 
 def _assert_others_keep_rendering(scene: _Scene) -> None:
     window = scene.window
-    if window._state.get_extension(_HEALTHY) is None:
-        window._state.extensions.append(
+    if window._single_pane._state.get_extension(_HEALTHY) is None:
+        window._single_pane._state.extensions.append(
             ChartExtensionState(name=_HEALTHY, params={"color": "#00ff00"})
         )
     renders = scene.healthy.CALLS.count("render")
-    window._reload_extensions(draw_bars=False)
-    keys = window._chart.plot_manager.active_series_keys()
+    window._single_pane._reload_extensions(draw_bars=False)
+    keys = window._single_pane._chart.plot_manager.active_series_keys()
     assert _HEALTHY_KEY in keys
     # Built-in SMAs wait for full history while an interim window shows.
-    if window._load_state.displayed_history_complete:
+    if window._single_pane._load_state.displayed_history_complete:
         assert any(key.startswith("sma_") for key in keys)
     assert scene.healthy.CALLS.count("render") == renders + 1
 
@@ -411,31 +412,31 @@ def _follow_ups(scene: _Scene) -> list[str]:
     # every menu, the toolbar and every interaction. Returns what the
     # add-extension menu offered.
     window = scene.window
-    window._reload_extensions(draw_bars=False)
-    window._on_fetch_done(_series(window._state.symbol or "XBI"), history_complete=False)
-    window._make_chart_load_request("XBI", Timeframe.MIN5, window._selected_route.connection)
-    window._state.symbol = "QQQ"
-    window._on_fetch_done(_series("QQQ"))
-    window._state.symbol = "XBI"
-    window._on_fetch_done(_series("XBI"))
-    window._state.extensions.append(
+    window._single_pane._reload_extensions(draw_bars=False)
+    window._single_pane._on_fetch_done(_series(window._single_pane._state.symbol or "XBI"), history_complete=False)
+    window._single_pane._make_chart_load_request("XBI", Timeframe.MIN5, window._selected_route.connection)
+    window._single_pane._state.symbol = "QQQ"
+    window._single_pane._on_fetch_done(_series("QQQ"))
+    window._single_pane._state.symbol = "XBI"
+    window._single_pane._on_fetch_done(_series("XBI"))
+    window._single_pane._state.extensions.append(
         ChartExtensionState(name=_FAULT, params={"color": "#ff0000"})
     )
-    window._reload_extensions(draw_bars=False)
+    window._single_pane._reload_extensions(draw_bars=False)
     offered = _menu_picks(scene.monkeypatch, _FAULT_LABEL)
     _config_dialog_answers(scene.monkeypatch, ExtensionConfigDialog.DialogCode.Accepted)
-    window._extensions.on_add_extension()
+    window._single_pane._extensions.on_add_extension()
     drawing_tool_entries()
-    window._extensions.on_drawing_tool_selected(_FAULT)
-    assert window._extensions.active_drawing_tool is None
-    window._extensions.on_bar_clicked(5.0, 100.0, 1.0, 1.0)
-    window._extensions.on_bar_right_clicked(5.0, 100.0, 1.0, 1.0)
-    window._extensions.on_drag_start(5.0, 100.0, 1.0, 1.0)
-    window._extensions.on_drag_move(6.0, 100.0, 1.0, 1.0)
-    window._extensions.on_drag_finish(6.0, 100.0, 1.0, 1.0)
-    window._extensions.on_extension_toggled(_FAULT_KEY)
-    window._extensions.on_extension_configure(_FAULT_KEY)
-    window._extensions.on_extension_remove(_FAULT_KEY)
+    window._single_pane._extensions.on_drawing_tool_selected(_FAULT)
+    assert window._single_pane._extensions.active_drawing_tool is None
+    window._single_pane._extensions.on_bar_clicked(5.0, 100.0, 1.0, 1.0)
+    window._single_pane._extensions.on_bar_right_clicked(5.0, 100.0, 1.0, 1.0)
+    window._single_pane._extensions.on_drag_start(5.0, 100.0, 1.0, 1.0)
+    window._single_pane._extensions.on_drag_move(6.0, 100.0, 1.0, 1.0)
+    window._single_pane._extensions.on_drag_finish(6.0, 100.0, 1.0, 1.0)
+    window._single_pane._extensions.on_extension_toggled(_FAULT_KEY)
+    window._single_pane._extensions.on_extension_configure(_FAULT_KEY)
+    window._single_pane._extensions.on_extension_remove(_FAULT_KEY)
     return offered
 
 
@@ -459,7 +460,7 @@ def _assert_isolated(
     assert [_dialog_text(dialog) for dialog in _notice_dialogs(scene.window)] == [
         _FAULT_NOTICE
     ]
-    assert scene.window._extension_runtime.rendered_target(_HEALTHY) == "chart"
+    assert scene.window._single_pane._extension_runtime.rendered_target(_HEALTHY) == "chart"
     _assert_cleared(scene)
     assert "RuntimeError" in caplog.text
     for text in (
@@ -560,7 +561,7 @@ def test_failed_panel_extension_releases_its_panel(
         fail_in="render",
         render_target="iso_panel",
     )
-    slots = scene.window._chart._extension_slots
+    slots = scene.window._single_pane._chart._extension_slots
     assert "iso_panel" in [slot.name for slot in slots]
     arm(scene.fault)
     caplog.clear()
@@ -588,19 +589,19 @@ def test_reselecting_a_tool_whose_cancel_fails_leaves_no_tool_selected(
         add_mode="toolbar",
     )
     window = scene.window
-    window._extensions.on_drawing_tool_selected(_FAULT)
-    window._extensions.on_bar_clicked(5.0, 100.0, 1.0, 1.0)
-    assert window._extensions.drawing_session is not None
+    window._single_pane._extensions.on_drawing_tool_selected(_FAULT)
+    window._single_pane._extensions.on_bar_clicked(5.0, 100.0, 1.0, 1.0)
+    assert window._single_pane._extensions.drawing_session is not None
     arm(scene.fault)
     caplog.clear()
     caplog.set_level(logging.WARNING)
 
-    window._extensions.on_drawing_tool_selected(_FAULT)
+    window._single_pane._extensions.on_drawing_tool_selected(_FAULT)
 
     assert scene.fault.CALLS[-1] == "cancel_drawing"
     _assert_turned_off_with_one_notice(scene, qtbot)
-    assert window._extensions.active_drawing_tool is None
-    buttons = window._chart.legend._tool_palette._tool_buttons
+    assert window._single_pane._extensions.active_drawing_tool is None
+    buttons = window._single_pane._chart.legend._tool_palette._tool_buttons
     assert not buttons[_FAULT].isChecked()
     _assert_isolated(scene, qtbot, caplog)
     assert not buttons[_FAULT].isChecked()
@@ -615,17 +616,17 @@ def test_failure_during_a_drawing_session_of_another_tool_keeps_that_session(
     scene = _scene(provider_registry, qtbot, tmp_path, monkeypatch, fail_in="render")
     window = scene.window
     scene.healthy.CLEAR_ON_START = False
-    window._extensions.on_drawing_tool_selected(_HEALTHY)
-    window._extensions.on_bar_clicked(5.0, 100.0, 1.0, 1.0)
-    session = window._extensions.drawing_session
+    window._single_pane._extensions.on_drawing_tool_selected(_HEALTHY)
+    window._single_pane._extensions.on_bar_clicked(5.0, 100.0, 1.0, 1.0)
+    session = window._single_pane._extensions.drawing_session
     assert session is not None and session.extension_name == _HEALTHY
     arm(scene.fault)
 
     _reload(scene)
     _assert_turned_off_with_one_notice(scene, qtbot)
 
-    assert window._extensions.drawing_session is session
-    assert window._extensions.active_drawing_tool == _HEALTHY
+    assert window._single_pane._extensions.drawing_session is session
+    assert window._single_pane._extensions.active_drawing_tool == _HEALTHY
 
 
 def test_plugin_failing_at_import_is_skipped_and_the_app_starts(
@@ -659,12 +660,12 @@ def test_plugin_failing_at_import_is_skipped_and_the_app_starts(
     ]
     assert [entry[0] for entry in drawing_tool_entries()].count(_HEALTHY) == 1
     assert "iso_broken" not in [entry[0] for entry in drawing_tool_entries()]
-    window._state.symbol = "XBI"
-    window._state.timeframe = Timeframe.MIN5
-    window._on_fetch_done(_series("XBI"))
-    window._state.extensions.append(ChartExtensionState(name=_HEALTHY, params={}))
-    window._reload_extensions(draw_bars=False)
-    assert _HEALTHY_KEY in window._chart.plot_manager.active_series_keys()
+    window._single_pane._state.symbol = "XBI"
+    window._single_pane._state.timeframe = Timeframe.MIN5
+    window._single_pane._on_fetch_done(_series("XBI"))
+    window._single_pane._state.extensions.append(ChartExtensionState(name=_HEALTHY, params={}))
+    window._single_pane._reload_extensions(draw_bars=False)
+    assert _HEALTHY_KEY in window._single_pane._chart.plot_manager.active_series_keys()
     for text in (widget_text(window), caplog.text):
         assert_secret_absent(text)
         assert "exploded" not in text
@@ -690,11 +691,11 @@ def test_startup_clashes_keep_built_in_menu_render_and_store(
     ]
     assert all_store_handlers() == stores
     (store,) = [
-        handler for _, handler in window._extension_store._handlers if isinstance(handler, AvwapAnchorStore)
+        handler for _, handler in window._single_pane._extension_store._handlers if isinstance(handler, AvwapAnchorStore)
     ]
 
-    window._state.symbol = "XBI"
-    window._state.timeframe = Timeframe.DAILY
+    window._single_pane._state.symbol = "XBI"
+    window._single_pane._state.timeframe = Timeframe.DAILY
     daily = [
         Bar(_FIRST + timedelta(days=i), 100.0, 101.0, 99.0, 100.5, 1_000)
         for i in range(60)
@@ -703,15 +704,15 @@ def test_startup_clashes_keep_built_in_menu_render_and_store(
     saved = window._cache.put_extension_record("avwap.anchors", "XBI", anchor_ms, {
         "label": "Saved Anchor", "color": "#0044aa", "line_width": 1.0, "line_style": "solid", "show_anchor": True,
     })
-    window._on_fetch_done(OHLCVSeries("XBI", Timeframe.DAILY, daily))
+    window._single_pane._on_fetch_done(OHLCVSeries("XBI", Timeframe.DAILY, daily))
     assert window._cache.get_extension_records("avwap.anchors", "XBI") == [saved]
     (anchor,) = store.anchors()
     assert anchor.anchor_id == saved.record_id
-    assert window._chart.legend.extension_text(avwap_anchor_key(anchor)) == "AVWAP Saved Anchor"
+    assert window._single_pane._chart.legend.extension_text(avwap_anchor_key(anchor)) == "AVWAP Saved Anchor"
     offered = _menu_picks(monkeypatch, None)
-    add = window._chart.legend.findChild(QToolButton, "addIndicatorButton")
+    add = window._single_pane._chart.legend.findChild(QToolButton, "addIndicatorButton")
     assert add is not None
     add.click()
     assert "Daily Simple Moving Average" in offered and "Refused Label" not in offered
-    assert window._chart.legend.extension_text("sma_20") == "Daily SMA 20"
-    assert "sma_20" in window._chart.plot_manager.active_series_keys()
+    assert window._single_pane._chart.legend.extension_text("sma_20") == "Daily SMA 20"
+    assert "sma_20" in window._single_pane._chart.plot_manager.active_series_keys()

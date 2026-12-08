@@ -116,7 +116,7 @@ def provider_window(
     messages = capture_message_dialogs(monkeypatch)
     window = MainWindow(str(tmp_path / "chart.db"), provider_registry=registry)
     try:
-        qtbot.waitUntil(lambda: window._load_state.pending_request is None and not window._data_workers_busy())
+        qtbot.waitUntil(lambda: window._single_pane._load_state.pending_request is None and not window._data_workers_busy())
         messages.clear()
         yahoo_bar_calls.clear()
         yield ProviderWindow(window, keyring, messages, credentials, yahoo_bar_calls, earnings_day)
@@ -237,8 +237,8 @@ def test_discovered_provider_works_through_mainwindow_settings(
         pytest.fail("The in-memory keyring did not receive the submitted credential.")
 
     window._symbol_bar.symbol_changed.emit("ACME")
-    qtbot.waitUntil(lambda: window._load_state.pending_request is None and not window._data_workers_busy(), timeout=5000)
-    series = window._current_series
+    qtbot.waitUntil(lambda: window._single_pane._load_state.pending_request is None and not window._data_workers_busy(), timeout=5000)
+    series = window._single_pane._current_series
     assert series is not None and series.symbol == "ACME" and series.bars
     assert all(bar.close == BAR_CLOSE for bar in series.bars)
     source = window.findChild(QLabel, "dataSourceStatusLabel")

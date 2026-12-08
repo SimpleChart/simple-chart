@@ -98,7 +98,7 @@ def _status_text(window: MainWindow) -> str:
 
 
 def _phase(window: MainWindow) -> ChartLoadPhase:
-    return window._load_state.phase
+    return window._single_pane._load_state.phase
 
 
 def _run_fetch_worker(
@@ -127,7 +127,7 @@ def _run_fetch_worker(
 def _make_drag_active(monkeypatch: pytest.MonkeyPatch, window: MainWindow) -> list[bool]:
     state = [True]
     monkeypatch.setattr(
-        type(window._extension_runtime),
+        type(window._single_pane._extension_runtime),
         "drag_active",
         property(lambda _self: state[0]),
     )
@@ -374,17 +374,17 @@ def test_39m_and_weekly_eligible_cached_loads(
     assert len(first_bars) >= (history_policy.INITIAL_VISIBLE_BARS if timeframe.is_intraday else 1)
 
     cached_seen: list[OHLCVSeries] = []
-    production_cached = window._on_chart_cached_ready
+    production_cached = window._single_pane._on_chart_cached_ready
 
     def spy_cached(request: ChartLoadRequest, series: OHLCVSeries) -> None:
         cached_seen.append(series)
         production_cached(request, series)
 
-    window._on_chart_cached_ready = spy_cached  # type: ignore[method-assign]
+    window._single_pane._on_chart_cached_ready = spy_cached  # type: ignore[method-assign]
     source.gate = threading.Event()
     source.gated.clear()
     _clock(monkeypatch, _at(10, 41))
-    window._load()
+    window._single_pane._load()
 
     qtbot.waitUntil(lambda: len(cached_seen) == 1, timeout=5000)
     assert _phase(window) is ChartLoadPhase.CACHED
@@ -419,21 +419,21 @@ def test_cached_symbol_draws_while_provider_blocked_then_merges_on_release(
     source.gate = threading.Event()
     source.gated.clear()
     _clock(monkeypatch, _at(10, 41))
-    window._load()
+    window._single_pane._load()
 
     # Cached bars appear while the network call is still blocked.
     try:
-        qtbot.waitUntil(lambda: window._load_state.phase is ChartLoadPhase.CACHED, timeout=5000)
+        qtbot.waitUntil(lambda: window._single_pane._load_state.phase is ChartLoadPhase.CACHED, timeout=5000)
         assert source.gated.wait(5)
-        assert window._current_series is not None
-        assert window._current_series.bars == initial
+        assert window._single_pane._current_series is not None
+        assert window._single_pane._current_series.bars == initial
         assert _source_status(window).endswith("Waiting for a data response")
     finally:
         source.gate.set()
 
     # Release the provider: new bars merge and settle.
     merged = _settled(qtbot, window)
-    assert window._load_state.phase is ChartLoadPhase.SETTLED
+    assert window._single_pane._load_state.phase is ChartLoadPhase.SETTLED
     assert merged[-1].timestamp == _at(10, 40)
     assert _source_status(window).endswith("Last data request succeeded")
 
@@ -457,8 +457,8 @@ def test_unchanged_network_result_draws_candles_and_extensions_once(
 
     candle_draws = 0
     extension_draws = 0
-    real_draw_candles = window._chart.plot_manager.draw_candles
-    real_draw_all = window._extensions.draw_all
+    real_draw_candles = window._single_pane._chart.plot_manager.draw_candles
+    real_draw_all = window._single_pane._extensions.draw_all
 
     def count_candles(series: OHLCVSeries) -> None:
         nonlocal candle_draws
@@ -470,22 +470,22 @@ def test_unchanged_network_result_draws_candles_and_extensions_once(
         extension_draws += 1
         return real_draw_all(series, history_complete)
 
-    monkeypatch.setattr(window._chart.plot_manager, "draw_candles", count_candles)
-    monkeypatch.setattr(window._extensions, "draw_all", count_extensions)
+    monkeypatch.setattr(window._single_pane._chart.plot_manager, "draw_candles", count_candles)
+    monkeypatch.setattr(window._single_pane._extensions, "draw_all", count_extensions)
 
     cached_deliveries = 0
-    real_cached_ready = window._on_chart_cached_ready
+    real_cached_ready = window._single_pane._on_chart_cached_ready
 
     def spy_cached_ready(request: ChartLoadRequest, series: OHLCVSeries) -> None:
         nonlocal cached_deliveries
         cached_deliveries += 1
         real_cached_ready(request, series)
 
-    window._on_chart_cached_ready = spy_cached_ready  # type: ignore[method-assign]
+    window._single_pane._on_chart_cached_ready = spy_cached_ready  # type: ignore[method-assign]
 
     source.gate = threading.Event()
     source.gated.clear()
-    window._load()
+    window._single_pane._load()
     try:
         qtbot.waitUntil(lambda: _phase(window) is ChartLoadPhase.CACHED, timeout=5000)
         assert source.gated.wait(5)
@@ -499,7 +499,7 @@ def test_unchanged_network_result_draws_candles_and_extensions_once(
     assert cached_deliveries == 1
     assert candle_draws == 1
     assert extension_draws == 1
-    assert window._load_state.phase is ChartLoadPhase.SETTLED
+    assert window._single_pane._load_state.phase is ChartLoadPhase.SETTLED
     assert _source_status(window).endswith("Last data request succeeded")
 
 
@@ -516,14 +516,14 @@ def test_changed_newest_bar_merges_keeps_view_avwap_drawing_and_follows_newest(
 
     # Add an AVWAP anchor and a horizontal line drawing on this symbol.
     anchor_ms = _ms(shown[-10].timestamp)
-    window._extension_store.apply(
+    window._single_pane._extension_store.apply(
         ChartExtensionMutation(
             "avwap",
             "add_anchor",
             {"anchor_ts": anchor_ms, "label": "A1", "color": "#800080"},
         )
     )
-    window._extension_store.apply(
+    window._single_pane._extension_store.apply(
         ChartExtensionMutation(
             "horizontal_line",
             "add",
@@ -534,16 +534,16 @@ def test_changed_newest_bar_merges_keeps_view_avwap_drawing_and_follows_newest(
             },
         )
     )
-    window._reload_extensions(draw_bars=False)
+    window._single_pane._reload_extensions(draw_bars=False)
 
     # 1. Panned into history: view stays put while newest bar merges, AVWAP & drawing kept.
     source.gate = threading.Event()
     source.gated.clear()
     _clock(monkeypatch, _at(10, 41))
-    window._load()
+    window._single_pane._load()
     try:
-        qtbot.waitUntil(lambda: window._load_state.phase is ChartLoadPhase.CACHED, timeout=5000)
-        viewbox: Any = window._chart.plot_manager.price_viewbox()
+        qtbot.waitUntil(lambda: window._single_pane._load_state.phase is ChartLoadPhase.CACHED, timeout=5000)
+        viewbox: Any = window._single_pane._chart.plot_manager.price_viewbox()
         viewbox.setXRange(len(shown) - 600, len(shown) - 400, padding=0)
         panned_before = _view(window)
     finally:
@@ -551,18 +551,18 @@ def test_changed_newest_bar_merges_keeps_view_avwap_drawing_and_follows_newest(
     merged = _settled(qtbot, window)
     assert len(merged) > len(shown)
     assert _view(window) == pytest.approx(panned_before)
-    avwap_params = window._extension_store.params_for("avwap", {})
+    avwap_params = window._single_pane._extension_store.params_for("avwap", {})
     assert any(a.anchor_ts == anchor_ms for a in avwap_params["anchors"])
-    hline_params = window._extension_store.params_for("horizontal_line", {})
+    hline_params = window._single_pane._extension_store.params_for("horizontal_line", {})
     assert any(line.price == pytest.approx(100.0) for line in hline_params["lines"])
 
     # 2. Newest bar in view: view follows appended bars on merge.
     source.gate = threading.Event()
     source.gated.clear()
     _clock(monkeypatch, _at(10, 56))
-    window._load()
+    window._single_pane._load()
     try:
-        qtbot.waitUntil(lambda: window._load_state.phase is ChartLoadPhase.CACHED, timeout=5000)
+        qtbot.waitUntil(lambda: window._single_pane._load_state.phase is ChartLoadPhase.CACHED, timeout=5000)
         left_before, right_before = _view(window)
         assert left_before <= len(merged) - 1 <= right_before
     finally:
@@ -592,10 +592,10 @@ def test_daily_references_changed_bars_unchanged_redraws_indicators_once(
     # Disable five_day_marker so only the PeriodUnit.DAYS extension ("sma") is active;
     # otherwise the legacy intraday daily-reference path would still trigger a redraw
     # even if daily_references_changed ignored PeriodUnit.DAYS.
-    window._extension_store.apply(
+    window._single_pane._extension_store.apply(
         ChartExtensionMutation("five_day_marker", "disable", {})
     )
-    assert [state.name for state in window._state.extensions] == ["sma"]
+    assert [state.name for state in window._single_pane._state.extensions] == ["sma"]
 
     # Rewind only the Daily reference cache back to Thursday so cached_ready draws
     # 5m with stale Daily references, and the network sync keeps 5m identical while
@@ -614,30 +614,30 @@ def test_daily_references_changed_bars_unchanged_redraws_indicators_once(
     )
 
     extension_draws = 0
-    real_draw_all = window._extensions.draw_all
+    real_draw_all = window._single_pane._extensions.draw_all
 
     def count_extensions(series: OHLCVSeries, history_complete: bool) -> Any:
         nonlocal extension_draws
         extension_draws += 1
         return real_draw_all(series, history_complete)
 
-    monkeypatch.setattr(window._extensions, "draw_all", count_extensions)
+    monkeypatch.setattr(window._single_pane._extensions, "draw_all", count_extensions)
 
     source.gate = threading.Event()
     source.gated.clear()
-    window._load()
+    window._single_pane._load()
     try:
         qtbot.waitUntil(lambda: _phase(window) is ChartLoadPhase.CACHED, timeout=5000)
         assert source.gated.wait(5)
         assert extension_draws == 1
-        assert [state.name for state in window._state.extensions] == ["sma"]
+        assert [state.name for state in window._single_pane._state.extensions] == ["sma"]
     finally:
         source.gate.set()
     _settled(qtbot, window)
 
     # 1 draw on cached_ready + 1 redraw on finished because daily references changed.
     assert extension_draws == 2
-    assert window._load_state.phase is ChartLoadPhase.SETTLED
+    assert window._single_pane._load_state.phase is ChartLoadPhase.SETTLED
 
 
 # ----------------------------------------------------------------------
@@ -674,8 +674,8 @@ def test_split_on_cached_daily_and_weekly_triggers_full_redraw_and_basis_prompt(
     # Spy on _on_fetch_done and _apply_history_merge.
     full_redraws = 0
     merges = 0
-    real_fetch_done = window._on_fetch_done
-    real_merge = window._apply_history_merge
+    real_fetch_done = window._single_pane._on_fetch_done
+    real_merge = window._single_pane._apply_history_merge
 
     def spy_fetch_done(series: OHLCVSeries, history_complete: bool = True) -> None:
         nonlocal full_redraws
@@ -687,17 +687,17 @@ def test_split_on_cached_daily_and_weekly_triggers_full_redraw_and_basis_prompt(
         merges += 1
         real_merge(*args, **kwargs)
 
-    monkeypatch.setattr(window, "_on_fetch_done", spy_fetch_done)
-    monkeypatch.setattr(window, "_apply_history_merge", spy_merge)
+    monkeypatch.setattr(window._single_pane, "_on_fetch_done", spy_fetch_done)
+    monkeypatch.setattr(window._single_pane, "_apply_history_merge", spy_merge)
 
     cached_seen: list[OHLCVSeries] = []
-    real_cached = window._on_chart_cached_ready
+    real_cached = window._single_pane._on_chart_cached_ready
 
     def spy_cached(request: ChartLoadRequest, series: OHLCVSeries) -> None:
         cached_seen.append(series)
         real_cached(request, series)
 
-    window._on_chart_cached_ready = spy_cached  # type: ignore[method-assign]
+    window._single_pane._on_chart_cached_ready = spy_cached  # type: ignore[method-assign]
 
     bars = _show(qtbot, window, timeframe)
     assert len(cached_seen) >= 1
@@ -744,32 +744,32 @@ def test_paged_basis_reset_recent_ready_after_cached_ends_drag_and_redraws(
         qtbot, db_path, monkeypatch, source, active_connection_id=ALPACA_PAPER_CONNECTION_ID,
     )
     recent_seen: list[OHLCVSeries] = []
-    real_recent = window._on_chart_recent_ready
+    real_recent = window._single_pane._on_chart_recent_ready
 
     def spy_recent(request: ChartLoadRequest, series: OHLCVSeries) -> None:
         recent_seen.append(series)
         real_recent(request, series)
 
-    window._on_chart_recent_ready = spy_recent  # type: ignore[method-assign]
+    window._single_pane._on_chart_recent_ready = spy_recent  # type: ignore[method-assign]
 
-    window._state.symbol = _SYMBOL
-    window._state.timeframe = Timeframe.MIN5
-    window._load()
+    window._single_pane._state.symbol = _SYMBOL
+    window._single_pane._state.timeframe = Timeframe.MIN5
+    window._single_pane._load()
 
-    qtbot.waitUntil(lambda: window._load_state.phase is ChartLoadPhase.CACHED, timeout=5000)
+    qtbot.waitUntil(lambda: window._single_pane._load_state.phase is ChartLoadPhase.CACHED, timeout=5000)
     assert gated.wait(5)
 
     # Start an active drag while CACHED.
     drag_active = _make_drag_active(monkeypatch, window)
     ended: list[bool] = []
-    real_end = window._extensions.end_interaction_sessions
+    real_end = window._single_pane._extensions.end_interaction_sessions
 
     def spy_end() -> None:
         ended.append(True)
         drag_active[0] = False
         real_end()
 
-    monkeypatch.setattr(window._extensions, "end_interaction_sessions", spy_end)
+    monkeypatch.setattr(window._single_pane._extensions, "end_interaction_sessions", spy_end)
 
     gate.set()
     final_bars = _settled(qtbot, window)
@@ -777,7 +777,7 @@ def test_paged_basis_reset_recent_ready_after_cached_ends_drag_and_redraws(
     assert len(recent_seen) == 1
     assert ended == [True]
     assert drag_active[0] is False
-    assert window._load_state.phase is ChartLoadPhase.SETTLED
+    assert window._single_pane._load_state.phase is ChartLoadPhase.SETTLED
     assert final_bars[0].close == pytest.approx(_bar(final_bars[0].timestamp).close * 0.5)
 
 
@@ -794,14 +794,14 @@ def test_empty_finished_after_cached_ends_drag_and_clears_chart(
 
     warnings: list[tuple[str, str]] = []
     cleared_before_dialog: list[bool] = []
-    real_clear = window._chart.clear_all
+    real_clear = window._single_pane._chart.clear_all
     cleared_flag = [False]
 
     def spy_clear() -> None:
         cleared_flag[0] = True
         real_clear()
 
-    monkeypatch.setattr(window._chart, "clear_all", spy_clear)
+    monkeypatch.setattr(window._single_pane._chart, "clear_all", spy_clear)
 
     def spy_warning(_parent: Any, title: str, message: str) -> None:
         cleared_before_dialog.append(cleared_flag[0])
@@ -809,32 +809,32 @@ def test_empty_finished_after_cached_ends_drag_and_clears_chart(
 
     monkeypatch.setattr(controller_module, "show_warning", spy_warning)
 
-    request = window._make_chart_load_request(
+    request = window._single_pane._make_chart_load_request(
         _SYMBOL, Timeframe.MIN5, window._selected_route.connection,
     )
-    window._load_state.requested(request)
-    window._load_state.dispatched()
-    window._on_chart_cached_ready(request, OHLCVSeries(_SYMBOL, Timeframe.MIN5, initial))
-    assert window._load_state.phase is ChartLoadPhase.CACHED
+    window._single_pane._load_state.requested(request)
+    window._single_pane._load_state.dispatched()
+    window._single_pane._on_chart_cached_ready(request, OHLCVSeries(_SYMBOL, Timeframe.MIN5, initial))
+    assert window._single_pane._load_state.phase is ChartLoadPhase.CACHED
 
     drag_active = _make_drag_active(monkeypatch, window)
     ended: list[bool] = []
-    real_end = window._extensions.end_interaction_sessions
+    real_end = window._single_pane._extensions.end_interaction_sessions
 
     def spy_end() -> None:
         ended.append(True)
         drag_active[0] = False
         real_end()
 
-    monkeypatch.setattr(window._extensions, "end_interaction_sessions", spy_end)
+    monkeypatch.setattr(window._single_pane._extensions, "end_interaction_sessions", spy_end)
     cleared_flag[0] = False
 
-    window._on_chart_fetch_done(request, OHLCVSeries(_SYMBOL, Timeframe.MIN5, []))
+    window._single_pane._on_chart_fetch_done(request, OHLCVSeries(_SYMBOL, Timeframe.MIN5, []))
 
     assert ended == [True]
     assert cleared_before_dialog == [True]
     assert [title for title, _msg in warnings] == ["No Data"]
-    assert window._current_series is not None and window._current_series.bars == []
+    assert window._single_pane._current_series is not None and window._single_pane._current_series.bars == []
     assert _phase(window) is ChartLoadPhase.SETTLED
 
 
@@ -857,15 +857,15 @@ def test_network_error_after_cached_draw_enters_stale_survives_quote_timeout_and
 
     # Next load fails on network after drawing cached bars.
     source.fail = True
-    window._load()
+    window._single_pane._load()
     qtbot.waitUntil(
-        lambda: window._load_state.phase is ChartLoadPhase.STALE
+        lambda: window._single_pane._load_state.phase is ChartLoadPhase.STALE
         and not window._chart_load_tasks,
         timeout=5000,
     )
     # _window fails the test if show_warning is called, proving no modal dialog!
-    assert window._current_series is not None
-    assert window._current_series.bars == initial
+    assert window._single_pane._current_series is not None
+    assert window._single_pane._current_series.bars == initial
     expected_status = (
         "XBI 5m: showing cached bars. The refresh failed: "
         "Loading XBI 5m history failed. Details were logged."
@@ -881,11 +881,11 @@ def test_network_error_after_cached_draw_enters_stale_survives_quote_timeout_and
     # Unchanged live-refresh success clears STALE, message, and indicator.
     source.fail = False
     _clock(monkeypatch, _at(10, 30))
-    assert window._settled_chart() is not None
+    assert window._single_pane._settled_chart() is not None
     window._refresh_live_bars()
     assert window._chart_load_tasks, "live refresh did not start from STALE"
     _settled(qtbot, window)
-    assert window._load_state.phase is ChartLoadPhase.SETTLED
+    assert window._single_pane._load_state.phase is ChartLoadPhase.SETTLED
     assert _status_text(window) == ""
     assert _source_status(window).endswith("Last data request succeeded")
 
@@ -902,22 +902,22 @@ def test_stale_recovery_mid_drag_leaves_stale_unchanged(
     _show(qtbot, window, Timeframe.MIN5)
 
     source.fail = True
-    window._load()
+    window._single_pane._load()
     qtbot.waitUntil(
-        lambda: window._load_state.phase is ChartLoadPhase.STALE
+        lambda: window._single_pane._load_state.phase is ChartLoadPhase.STALE
         and not window._chart_load_tasks,
         timeout=5000,
     )
-    request = window._load_state.current_request
-    displayed = window._current_series
+    request = window._single_pane._load_state.current_request
+    displayed = window._single_pane._current_series
     assert request is not None and displayed is not None
     stale_status = _status_text(window)
 
     _make_drag_active(monkeypatch, window)
     same = OHLCVSeries(displayed.symbol, displayed.timeframe, list(displayed.bars), displayed.hours)
-    window._on_live_refresh_done(request, displayed, same)
+    window._single_pane._on_live_refresh_done(request, displayed, same)
 
-    assert window._load_state.phase is ChartLoadPhase.STALE
+    assert window._single_pane._load_state.phase is ChartLoadPhase.STALE
     assert _status_text(window) == stale_status
     assert _source_status(window).endswith("Last data request failed")
 
@@ -935,24 +935,24 @@ def test_unchanged_stale_recovery_resolves_basis_and_starts_older_history(
     _show(qtbot, window, Timeframe.MIN5)
 
     source.fail = True
-    window._load()
+    window._single_pane._load()
     qtbot.waitUntil(
         lambda: _phase(window) is ChartLoadPhase.STALE
         and not window._chart_load_tasks,
         timeout=5000,
     )
-    request = window._load_state.current_request
-    displayed = window._current_series
+    request = window._single_pane._load_state.current_request
+    displayed = window._single_pane._current_series
     assert request is not None and displayed is not None
 
     basis_calls: list[str] = []
-    real_resolve_basis = window._resolve_basis_changes
+    real_resolve_basis = window._single_pane._resolve_basis_changes
 
     def spy_resolve_basis(route: Any, symbol: str) -> None:
         basis_calls.append(symbol)
         real_resolve_basis(route, symbol)
 
-    monkeypatch.setattr(window, "_resolve_basis_changes", spy_resolve_basis)
+    monkeypatch.setattr(window._single_pane, "_resolve_basis_changes", spy_resolve_basis)
 
     older_wanted = [250]
     monkeypatch.setattr(
@@ -960,7 +960,7 @@ def test_unchanged_stale_recovery_resolves_basis_and_starts_older_history(
     )
     older_calls: list[int] = []
     older_tasks_started: list[bool] = []
-    real_older = window._on_older_history_wanted
+    real_older = window._single_pane._on_older_history_wanted
 
     def spy_older(bars: int) -> None:
         older_calls.append(bars)
@@ -970,7 +970,9 @@ def test_unchanged_stale_recovery_resolves_basis_and_starts_older_history(
             any(task.older for task in window._chart_load_tasks.values())
         )
 
-    monkeypatch.setattr(window, "_on_older_history_wanted", spy_older)
+    monkeypatch.setattr(window._single_pane, "_on_older_history_wanted", spy_older)
+    window._single_pane._chart.older_history_wanted.disconnect()
+    window._single_pane._chart.older_history_wanted.connect(spy_older)
 
     # Deliver unchanged live refresh while no worker thread is running so
     # _on_chart_thread_finished cannot mask a missing _check_older_history call.
@@ -978,7 +980,7 @@ def test_unchanged_stale_recovery_resolves_basis_and_starts_older_history(
     same = OHLCVSeries(
         displayed.symbol, displayed.timeframe, list(displayed.bars), displayed.hours,
     )
-    window._on_live_refresh_done(request, displayed, same)
+    window._single_pane._on_live_refresh_done(request, displayed, same)
 
     assert _phase(window) is ChartLoadPhase.SETTLED
     assert _status_text(window) == ""
@@ -1008,17 +1010,17 @@ def test_status_restore_clearing_and_symbol_switch_isolation(
     initial = _show(qtbot, window, Timeframe.MIN5)
 
     # 1. Clearing history status message leaves bar empty (not restored).
-    window._history_status_message = "XBI 5m: showing cached bars. The refresh failed: oops"
-    window._show_status_message(window._chart_status_text(window._history_status_message))
-    window._clear_history_status_message()
+    window._single_pane._history_status_message = "XBI 5m: showing cached bars. The refresh failed: oops"
+    window._sync_status_bar()
+    window._single_pane._clear_history_status_message()
     assert _status_text(window) == ""
 
     # 2. Clearing bar-correction notice leaves bar empty (not restored).
-    window._bar_correction_notice = "1 bar correction needs review in Settings > Data Quality."
-    window._show_status_message(window._chart_status_text(window._bar_correction_notice))
-    window._update_bar_correction_notice(OHLCVSeries(_SYMBOL, Timeframe.MIN5, initial))
+    window._single_pane._bar_correction_notice = "1 bar correction needs review in Settings > Data Quality."
+    window._sync_status_bar()
+    window._single_pane._update_bar_correction_notice(OHLCVSeries(_SYMBOL, Timeframe.MIN5, initial))
     assert _status_text(window) == ""
-    assert window._bar_correction_notice is None
+    assert window._single_pane._bar_correction_notice is None
 
     # 3. Symbol A's correction notice alone does NOT appear on Symbol B during or after load.
     bar = initial[-1]
@@ -1040,13 +1042,13 @@ def test_status_restore_clearing_and_symbol_switch_isolation(
         bar.volume,
     )
     window._cache.put_bars(_YAHOO, _SYMBOL, Timeframe.MIN5, [revised_provider_bar])
-    window._update_bar_correction_notice(OHLCVSeries(_SYMBOL, Timeframe.MIN5, initial))
+    window._single_pane._update_bar_correction_notice(OHLCVSeries(_SYMBOL, Timeframe.MIN5, initial))
     assert "bar correction" in _status_text(window)
 
     source.gate = threading.Event()
     source.gated.clear()
-    window._state.symbol = "QQQ"
-    window._load()
+    window._single_pane._state.symbol = "QQQ"
+    window._single_pane._load()
     assert _status_text(window) == ""
     # Even if a timed message expires during B's load, A's notice must not return.
     window._show_status_message("Quote unavailable: brief", 30)
@@ -1056,25 +1058,25 @@ def test_status_restore_clearing_and_symbol_switch_isolation(
     assert _status_text(window) == ""
 
     # 4. Symbol A's correction notice + STALE message do NOT appear on Symbol B.
-    window._state.symbol = _SYMBOL
+    window._single_pane._state.symbol = _SYMBOL
     source.fail = True
-    window._load()
+    window._single_pane._load()
     qtbot.waitUntil(
-        lambda: window._load_state.phase is ChartLoadPhase.STALE
+        lambda: window._single_pane._load_state.phase is ChartLoadPhase.STALE
         and not window._chart_load_tasks,
         timeout=5000,
     )
-    assert window._bar_correction_notice is not None
+    assert window._single_pane._bar_correction_notice is not None
     assert "showing cached bars" in _status_text(window)
 
     source.fail = False
     source.gate = threading.Event()
     source.gated.clear()
-    window._state.symbol = "QQQ"
-    window._load()
+    window._single_pane._state.symbol = "QQQ"
+    window._single_pane._load()
     assert _status_text(window) == ""
-    assert window._bar_correction_notice is None
-    assert window._history_status_message is None
+    assert window._single_pane._bar_correction_notice is None
+    assert window._single_pane._history_status_message is None
     window._show_status_message("Quote unavailable: brief", 30)
     qtbot.waitUntil(lambda: _status_text(window) == "", timeout=2000)
     source.gate.set()
@@ -1085,14 +1087,14 @@ def test_status_restore_clearing_and_symbol_switch_isolation(
     fallback_msg = "Keyring unavailable. Using Yahoo Finance for this session."
     window._show_status_message(fallback_msg, 0)
     source.gate = None
-    window._state.symbol = "SPY"
-    window._load()
+    window._single_pane._state.symbol = "SPY"
+    window._single_pane._load()
     assert _status_text(window) == fallback_msg
     _settled(qtbot, window)
     assert _status_text(window) == fallback_msg
 
     # 6. Closing does not restore persistent messages on messageChanged("").
-    window._history_status_message = "XBI 5m: showing cached bars. The refresh failed: oops"
+    window._single_pane._history_status_message = "XBI 5m: showing cached bars. The refresh failed: oops"
     window._closing = True
     window._clear_status_message()
     assert _status_text(window) == ""
@@ -1117,28 +1119,29 @@ def test_unchanged_finished_after_cached_starts_older_history_for_pan_goto_and_a
 
     older_calls: list[int] = []
     monkeypatch.setattr(
-        window, "_on_older_history_wanted", lambda bars: older_calls.append(bars),
+        window._single_pane, "_on_older_history_wanted", lambda bars: older_calls.append(bars),
     )
+    window._single_pane._chart.older_history_wanted.disconnect()
 
     cached_deliveries = 0
-    real_cached_ready = window._on_chart_cached_ready
+    real_cached_ready = window._single_pane._on_chart_cached_ready
 
     def spy_cached_ready(request: ChartLoadRequest, series: OHLCVSeries) -> None:
         nonlocal cached_deliveries
         cached_deliveries += 1
         real_cached_ready(request, series)
 
-    window._on_chart_cached_ready = spy_cached_ready  # type: ignore[method-assign]
+    window._single_pane._on_chart_cached_ready = spy_cached_ready  # type: ignore[method-assign]
 
     candle_draws = 0
-    real_draw_candles = window._chart.plot_manager.draw_candles
+    real_draw_candles = window._single_pane._chart.plot_manager.draw_candles
 
     def count_candles(series: OHLCVSeries) -> None:
         nonlocal candle_draws
         candle_draws += 1
         real_draw_candles(series)
 
-    monkeypatch.setattr(window._chart.plot_manager, "draw_candles", count_candles)
+    monkeypatch.setattr(window._single_pane._chart.plot_manager, "draw_candles", count_candles)
 
     def load_cached_unchanged(
         after_load: Callable[[], None] | None = None,
@@ -1151,7 +1154,7 @@ def test_unchanged_finished_after_cached_starts_older_history_for_pan_goto_and_a
         older_calls.clear()
         source.gate = threading.Event()
         source.gated.clear()
-        window._load()
+        window._single_pane._load()
         if after_load is not None:
             after_load()
         try:
@@ -1176,16 +1179,16 @@ def test_unchanged_finished_after_cached_starts_older_history_for_pan_goto_and_a
     monkeypatch.setattr(ChartWidget, "older_history_bars_wanted", lambda _chart: 0)
     older_date = initial[0].timestamp.astimezone(ET).date() - timedelta(days=30)
     load_cached_unchanged(
-        lambda: window._start_go_to_date(older_date, carried=True),
+        lambda: window._single_pane._start_go_to_date(older_date, carried=True),
         expected_candle_draws=0,
     )
     qtbot.waitUntil(lambda: bool(older_calls), timeout=2000)
     assert older_calls[0] > 0
 
     # (c) Pending AVWAP anchor older than cached bars.
-    window._load_state.clear_go_to_date()
+    window._single_pane._load_state.clear_go_to_date()
     older_anchor_ms = _ms(initial[0].timestamp - timedelta(days=20))
-    window._extension_store.apply(
+    window._single_pane._extension_store.apply(
         ChartExtensionMutation(
             "avwap",
             "add_anchor",
@@ -1220,24 +1223,24 @@ def test_carried_date_newer_than_cached_bars_centres_after_finished(
     # Block Daily network sync so we inspect state at CACHED before finished.
     source.gate = threading.Event()
     source.gated.clear()
-    window._state.symbol = _SYMBOL
-    window._state.timeframe = Timeframe.DAILY
-    window._load()
+    window._single_pane._state.symbol = _SYMBOL
+    window._single_pane._state.timeframe = Timeframe.DAILY
+    window._single_pane._load()
     # Target Friday 2026-10-23, which is newer than Wednesday's newest cached bar.
     target = date(2026, 10, 23)
-    window._start_go_to_date(target, carried=True)
+    window._single_pane._start_go_to_date(target, carried=True)
 
     try:
-        qtbot.waitUntil(lambda: window._load_state.phase is ChartLoadPhase.CACHED, timeout=5000)
+        qtbot.waitUntil(lambda: window._single_pane._load_state.phase is ChartLoadPhase.CACHED, timeout=5000)
         # Must remain pending at CACHED rather than jumping to Wednesday and clearing!
-        assert window._load_state.go_to_date_target is not None
-        assert window._load_state.go_to_date_target.date == target
+        assert window._single_pane._load_state.go_to_date_target is not None
+        assert window._single_pane._load_state.go_to_date_target.date == target
     finally:
         source.gate.set()
 
     bars = _settled(qtbot, window)
-    assert window._load_state.go_to_date_target is None
-    assert window._view_center_date() == target
+    assert window._single_pane._load_state.go_to_date_target is None
+    assert window._single_pane._view_center_date() == target
     assert any(b.timestamp.astimezone(ET).date() == target for b in bars)
 
 
@@ -1255,36 +1258,36 @@ def test_drag_held_across_cached_merge_applies_with_live_true_on_release(
     source.gate = threading.Event()
     source.gated.clear()
     _clock(monkeypatch, _at(10, 41))
-    window._load()
-    qtbot.waitUntil(lambda: window._load_state.phase is ChartLoadPhase.CACHED, timeout=5000)
+    window._single_pane._load()
+    qtbot.waitUntil(lambda: window._single_pane._load_state.phase is ChartLoadPhase.CACHED, timeout=5000)
 
     drag_active = _make_drag_active(monkeypatch, window)
     merge_live_flags: list[bool] = []
-    real_merge = window._apply_history_merge
+    real_merge = window._single_pane._apply_history_merge
 
     def spy_merge(series: OHLCVSeries, history_complete: bool = True, live: bool = False) -> None:
         merge_live_flags.append(live)
         real_merge(series, history_complete=history_complete, live=live)
 
-    monkeypatch.setattr(window, "_apply_history_merge", spy_merge)
+    monkeypatch.setattr(window._single_pane, "_apply_history_merge", spy_merge)
 
     source.gate.set()
     qtbot.waitUntil(
-        lambda: window._load_state.held_history_merge is not None
+        lambda: window._single_pane._load_state.held_history_merge is not None
         and not window._chart_load_tasks,
         timeout=5000,
     )
     assert merge_live_flags == []
-    assert window._load_state.phase is ChartLoadPhase.CACHED
-    assert window._current_series is not None
-    assert window._current_series.bars == initial
+    assert window._single_pane._load_state.phase is ChartLoadPhase.CACHED
+    assert window._single_pane._current_series is not None
+    assert window._single_pane._current_series.bars == initial
 
     # Release drag -> flushes with live=True.
     drag_active[0] = False
-    window._flush_held_history_merge()
+    window._single_pane._flush_held_history_merge()
     assert merge_live_flags == [True]
     assert _phase(window) is ChartLoadPhase.SETTLED
-    assert window._current_series.bars[-1].timestamp == _at(10, 40)
+    assert window._single_pane._current_series.bars[-1].timestamp == _at(10, 40)
 
 
 def test_unchanged_result_mid_drag_delays_basis_prompt_and_newer_go_to_date(
@@ -1322,36 +1325,36 @@ def test_unchanged_result_mid_drag_delays_basis_prompt_and_newer_go_to_date(
         _YAHOO, _SYMBOL, Timeframe.DAILY, boundary_ms, daily_cov[1],
     )
 
-    request = window._make_chart_load_request(
+    request = window._single_pane._make_chart_load_request(
         _SYMBOL, Timeframe.MIN5, window._selected_route.connection,
     )
-    window._load_state.requested(request)
-    window._load_state.dispatched()
+    window._single_pane._load_state.requested(request)
+    window._single_pane._load_state.dispatched()
     future_date = _MONDAY + timedelta(days=2)
-    window._start_go_to_date(future_date, carried=True)
+    window._single_pane._start_go_to_date(future_date, carried=True)
     cached_series = OHLCVSeries(_SYMBOL, Timeframe.MIN5, initial, US_EQUITY)
-    window._on_chart_cached_ready(request, cached_series)
-    assert window._load_state.phase is ChartLoadPhase.CACHED
-    assert window._load_state.go_to_date_target is not None
+    window._single_pane._on_chart_cached_ready(request, cached_series)
+    assert window._single_pane._load_state.phase is ChartLoadPhase.CACHED
+    assert window._single_pane._load_state.go_to_date_target is not None
 
     drag_active = _make_drag_active(monkeypatch, window)
     candle_draws = 0
-    real_draw_candles = window._chart.plot_manager.draw_candles
+    real_draw_candles = window._single_pane._chart.plot_manager.draw_candles
 
     def count_candles(series: OHLCVSeries) -> None:
         nonlocal candle_draws
         candle_draws += 1
         real_draw_candles(series)
 
-    monkeypatch.setattr(window._chart.plot_manager, "draw_candles", count_candles)
+    monkeypatch.setattr(window._single_pane._chart.plot_manager, "draw_candles", count_candles)
 
     # Unchanged finished arrives mid-drag: held! No basis dialog, no jump, no redraw.
     unchanged = OHLCVSeries(_SYMBOL, Timeframe.MIN5, list(initial), US_EQUITY)
-    window._on_chart_fetch_done(request, unchanged)
-    assert window._load_state.phase is ChartLoadPhase.CACHED
-    assert window._load_state.held_history_merge is not None
+    window._single_pane._on_chart_fetch_done(request, unchanged)
+    assert window._single_pane._load_state.phase is ChartLoadPhase.CACHED
+    assert window._single_pane._load_state.held_history_merge is not None
     assert prompts.messages == []
-    assert window._load_state.go_to_date_target is not None
+    assert window._single_pane._load_state.go_to_date_target is not None
     assert candle_draws == 0
 
     # End drag -> flushes without redraw, prompts basis change, and clears/resolves jump.
@@ -1359,24 +1362,24 @@ def test_unchanged_result_mid_drag_delays_basis_prompt_and_newer_go_to_date(
     prompts_answer_none = _Prompts(answer=None)
     monkeypatch.setattr(controller_module, "ask_basis_change_choice", prompts_answer_none)
     jumps: list[bool] = []
-    real_jump = window._chart.plot_manager.price_viewbox().jump_to_last_bar
+    real_jump = window._single_pane._chart.plot_manager.price_viewbox().jump_to_last_bar
 
     def spy_jump_last() -> None:
         jumps.append(True)
         real_jump()
 
     monkeypatch.setattr(
-        window._chart.plot_manager.price_viewbox(),
+        window._single_pane._chart.plot_manager.price_viewbox(),
         "jump_to_last_bar",
         spy_jump_last,
     )
 
     drag_active[0] = False
-    window._flush_held_history_merge()
+    window._single_pane._flush_held_history_merge()
     assert candle_draws == 0
     assert len(prompts_answer_none.messages) == 1
     assert jumps == [True]
-    assert window._load_state.go_to_date_target is None
+    assert window._single_pane._load_state.go_to_date_target is None
     assert _phase(window) is ChartLoadPhase.SETTLED
 
 
@@ -1406,19 +1409,19 @@ def test_symbol_switch_during_cached_refresh_ignores_old_result(
 
     monkeypatch.setattr(source, "fetch_bars", gate_xbi)
     _clock(monkeypatch, _at(10, 41))
-    window._load()
-    qtbot.waitUntil(lambda: window._load_state.phase is ChartLoadPhase.CACHED, timeout=5000)
+    window._single_pane._load()
+    qtbot.waitUntil(lambda: window._single_pane._load_state.phase is ChartLoadPhase.CACHED, timeout=5000)
     assert gated.wait(5)
 
     # Switch to QQQ while XBI is still refreshing.
-    window._state.symbol = "QQQ"
-    window._load()
+    window._single_pane._state.symbol = "QQQ"
+    window._single_pane._load()
     gate.set()
     bars = _settled(qtbot, window)
 
-    assert window._current_series is not None
-    assert window._current_series.symbol == "QQQ"
-    assert bars == window._current_series.bars
+    assert window._single_pane._current_series is not None
+    assert window._single_pane._current_series.symbol == "QQQ"
+    assert bars == window._single_pane._current_series.bars
 
 
 def test_timeframe_switch_plus_full_redraw_refreshes_level1_once(
@@ -1443,14 +1446,14 @@ def test_timeframe_switch_plus_full_redraw_refreshes_level1_once(
     monkeypatch.setattr(window, "_refresh_level1", lambda: level1_calls.append(1))
 
     full_redraws = 0
-    real_fetch_done = window._on_fetch_done
+    real_fetch_done = window._single_pane._on_fetch_done
 
     def spy_done(series: OHLCVSeries, history_complete: bool = True) -> None:
         nonlocal full_redraws
         full_redraws += 1
         real_fetch_done(series, history_complete=history_complete)
 
-    monkeypatch.setattr(window, "_on_fetch_done", spy_done)
+    monkeypatch.setattr(window._single_pane, "_on_fetch_done", spy_done)
 
     window._on_timeframe_changed(Timeframe.DAILY)
     _settled(qtbot, window)
@@ -1475,58 +1478,60 @@ def test_stale_pending_older_date_and_ctrl_g_older_go_to_oldest_and_recover(
     # 1. Pending older date when network fails -> jumps to oldest bar, clears target,
     #    STALE does not set older_history_stopped.
     jumps_first: list[bool] = []
-    real_jump_first = window._chart.plot_manager.price_viewbox().jump_to_first_bar
+    real_jump_first = window._single_pane._chart.plot_manager.price_viewbox().jump_to_first_bar
 
     def spy_jump_first() -> None:
         jumps_first.append(True)
         real_jump_first()
 
     monkeypatch.setattr(
-        window._chart.plot_manager.price_viewbox(),
+        window._single_pane._chart.plot_manager.price_viewbox(),
         "jump_to_first_bar",
         spy_jump_first,
     )
 
     source.fail = True
-    window._load()
-    window._start_go_to_date(older_date, carried=True)
+    window._single_pane._load()
+    window._single_pane._start_go_to_date(older_date, carried=True)
     qtbot.waitUntil(
-        lambda: window._load_state.phase is ChartLoadPhase.STALE
+        lambda: window._single_pane._load_state.phase is ChartLoadPhase.STALE
         and not window._chart_load_tasks,
         timeout=5000,
     )
     assert jumps_first == [True]
-    assert window._load_state.go_to_date_target is None
-    assert window._load_state.older_history_is_stopped() is False
+    assert window._single_pane._load_state.go_to_date_target is None
+    assert window._single_pane._load_state.older_history_is_stopped() is False
 
     # 2. Ctrl+G older than cached bars while STALE -> jumps to oldest bar at once,
     #    leaves no pending target, and does not start older history.
     jumps_first.clear()
     older_calls: list[int] = []
-    real_older = window._on_older_history_wanted
+    real_older = window._single_pane._on_older_history_wanted
 
     def spy_older(bars: int) -> None:
         older_calls.append(bars)
         real_older(bars)
 
-    monkeypatch.setattr(window, "_on_older_history_wanted", spy_older)
-    window._start_go_to_date(older_date, carried=False)
+    monkeypatch.setattr(window._single_pane, "_on_older_history_wanted", spy_older)
+    window._single_pane._chart.older_history_wanted.disconnect()
+    window._single_pane._chart.older_history_wanted.connect(spy_older)
+    window._single_pane._start_go_to_date(older_date, carried=False)
     assert jumps_first == [True]
-    assert window._load_state.go_to_date_target is None
+    assert window._single_pane._load_state.go_to_date_target is None
     assert older_calls == []
     assert not window._chart_load_tasks
 
     # 3. After recovery (unchanged live refresh), older history pages normally again!
     source.fail = False
     _poll(qtbot, window, _at(10, 30), monkeypatch)
-    assert window._load_state.phase is ChartLoadPhase.SETTLED
-    assert window._load_state.settled_for_older_history(
-        symbol=window._state.symbol,
-        timeframe=window._state.timeframe,
+    assert window._single_pane._load_state.phase is ChartLoadPhase.SETTLED
+    assert window._single_pane._load_state.settled_for_older_history(
+        symbol=window._single_pane._state.symbol,
+        timeframe=window._single_pane._state.timeframe,
         connection=window._selected_route.connection,
         task_running_for_symbol=False,
     ) is not None
     # Triggering Ctrl+G to an older date after recovery now initiates older history!
-    window._start_go_to_date(older_date, carried=False)
+    window._single_pane._start_go_to_date(older_date, carried=False)
     assert len(older_calls) >= 1
     _settled(qtbot, window)

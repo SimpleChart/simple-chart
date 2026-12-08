@@ -83,12 +83,46 @@ QPushButton#timeframeButton:disabled {
 QLabel#dataSourceStatusLabel {
     color: $text_secondary;
 }
+QToolButton#splitViewButton {
+    background: transparent;
+    border: 1px solid $control_border;
+    border-radius: 3px;
+}
+QToolButton#splitViewButton:hover { background: $raised; }
+QToolButton#splitViewButton:checked {
+    background: $tool_checked_background;
+    border: 1px solid $tool_checked_border;
+}
+QToolButton#splitViewButton:checked:hover {
+    background: $tool_checked_background;
+    border: 1px solid $primary;
+}
 QToolButton#applicationSettingsButton {
     background: transparent;
     border: 1px solid $control_border;
     border-radius: 3px;
 }
 QToolButton#applicationSettingsButton:hover { background: $raised; }
+
+/* Split view timeframe strip and divider */
+QWidget#timeframeBar[compact="true"] {
+    background: $panel;
+    border-bottom: 2px solid $panel_border;
+}
+QWidget#timeframeBar[compact="true"][focusedPane="true"] {
+    border-bottom: 2px solid $primary;
+}
+QWidget#timeframeBar[compact="true"] QPushButton#timeframeButton {
+    font-size: 11px;
+    padding: 1px 0px;
+}
+QSplitter::handle {
+    background: $panel_border;
+    width: 4px;
+}
+QSplitter::handle:hover {
+    background: $primary;
+}
 
 /* Watchlist */
 QLabel#watchlistSymbolLabel {

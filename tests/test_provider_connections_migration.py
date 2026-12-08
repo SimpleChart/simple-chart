@@ -13,6 +13,7 @@ from pytestqt.qtbot import QtBot
 import app.controller as controller
 import main as entrypoint
 from app import application_settings as settings
+from app.chart_pane import ChartPane
 from data.cache import Cache
 from data.provider.base import DataProvider
 from data.provider.config import ProviderConnection
@@ -148,7 +149,7 @@ def test_missing_provider_is_hidden_for_one_session_then_restored(
         controller, "initialize_keyring_credential_store",
         lambda *, registry: initialize_keyring_credential_store(keyring, registry=registry),
     )
-    monkeypatch.setattr(controller.MainWindow, "_load", lambda self: None)
+    monkeypatch.setattr(ChartPane, "_load", lambda pane, *args, **kwargs: None)
     monkeypatch.setattr(controller.MainWindow, "_refresh_watchlist_snapshots", lambda self: None)
     monkeypatch.setattr(controller.MainWindow, "_refresh_level1", lambda self: None)
     window = controller.MainWindow(str(path), provider_registry=skip)

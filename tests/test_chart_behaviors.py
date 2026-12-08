@@ -87,15 +87,15 @@ def test_chart_keyboard_navigation_left_right_home_end(
     qtbot.waitExposed(window)
     _render(window, _trending_series(250))
 
-    vb = window._chart.plot_manager.price_viewbox()
-    vol_vb = window._chart._volume_panel.ax.vb
+    vb = window._single_pane._chart.plot_manager.price_viewbox()
+    vol_vb = window._single_pane._chart._volume_panel.ax.vb
     assert vb.v_autozoom
     vb.update_y_zoom(100.0, 140.0)
     QApplication.processEvents()
     initial_rect = vb.viewRect()
     initial_vol_high = float(vol_vb.viewRect().bottom())
 
-    plot = window._chart._master
+    plot = window._single_pane._chart._master
     plot.setFocus()
     QApplication.processEvents()
     assert plot.hasFocus()
@@ -146,7 +146,7 @@ def test_chart_keyboard_navigation_does_not_steal_keys_from_symbol_entry_watchli
     qtbot.waitExposed(window)
     _render(window, _series(250))
 
-    vb = window._chart.plot_manager.price_viewbox()
+    vb = window._single_pane._chart.plot_manager.price_viewbox()
     vb.update_y_zoom(100.0, 140.0)
     QApplication.processEvents()
 

@@ -113,19 +113,19 @@ def test_user_days_declaration_drives_reference_window_lookback_and_reference_on
     monkeypatch.setattr(controller, "INITIAL_EXTENSIONS", [(_DAYS, {})])
     plots = _capture_plots(window, monkeypatch)
     renders: list[tuple[bool, bool]] = []
-    render = window._render
+    render = window._single_pane._render
 
     def capture(series: OHLCVSeries, history_complete: bool = True) -> None:
         render(series, history_complete)
         renders.append((history_complete, _DAYS in plots))
 
-    monkeypatch.setattr(window, "_render", capture)
+    monkeypatch.setattr(window._single_pane, "_render", capture)
     candles = _show(qtbot, window, timeframe)
-    request = window._load_state.current_request
-    displayed = window._current_series
+    request = window._single_pane._load_state.current_request
+    displayed = window._single_pane._current_series
     assert request is not None and displayed is not None
     assert request.lookback_bars == 0
-    assert window._extensions.lookback_bars_for(_SYMBOL, Timeframe.DAILY) == 10_000
+    assert window._single_pane._extensions.lookback_bars_for(_SYMBOL, Timeframe.DAILY) == 10_000
     assert renders[0] == (timeframe == Timeframe.WEEKLY, True)
     assert any(tf == Timeframe.DAILY and start == source.floor for tf, start, _ in source.calls)
     references = window._cache.get_bars(
@@ -140,8 +140,8 @@ def test_user_days_declaration_drives_reference_window_lookback_and_reference_on
     if timeframe == Timeframe.MIN5:
         assert candles[-1].timestamp.astimezone(ET).date() == today
         window._cache.put_bars(_YAHOO, _SYMBOL, Timeframe.DAILY, [_daily(today, 999)])
-        window._on_live_refresh_done(request, displayed, same_candles)
-        assert window._current_series is displayed
+        window._single_pane._on_live_refresh_done(request, displayed, same_candles)
+        assert window._single_pane._current_series is displayed
         np.testing.assert_array_equal(plots[_DAYS], old_values)
         corrected = [bar for bar in references if bar.timestamp.date() < today][-1]
     else:
@@ -150,9 +150,9 @@ def test_user_days_declaration_drives_reference_window_lookback_and_reference_on
 
     updated = _price_bar(corrected.timestamp, corrected.close + 8)
     window._cache.put_bars(_YAHOO, _SYMBOL, Timeframe.DAILY, [updated])
-    window._on_live_refresh_done(request, displayed, same_candles)
+    window._single_pane._on_live_refresh_done(request, displayed, same_candles)
 
-    assert window._current_series is same_candles
+    assert window._single_pane._current_series is same_candles
     assert plots[_DAYS][-1] == pytest.approx(old_values[-1] + 4)
     assert same_candles.bars == candles
 
@@ -187,8 +187,8 @@ def test_a_raising_declaration_disables_only_the_faulting_extension(
     assert _guard.is_disabled(_FAULT)
     assert not _guard.is_disabled(_BARS)
     assert set(plots) == {f"{_BARS}_17"}
-    assert window._load_state.current_request is not None
-    assert window._load_state.current_request.lookback_bars == 17
+    assert window._single_pane._load_state.current_request is not None
+    assert window._single_pane._load_state.current_request.lookback_bars == 17
 
 
 _BAD_DECLARATIONS = {
@@ -244,44 +244,44 @@ def _assert_declaration_isolated(
         for i in range(INITIAL_VISIBLE_BARS + 17)
     ]
     series = OHLCVSeries(_SYMBOL, Timeframe.MIN5, bars)
-    window._state.symbol = window._extensions.loaded_symbol = series.symbol
-    window._state.timeframe = series.timeframe
-    window._state.extensions = [
+    window._single_pane._state.symbol = window._single_pane._extensions.loaded_symbol = series.symbol
+    window._single_pane._state.timeframe = series.timeframe
+    window._single_pane._state.extensions = [
         ChartExtensionState(_FAULT, {"period": 99}), ChartExtensionState(_BARS, {"period": 17}),
     ]
     route = window._route_for_symbol(series.symbol)
-    request = window._make_chart_load_request(series.symbol, series.timeframe, route.connection)
-    window._load_state.requested(request)
-    window._load_state.finished(
+    request = window._single_pane._make_chart_load_request(series.symbol, series.timeframe, route.connection)
+    window._single_pane._load_state.requested(request)
+    window._single_pane._load_state.finished(
         request,
         series,
         symbol=series.symbol,
         timeframe=series.timeframe,
         connection=route.connection,
     )
-    window._load_state.display_fetched(series)
-    pm = window._chart.plot_manager
+    window._single_pane._load_state.display_fetched(series)
+    pm = window._single_pane._chart.plot_manager
     if phase == "sizing":
         assert _guard.is_disabled(_FAULT)
         assert request.lookback_bars == 17
-        window._render(series)
+        window._single_pane._render(series)
     else:
-        window._render(series)
+        window._single_pane._render(series)
         assert set(pm.active_series_keys()) == {f"{_FAULT}_99", f"{_BARS}_17"}
         fault_active = True
         if phase in ("refresh", "reference_refresh"):
             refreshed = OHLCVSeries(series.symbol, series.timeframe, bars.copy())
             if phase == "refresh":
                 refreshed.bars[-1] = _price_bar(bars[-1].timestamp, bars[-1].close + 5)
-            window._on_live_refresh_done(request, series, refreshed)
-            assert window._current_series is (refreshed if phase == "refresh" else series)
+            window._single_pane._on_live_refresh_done(request, series, refreshed)
+            assert window._single_pane._current_series is (refreshed if phase == "refresh" else series)
         else:
-            window._render(series, history_complete=phase == "full")
+            window._single_pane._render(series, history_complete=phase == "full")
 
     assert _guard.is_disabled(_FAULT)
     assert not _guard.is_disabled(_BARS)
     assert pm.active_series_keys() == [f"{_BARS}_17"]
-    assert window._extension_runtime.pending_history_start_ms is None
+    assert window._single_pane._extension_runtime.pending_history_start_ms is None
 
 
 @pytest.mark.parametrize("phase", ["sizing", "partial", "full", "refresh"])
@@ -297,18 +297,18 @@ def test_junk_declarations_disable_only_the_faulting_extension(
     )
     for hook, case, bad in cases:
         with isolated_extension_case(f"{phase} path, {hook}={bad!r} ({case})"):
-            assert window._chart.plot_manager.drawn_renders() == []
-            assert window._chart.legend._labels == {}
+            assert window._single_pane._chart.plot_manager.drawn_renders() == []
+            assert window._single_pane._chart.legend._labels == {}
             _assert_declaration_isolated(window, hook, bad, phase)
 
-            window._state.extensions.clear()
-            window._reload_extensions(draw_bars=False)
+            window._single_pane._state.extensions.clear()
+            window._single_pane._reload_extensions(draw_bars=False)
             QApplication.processEvents()
-            assert not window._extensions._cleanup_scheduled
+            assert not window._single_pane._extensions._cleanup_scheduled
             for dialog in _notice_dialogs(window):
                 dialog.close()
-            window._load_state = ChartLoadState()
-            window._extension_runtime._render_targets.clear()
+            window._single_pane._load_state = ChartLoadState()
+            window._single_pane._extension_runtime._render_targets.clear()
 
 
 @pytest.mark.parametrize("hook", ["lookback_periods", "history_lookback_days"])
@@ -354,11 +354,11 @@ def test_valid_lookbacks_keep_their_sizing_and_deferral(
     register_extension(LookbackProbe)
     window = _window(qtbot, tmp_path / "chart.db", monkeypatch, _LimitedDailySource(None))
     timeframe = Timeframe.MIN5
-    window._extensions.loaded_symbol = _SYMBOL
-    window._state.extensions = [ChartExtensionState(_FAULT, {"period": 3})]
-    assert window._extensions.lookback_bars_for(_SYMBOL, timeframe) == bars
+    window._single_pane._extensions.loaded_symbol = _SYMBOL
+    window._single_pane._state.extensions = [ChartExtensionState(_FAULT, {"period": 3})]
+    assert window._single_pane._extensions.lookback_bars_for(_SYMBOL, timeframe) == bars
     series = OHLCVSeries(_SYMBOL, timeframe, [_price_bar(_at(date(2026, 10, 26), 9, 30), 100)])
-    runtime = window._extension_runtime
+    runtime = window._single_pane._extension_runtime
     assert bool(runtime.render_all(series, history_complete=False)) == (periods == 0)
     assert bool(runtime.render_all(series))
     assert not _guard.is_disabled(_FAULT)
@@ -368,9 +368,9 @@ def test_partial_lookback_estimate_stays_inside_datetime_range(
     qtbot: QtBot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     window = _window(qtbot, tmp_path / "chart.db", monkeypatch, _LimitedDailySource(None))
-    window._state.extensions = [ChartExtensionState(_BARS, {"period": 1_000_000})]
+    window._single_pane._state.extensions = [ChartExtensionState(_BARS, {"period": 1_000_000})]
     series = OHLCVSeries(_SYMBOL, Timeframe.DAILY, [_daily(date(2026, 10, 26), 100)])
-    runtime = window._extension_runtime
+    runtime = window._single_pane._extension_runtime
     assert runtime.render_all(series, history_complete=False) == []
     pending = runtime.pending_history_start_ms
     assert pending is not None and ms_to_datetime(pending) == datetime.min.replace(tzinfo=UTC)
@@ -401,7 +401,7 @@ def test_junk_declaration_during_partial_render_with_output_safety(tmp_path: Pat
             try:
                 _assert_declaration_isolated(window, "history_lookback_days", "junk", "partial")
                 app.processEvents()
-                assert window._chart.plot_manager.active_series_keys() == ["period_bars_probe_17"]
+                assert window._single_pane._chart.plot_manager.active_series_keys() == ["period_bars_probe_17"]
             finally:
                 window.close()
         print("partial render survived", flush=True)
@@ -431,19 +431,19 @@ def test_paged_5m_keeps_all_waiting_instances_when_the_short_one_renders(
     if window._router.fallback_route is route:
         window._router.fallback_route = replacement
     window._router.selected_route = replacement
-    window._state.symbol = "XBI"
-    window._state.timeframe = Timeframe.MIN5
+    window._single_pane._state.symbol = "XBI"
+    window._single_pane._state.timeframe = Timeframe.MIN5
     def probe_keys() -> set[str]:
         return {
-            key for key in window._chart.plot_manager.active_series_keys()
+            key for key in window._single_pane._chart.plot_manager.active_series_keys()
             if key.startswith(_BARS)
         }
 
-    window._load()
+    window._single_pane._load()
     try:
-        qtbot.waitUntil(lambda: window._load_state.phase is ChartLoadPhase.PARTIAL, timeout=10_000)
-        recent = window._current_series
-        request = window._load_state.current_request
+        qtbot.waitUntil(lambda: window._single_pane._load_state.phase is ChartLoadPhase.PARTIAL, timeout=10_000)
+        recent = window._single_pane._current_series
+        request = window._single_pane._load_state.current_request
         assert request is not None and request.lookback_bars == 9000
         assert recent is not None and len(recent.bars) < INITIAL_VISIBLE_BARS + 8000
         assert probe_keys() == {f"{_BARS}_3"}
@@ -451,14 +451,14 @@ def test_paged_5m_keeps_all_waiting_instances_when_the_short_one_renders(
         missing_bars = INITIAL_VISIBLE_BARS + 8000 - len(recent.bars)
         sessions = (missing_bars + 77) // 78
         days = (sessions * 7 + 4) // 5
-        assert window._extension_runtime.pending_history_start_ms == _ms(
+        assert window._single_pane._extension_runtime.pending_history_start_ms == _ms(
             recent.bars[0].timestamp - timedelta(days=days),
         )
     finally:
         provider.gate.set()
     qtbot.waitUntil(lambda: not window._chart_load_tasks, timeout=20_000)
-    assert window._load_state.phase is ChartLoadPhase.SETTLED
-    assert window._extension_runtime.pending_history_start_ms is None
+    assert window._single_pane._load_state.phase is ChartLoadPhase.SETTLED
+    assert window._single_pane._extension_runtime.pending_history_start_ms is None
     assert probe_keys() == {
         f"{_BARS}_3", f"{_BARS}_8000", f"{_BARS}_9000",
     }
@@ -471,24 +471,24 @@ def test_weekly_bars_lookback_counts_weeks_and_loads_in_one_phase(
     params = get_extension(_BARS).default_params()
     monkeypatch.setattr(controller, "INITIAL_EXTENSIONS", [(_BARS, params)])
     phases: list[bool] = []
-    render = window._render
+    render = window._single_pane._render
 
     def capture(series: OHLCVSeries, history_complete: bool = True) -> None:
         phases.append(history_complete)
         render(series, history_complete)
 
-    monkeypatch.setattr(window, "_render", capture)
+    monkeypatch.setattr(window._single_pane, "_render", capture)
     _show(qtbot, window, Timeframe.WEEKLY)
     assert phases == [True]
-    assert window._load_state.current_request is not None
-    assert window._load_state.current_request.lookback_bars == 17
-    assert f"{_BARS}_17" in window._chart.plot_manager.active_series_keys()
+    assert window._single_pane._load_state.current_request is not None
+    assert window._single_pane._load_state.current_request.lookback_bars == 17
+    assert f"{_BARS}_17" in window._single_pane._chart.plot_manager.active_series_keys()
 
-    current = window._current_series
+    current = window._single_pane._current_series
     assert current is not None and len(current.bars) >= INITIAL_VISIBLE_BARS + 17
-    window._state.extensions = [ChartExtensionState(_BARS, params)]
+    window._single_pane._state.extensions = [ChartExtensionState(_BARS, params)]
     almost = OHLCVSeries(_SYMBOL, Timeframe.WEEKLY, current.bars[-(INITIAL_VISIBLE_BARS + 16):])
-    runtime = window._extension_runtime
+    runtime = window._single_pane._extension_runtime
     assert all(
         passed.state.name != _BARS for passed in runtime.render_all(almost, history_complete=False)
     )

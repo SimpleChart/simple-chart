@@ -86,7 +86,7 @@ def _add(window: MainWindow, monkeypatch: pytest.MonkeyPatch, label: str) -> Non
         return _select(menu, label)
 
     monkeypatch.setattr(QMenu, "exec", select)
-    button = window._chart.legend.findChild(QToolButton, "addIndicatorButton")
+    button = window._single_pane._chart.legend.findChild(QToolButton, "addIndicatorButton")
     assert button is not None
     button.click()
 
@@ -101,7 +101,7 @@ def _legend_click(
         monkeypatch.setattr(QMenu, "exec", select)
     mouse_click = cast(Callable[[QWidget, Qt.MouseButton], None], QTest.mouseClick)
     mouse_click(
-        window._chart.legend._labels[key],
+        window._single_pane._chart.legend._labels[key],
         Qt.MouseButton.RightButton if action else Qt.MouseButton.LeftButton,
     )
 
@@ -129,7 +129,7 @@ def _period(value: int, setting: str, *, default: int | None = None) -> Callable
 def _switch(window: MainWindow, qtbot: QtBot, timeframe: Timeframe) -> list[Bar]:
     window._symbol_bar._tf_buttons[timeframe].click()
     bars = _settled(qtbot, window)
-    assert window._current_series is not None and window._current_series.timeframe == timeframe
+    assert window._single_pane._current_series is not None and window._single_pane._current_series.timeframe == timeframe
     return bars
 
 
@@ -138,8 +138,8 @@ def test_daily_and_regular_sma_share_the_add_menu_chart_and_legend(
 ) -> None:
     plotted = _capture_plots(window, monkeypatch)
     _show(qtbot, window, Timeframe.DAILY)
-    legend = window._chart.legend
-    drawn = window._chart.plot_manager._drawn
+    legend = window._single_pane._chart.legend
+    drawn = window._single_pane._chart.plot_manager._drawn
     assert {key: item.text() for key, item in legend._labels.items()} == {
         "sma_5": "Daily SMA 5", _DAILY_20: "Daily SMA 20", "sma_50": "Daily SMA 50",
         "five_day_marker": "5-Day Marker",
@@ -207,12 +207,12 @@ def test_daily_and_regular_sma_share_the_add_menu_chart_and_legend(
     assert {_DAILY_20, _REGULAR_20} <= set(legend._labels)
     assert np.isfinite(plotted[_DAILY_20][-1]) and np.isfinite(plotted[_REGULAR_20][-1])
     assert plotted[_DAILY_20][-1] != plotted[_REGULAR_20][-1]
-    displayed, request = window._current_series, window._load_state.current_request
+    displayed, request = window._single_pane._current_series, window._single_pane._load_state.current_request
     assert displayed is not None and request is not None
     refreshed = replace(displayed, bars=[*bars[:-1], _price_bar(bars[-1].timestamp, bars[-1].close + 10)])
     before = {key: plotted[key][-1] for key in (_DAILY_20, _REGULAR_20)}
-    window._on_live_refresh_done(request, displayed, refreshed)
-    assert window._current_series is refreshed
+    window._single_pane._on_live_refresh_done(request, displayed, refreshed)
+    assert window._single_pane._current_series is refreshed
     for key in before:
         assert key in legend._labels and key in drawn
         assert plotted[key][-1] == pytest.approx(before[key] + 0.5)
@@ -236,9 +236,9 @@ def test_regular_sma_uses_chart_closes_and_bar_lookback(
     monkeypatch.setattr(controller, "INITIAL_EXTENSIONS", [])
     plotted = _capture_plots(window, monkeypatch)
     start = datetime(2025, 1, 6, 14, 30, tzinfo=UTC)
-    window._state.symbol = _SYMBOL
+    window._single_pane._state.symbol = _SYMBOL
     _accept(monkeypatch, _REGULAR, _period(20, "Bars", default=20))
-    window._on_fetch_done(OHLCVSeries(_SYMBOL, Timeframe.DAILY, [_price_bar(start, 100)]))
+    window._single_pane._on_fetch_done(OHLCVSeries(_SYMBOL, Timeframe.DAILY, [_price_bar(start, 100)]))
     _add(window, monkeypatch, _REGULAR)
     for timeframe in (
         Timeframe.MIN5, Timeframe.MIN15, Timeframe.MIN30, Timeframe.MIN39, Timeframe.MIN65,
@@ -247,31 +247,31 @@ def test_regular_sma_uses_chart_closes_and_bar_lookback(
         step = timedelta(weeks=1) if timeframe == Timeframe.WEEKLY else timedelta(minutes=timeframe.minutes or 1440)
         closes = [100.0 + (i * i % 37) / 8 for i in range(49)]
         bars = [_price_bar(start + step * i, close) for i, close in enumerate(closes)]
-        window._state.timeframe = timeframe
-        window._on_fetch_done(OHLCVSeries(_SYMBOL, timeframe, bars))
+        window._single_pane._state.timeframe = timeframe
+        window._single_pane._on_fetch_done(OHLCVSeries(_SYMBOL, timeframe, bars))
         expected = [np.nan] * 19 + [sum(closes[end - 20:end]) / 20 for end in range(20, len(closes) + 1)]
         np.testing.assert_allclose(plotted[_REGULAR_20], expected, rtol=0, atol=1e-12, err_msg=timeframe.value)
 
     timeframe, period = Timeframe.MIN5, 95
-    window._state.timeframe = timeframe
+    window._single_pane._state.timeframe = timeframe
     _accept(monkeypatch, _REGULAR, _period(period, "Bars"))
     _add(window, monkeypatch, _REGULAR)
     route = window._route_for_symbol(_SYMBOL)
-    request = window._make_chart_load_request(_SYMBOL, timeframe, route.connection)
+    request = window._single_pane._make_chart_load_request(_SYMBOL, timeframe, route.connection)
     assert request.lookback_bars == period
     bars = [_price_bar(start + timedelta(minutes=5 * i), 100 + i % 17) for i in range(INITIAL_VISIBLE_BARS + period)]
     almost = OHLCVSeries(_SYMBOL, timeframe, bars[1:])
-    window._on_fetch_done(almost, history_complete=False)
+    window._single_pane._on_fetch_done(almost, history_complete=False)
     long_key = f"sma_bars_{period}"
-    assert window._chart.plot_manager.active_series_keys() == [_REGULAR_20]
-    assert window._chart.legend.extension_text(long_key) is None
-    assert window._extension_runtime.pending_history_start_ms == int(
+    assert window._single_pane._chart.plot_manager.active_series_keys() == [_REGULAR_20]
+    assert window._single_pane._chart.legend.extension_text(long_key) is None
+    assert window._single_pane._extension_runtime.pending_history_start_ms == int(
         (almost.bars[0].timestamp - timedelta(days=2)).timestamp() * 1000,
     )
-    window._apply_history_merge(replace(almost, bars=bars), history_complete=False)
-    assert set(window._chart.plot_manager.active_series_keys()) == {_REGULAR_20, long_key}
-    assert window._extension_runtime.pending_history_start_ms is None
-    assert window._chart.legend.extension_text(long_key) == f"SMA {period}"
+    window._single_pane._apply_history_merge(replace(almost, bars=bars), history_complete=False)
+    assert set(window._single_pane._chart.plot_manager.active_series_keys()) == {_REGULAR_20, long_key}
+    assert window._single_pane._extension_runtime.pending_history_start_ms is None
+    assert window._single_pane._chart.legend.extension_text(long_key) == f"SMA {period}"
     assert plotted[long_key][-1] == pytest.approx(sum(bar.close for bar in bars[-period:]) / period)
 
 
@@ -282,8 +282,8 @@ def test_daily_pivots_restore_configured_hidden_levels_after_weekly(
     daily = _show(qtbot, window, Timeframe.DAILY)
     _accept(monkeypatch, _PIVOTS)
     _add(window, monkeypatch, _PIVOTS)
-    legend = window._chart.legend
-    manager = window._chart.plot_manager
+    legend = window._single_pane._chart.legend
+    manager = window._single_pane._chart.plot_manager
     assert legend.extension_text("pivot_points") == _PIVOTS
 
     def configure(dialog: ExtensionConfigDialog) -> None:
@@ -295,7 +295,7 @@ def test_daily_pivots_restore_configured_hidden_levels_after_weekly(
 
     _accept(monkeypatch, _PIVOTS, configure)
     _legend_click(window, monkeypatch, "pivot_points", "Configure...")
-    pivots = window._state.get_extension("pivot_points")
+    pivots = window._single_pane._state.get_extension("pivot_points")
     assert pivots is not None
     params = pivots.params.copy()
     assert params["periods"] == 2 and params["method"].value == "fibonacci"
@@ -326,20 +326,20 @@ def test_daily_pivots_restore_configured_hidden_levels_after_weekly(
     assert not manager.drawn_renders() and not legend._labels
     assert status.text() == f"{_WEEKLY_NOTICE} {_CORRECTION_NOTICE}"
 
-    weekly = window._current_series
+    weekly = window._single_pane._current_series
     assert weekly is not None
     correction = False
-    window._apply_history_merge(weekly)
+    window._single_pane._apply_history_merge(weekly)
     assert status.text() == _WEEKLY_NOTICE
     correction = True
-    window._on_fetch_done(weekly, history_complete=False)
+    window._single_pane._on_fetch_done(weekly, history_complete=False)
     assert status.text() == f"{_WEEKLY_NOTICE} Loading older history..."
     correction = False
-    window._apply_history_merge(weekly)
+    window._single_pane._apply_history_merge(weekly)
     assert status.text() == _WEEKLY_NOTICE
     _add(window, monkeypatch, _PIVOTS)
     assert duplicate_messages == [f"{_PIVOTS} is already on this chart. Use Configure on it to change its settings."]
-    assert window._state.get_extension("pivot_points") is pivots and not legend._labels
+    assert window._single_pane._state.get_extension("pivot_points") is pivots and not legend._labels
 
     _switch(window, qtbot, Timeframe.DAILY)
     assert status.text() == "" and pivots.params == params

@@ -70,7 +70,7 @@ def _series(count: int, start: int = 0) -> OHLCVSeries:
 
 
 def _fill_item(window: MainWindow, key: str) -> FillBetweenItem:
-    item = window._chart.plot_manager._drawn[key][FillBetweenRender].item
+    item = window._single_pane._chart.plot_manager._drawn[key][FillBetweenRender].item
     assert isinstance(item, FillBetweenItem)
     return item
 
@@ -103,9 +103,9 @@ def test_bollinger_plugin_add_configure_toggle_remove_and_switch_symbol(
         messages.append(message)
 
     monkeypatch.setattr(controller, "show_information", show_message)
-    legend = window._chart.legend
+    legend = window._single_pane._chart.legend
     add = next(button for button in legend.findChildren(QToolButton) if button.toolTip() == "Add indicator")
-    pm = window._chart.plot_manager
+    pm = window._single_pane._chart.plot_manager
     ax = pm._price_panel.ax
     before = list(ax.items)
     add.click()
@@ -120,13 +120,13 @@ def test_bollinger_plugin_add_configure_toggle_remove_and_switch_symbol(
     assert fill._paths[0][0].name() == "#0044aa"
 
     add.click()
-    assert len(window._state.extensions) == 1
+    assert len(window._single_pane._state.extensions) == 1
     assert set(ax.items) == set(before + items)
     assert len(messages) == 1 and "already on this chart" in messages[0]
 
-    window._extensions.on_extension_toggled(_MIDDLE)
+    window._single_pane._extensions.on_extension_toggled(_MIDDLE)
     assert all(not item.isVisible() for item in items)
-    window._extensions.on_extension_toggled(_MIDDLE)
+    window._single_pane._extensions.on_extension_toggled(_MIDDLE)
     assert all(item.isVisible() for item in items)
 
     def pick_color(*_args: object) -> QColor:
@@ -141,13 +141,13 @@ def test_bollinger_plugin_add_configure_toggle_remove_and_switch_symbol(
     with monkeypatch.context() as config:
         config.setattr(QColorDialog, "getColor", pick_color)
         config.setattr(ExtensionConfigDialog, "exec", configure)
-        window._extensions.on_extension_configure(_MIDDLE)
+        window._single_pane._extensions.on_extension_configure(_MIDDLE)
     assert _fill_item(window, _MIDDLE) is fill
     assert set(ax.items) == set(before + items)
     _paint(fill)
     assert fill._paths[0][0].name() == "#b02040"
 
-    window._extensions.on_extension_remove(_MIDDLE)
+    window._single_pane._extensions.on_extension_remove(_MIDDLE)
     assert all(item not in ax.items and item.scene() is None for item in items)
     assert set(ax.items) == set(before) and legend._labels == {}
 
@@ -155,7 +155,7 @@ def test_bollinger_plugin_add_configure_toggle_remove_and_switch_symbol(
     readded = [item for item in ax.items if item not in before]
     assert len(readded) == 4
     window._on_symbol_changed("QQQ")
-    window._chart_load_timer.stop()
+    window._single_pane._chart_load_timer.stop()
     assert all(item not in ax.items and item.scene() is None for item in readded)
     assert pm.active_series_keys() == [] and legend._labels == {}
 
@@ -171,7 +171,7 @@ def test_bollinger_period_units_share_the_add_menu_and_keep_independent_shading(
     daily = [_daily(day, close) for day, close in zip(days, closes, strict=True)]
     _render(window, OHLCVSeries("SPY", Timeframe.DAILY, daily))
     window._cache.put_bars("yfinance", "SPY", Timeframe.DAILY, daily)
-    add = window._chart.legend.findChild(QToolButton, "addIndicatorButton")
+    add = window._single_pane._chart.legend.findChild(QToolButton, "addIndicatorButton")
     assert add is not None
     for plugin in (daily_plugin, bollinger_plugin):
         _select_bollinger(monkeypatch, plugin)
@@ -196,7 +196,7 @@ def test_bollinger_period_units_share_the_add_menu_and_keep_independent_shading(
         np.testing.assert_array_equal(plots[f"{_DAILY_BOLLINGER}_{band}"][12::13], values)
         assert plots[f"{_DAILY_BOLLINGER}_{band}"][-1] != plots[f"{_BOLLINGER}_{band}"][-1]
 
-    drawn = window._chart.plot_manager._drawn
+    drawn = window._single_pane._chart.plot_manager._drawn
     for plugin, key, other, setting in (
         (daily_plugin, daily_key, _MIDDLE, "Days"),
         (bollinger_plugin, _MIDDLE, daily_key, "Bars"),
@@ -240,10 +240,10 @@ def test_per_bar_colors_crossings_gaps_and_no_same_color_seam(render_window: Mai
     second[9] = np.nan
     colors = [_BLUE, _RED, _GREEN, _GREEN, _RED, _RED, _RED, None, _RED, _RED, _RED, _BLUE]
     fill = FillBetweenRender("own", first, second, colors, 0.5)
-    window._extensions.draw_extension_render(_render_pass(ChartExtensionRender(fills=[fill]), fill.key))
+    window._single_pane._extensions.draw_extension_render(_render_pass(ChartExtensionRender(fills=[fill]), fill.key))
     item = _fill_item(window, fill.key)
     rect = QRectF(0, 0, 12, 10)
-    ax = window._chart.plot_manager._price_panel.ax
+    ax = window._single_pane._chart.plot_manager._price_panel.ax
     ax.vb.setRange(rect, padding=0)
     image = _paint(item, rect)
 
@@ -257,11 +257,11 @@ def test_per_bar_colors_crossings_gaps_and_no_same_color_seam(render_window: Mai
         assert pixel(x, 6).alpha() == 0
     assert pixel(5.5, 6) == pixel(7.5, 6) == QColor(255, 0, 0, 128)
     assert pixel(10.5, 6) == QColor(0, 0, 255, 128)
-    assert window._chart.legend._labels == {}
+    assert window._single_pane._chart.legend._labels == {}
     assert item.shape().isEmpty() and item.acceptedMouseButtons() == Qt.MouseButton.NoButton
 
     fill.opacity = 0.25
-    window._extensions.draw_extension_render(_render_pass(ChartExtensionRender(fills=[fill]), fill.key))
+    window._single_pane._extensions.draw_extension_render(_render_pass(ChartExtensionRender(fills=[fill]), fill.key))
     assert _fill_item(window, fill.key) is item
     image = _paint(item, rect)
     assert pixel(2, 6) == QColor(0, 255, 0, 64)
@@ -272,17 +272,17 @@ def test_fill_stacking_ranges_and_render_visibility(render_window: MainWindow, q
     _render(window, _series(12))
     window.resize(1000, 700)
     window.show()
-    pm = window._chart.plot_manager
+    pm = window._single_pane._chart.plot_manager
     ax = pm._price_panel.ax
     line = SeriesRender("shared", np.full(12, 103.0), "Line", _RED, 1.0)
     fill = FillBetweenRender(line.key, np.full(12, 1.0e6), line.values, _BLUE, 0.4)
-    window._extensions.draw_extension_render(_render_pass(ChartExtensionRender(series=[line]), line.key))
+    window._single_pane._extensions.draw_extension_render(_render_pass(ChartExtensionRender(series=[line]), line.key))
     pm.refresh(preserve_view=True)
     ax.vb.refresh_all_y_zoom()
     view = ax.vb.viewRange()
 
     complete = _render_pass(ChartExtensionRender(series=[line], fills=[fill]), line.key)
-    window._extensions.draw_extension_render(complete)
+    window._single_pane._extensions.draw_extension_render(complete)
     pm.refresh(preserve_view=True)
     ax.vb.refresh_all_y_zoom()
     item = _fill_item(window, line.key)
@@ -299,7 +299,7 @@ def test_fill_stacking_ranges_and_render_visibility(render_window: MainWindow, q
     qtbot.waitUntil(lambda: bool(item._paths))  # the real scene paints it
 
     fill.visible = False
-    window._extensions.draw_extension_render(complete)
+    window._single_pane._extensions.draw_extension_render(complete)
     assert not item.isVisible()
     pm.set_visible(line.key, False)
     pm.set_visible(line.key, True)
@@ -307,16 +307,16 @@ def test_fill_stacking_ranges_and_render_visibility(render_window: MainWindow, q
 
 
 def test_panel_fill_uses_target_transform_and_missing_target_raises(render_window: MainWindow) -> None:
-    pm = render_window._chart.plot_manager
+    pm = render_window._single_pane._chart.plot_manager
     target = "fill_panel"
     fill = FillBetweenRender("panel", np.full(2, 1000.0), np.full(2, 10.0), _BLUE, 1.0, target)
     with pytest.raises(KeyError, match=target):
         pm.draw_primitive(fill)
 
-    render_window._extensions.draw_extension_render(_render_pass(
+    render_window._single_pane._extensions.draw_extension_render(_render_pass(
         ChartExtensionRender(fills=[fill]), fill.key, target=target,
     ))
-    ax = render_window._chart.ensure_extension_panel(target).ax
+    ax = render_window._single_pane._chart.ensure_extension_panel(target).ax
     ax.vb.set_yscale(YScale(10.0))
     ax.vb.setRange(QRectF(0, -1, 1, 110), padding=0)
     item = _fill_item(render_window, fill.key)
@@ -332,35 +332,35 @@ def test_panel_fill_uses_target_transform_and_missing_target_raises(render_windo
 
 def test_own_and_shared_keys_clean_up_when_stale_and_on_preview_cancel(render_window: MainWindow) -> None:
     window = render_window
-    pm = window._chart.plot_manager
+    pm = window._single_pane._chart.plot_manager
     ax = pm._price_panel.ax
     base = list(ax.items)
     line = SeriesRender("shared", np.array([100.0, 101.0]), "Line", _RED, 1.0)
     own = FillBetweenRender("own", line.values + 1, line.values, _BLUE, 0.4)
     shared = FillBetweenRender(line.key, line.values + 2, line.values, _GREEN, 0.4)
     complete = _render_pass(ChartExtensionRender(series=[line], fills=[own, shared]), line.key, own.key)
-    window._extensions.draw_extension_render(complete)
+    window._single_pane._extensions.draw_extension_render(complete)
     own_item, shared_item = _fill_item(window, own.key), _fill_item(window, line.key)
     line_item = pm._drawn[line.key][SeriesRender].item
 
     retained = _render_pass(ChartExtensionRender(series=[line], fills=[shared]), line.key)
-    window._extensions.draw_extension_render(retained)
-    window._extensions.remove_stale_renders([retained])
+    window._single_pane._extensions.draw_extension_render(retained)
+    window._single_pane._extensions.remove_stale_renders([retained])
     assert own_item not in ax.items and own_item.scene() is None
     assert shared_item in ax.items and line_item in ax.items
-    window._extensions.remove_stale_renders([])
+    window._single_pane._extensions.remove_stale_renders([])
     assert shared_item.scene() is None and line_item.scene() is None and ax.items == base
 
-    window._extensions.drawing_session = DrawingSession("vertical_line", "preview", {}, {})
-    window._extensions.draw_preview_render(complete)
+    window._single_pane._extensions.drawing_session = DrawingSession("vertical_line", "preview", {}, {})
+    window._single_pane._extensions.draw_preview_render(complete)
     old_preview = _fill_item(window, own.key)
     preview = _fill_item(window, line.key)
     preview_line = pm._drawn[line.key][SeriesRender].item
-    window._extensions.draw_preview_render(retained)
+    window._single_pane._extensions.draw_preview_render(retained)
     assert old_preview not in ax.items and old_preview.scene() is None
     assert preview in ax.items and preview_line in ax.items
-    window._extensions.on_cancel_shortcut()
-    assert window._extensions.drawing_session is None
+    window._single_pane._extensions.on_cancel_shortcut()
+    assert window._single_pane._extensions.drawing_session is None
     assert preview.scene() is None and preview_line.scene() is None and ax.items == base
 
 
@@ -370,9 +370,9 @@ def test_history_merge_keeps_fill_aligned_after_prepend(
     window = render_window
     _render(window, _series(80))
     _select_bollinger(monkeypatch, bollinger_plugin)
-    window._extensions.on_add_extension()
+    window._single_pane._extensions.on_add_extension()
     item = _fill_item(window, _MIDDLE)
-    pm = window._chart.plot_manager
+    pm = window._single_pane._chart.plot_manager
     ax = pm._price_panel.ax
     ax.vb.set_range(20.0, 100.0, 60.0, 140.0)
     before = ax.vb.viewRect()
@@ -383,7 +383,7 @@ def test_history_merge_keeps_fill_aligned_after_prepend(
     sample = QPointF(49.5, 125.5)
     assert path_before.contains(sample)
 
-    window._apply_history_merge(_series(95, start=-15))
+    window._single_pane._apply_history_merge(_series(95, start=-15))
     assert _fill_item(window, _MIDDLE) is item
     assert ax.vb.viewRect() == before.translated(15.0, 0.0)
     _paint(item)
@@ -418,7 +418,7 @@ def test_live_poll_repaints_last_bar_color_on_same_fill_item(
     window, _ = _live_window(qtbot, tmp_path, monkeypatch, _LiveSource())
     window.show()
     _select_bollinger(monkeypatch, bollinger_plugin)
-    window._extensions.on_add_extension()
+    window._single_pane._extensions.on_add_extension()
     first_bars = _poll(qtbot, window, _at(10, 41), monkeypatch)
     item = _fill_item(window, _MIDDLE)
     qtbot.waitUntil(lambda: bool(item._paths))

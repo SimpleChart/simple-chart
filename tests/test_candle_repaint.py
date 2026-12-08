@@ -25,7 +25,7 @@ from test_older_history import (
 
 def _candle_pixels(qtbot: Any, window: MainWindow) -> int:
     QApplication.processEvents()
-    viewbox: Any = window._chart.plot_manager.price_viewbox()
+    viewbox: Any = window._single_pane._chart.plot_manager.price_viewbox()
     graphics_view = viewbox.scene().views()[0]
     region = graphics_view.mapFromScene(viewbox.sceneBoundingRect()).boundingRect()
     region = region.intersected(graphics_view.viewport().rect())
@@ -45,7 +45,7 @@ def _chart(qtbot: Any, tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> MainWi
     _seed_alpaca(db_path, Timeframe.MIN30)
     window = _alpaca_window(qtbot, db_path, monkeypatch, _FlooredSource(_FLOOR))
     # Only the explicit older load in the merge test; no automatic chain.
-    monkeypatch.setattr(window._chart, "older_history_bars_wanted", lambda: 0)
+    monkeypatch.setattr(window._single_pane._chart, "older_history_bars_wanted", lambda: 0)
     _show(qtbot, window, Timeframe.MIN30)
     window.resize(1400, 900)
     window.show()
@@ -59,7 +59,7 @@ def test_candles_stay_drawn_after_a_large_view_jump(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     window = _chart(qtbot, tmp_path, monkeypatch)
-    viewbox: Any = window._chart.plot_manager.price_viewbox()
+    viewbox: Any = window._single_pane._chart.plot_manager.price_viewbox()
 
     viewbox.translateBy(x=-800)
 
@@ -72,7 +72,7 @@ def test_candles_stay_drawn_after_jumping_to_the_oldest_bars(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     window = _chart(qtbot, tmp_path, monkeypatch)
-    viewbox: Any = window._chart.plot_manager.price_viewbox()
+    viewbox: Any = window._single_pane._chart.plot_manager.price_viewbox()
 
     viewbox.setXRange(-20, 180, padding=0)
 
@@ -85,15 +85,15 @@ def test_candles_stay_drawn_after_older_history_is_merged(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     window = _chart(qtbot, tmp_path, monkeypatch)
-    viewbox: Any = window._chart.plot_manager.price_viewbox()
+    viewbox: Any = window._single_pane._chart.plot_manager.price_viewbox()
     viewbox.setXRange(-20, 180, padding=0)
     qtbot.wait(100)
-    previous = window._current_series
+    previous = window._single_pane._current_series
     assert previous is not None
 
     _older(qtbot, window)
 
-    current = window._current_series
+    current = window._single_pane._current_series
     assert current is not None
     assert current.bars[0].timestamp < previous.bars[0].timestamp
     assert _candle_pixels(qtbot, window) > 0

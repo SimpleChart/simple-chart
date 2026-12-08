@@ -16,6 +16,7 @@ from alpaca.data.requests import StockBarsRequest
 import app.controller as controller_module
 import app.extension_runtime as extension_runtime_module
 from app.bar_comparison import BarComparisonRowKind, BarComparisonService
+from app.chart_pane import ChartPane
 from app.controller import MainWindow
 from app.state import ChartExtensionState
 from data import history_policy
@@ -268,13 +269,13 @@ def _open_window(
         "show_warning",
         lambda _parent, title, message: warnings.append(f"{title}: {message}"),
     )
-    production_load = MainWindow._load
-    monkeypatch.setattr(MainWindow, "_load", lambda window: None)
+    production_load = ChartPane._load
+    monkeypatch.setattr(ChartPane, "_load", lambda pane, *args, **kwargs: None)
     monkeypatch.setattr(MainWindow, "_refresh_watchlist_snapshots", lambda window: None)
     monkeypatch.setattr(MainWindow, "_refresh_level1", lambda window: None)
     window = MainWindow(str(db_path), provider_registry=provider_registry)
     qtbot.addWidget(window)
-    monkeypatch.setattr(MainWindow, "_load", production_load)
+    monkeypatch.setattr(ChartPane, "_load", production_load)
     return window, warnings
 
 
@@ -286,8 +287,8 @@ def _load_symbol(
 ) -> tuple[list[OHLCVSeries], list[str]]:
     delivered: list[OHLCVSeries] = []
     errors: list[str] = []
-    production_done = window._on_chart_fetch_done
-    production_error = window._on_chart_fetch_error
+    production_done = window._single_pane._on_chart_fetch_done
+    production_error = window._single_pane._on_chart_fetch_error
 
     def record_done(request: Any, series: OHLCVSeries) -> None:
         delivered.append(series)
@@ -297,16 +298,16 @@ def _load_symbol(
         errors.append(message)
         production_error(request, message)
 
-    window._on_chart_fetch_done = record_done  # type: ignore[method-assign]
-    window._on_chart_fetch_error = record_error  # type: ignore[method-assign]
-    window._state.symbol = symbol
-    window._state.timeframe = timeframe
-    window._load()
-    request = window._load_state.current_request
+    window._single_pane._on_chart_fetch_done = record_done  # type: ignore[method-assign]
+    window._single_pane._on_chart_fetch_error = record_error  # type: ignore[method-assign]
+    window._single_pane._state.symbol = symbol
+    window._single_pane._state.timeframe = timeframe
+    window._single_pane._load()
+    request = window._single_pane._load_state.current_request
     assert request is not None
     qtbot.waitUntil(
-        lambda: window._load_state.is_terminal(request)
-        and window._load_state.pending_request is None
+        lambda: window._single_pane._load_state.is_terminal(request)
+        and window._single_pane._load_state.pending_request is None
         and not window._chart_load_tasks,
         timeout=10_000,
     )
@@ -898,7 +899,7 @@ def test_repair_preserves_anchor_and_drawing_on_removed_candle_and_chart_renders
             "SELECT record_id, store_key, symbol, sort_key, payload FROM extension_records ORDER BY record_id"
         ).fetchall() == records_before
 
-    window._state.extensions = [
+    window._single_pane._state.extensions = [
         ChartExtensionState("avwap", {"anchors": []}),
         ChartExtensionState("vertical_line", {"lines": []}),
     ]
@@ -907,7 +908,7 @@ def test_repair_preserves_anchor_and_drawing_on_removed_candle_and_chart_renders
     assert errors == [] and warnings == []
     assert len(delivered) == 1
     assert removed_ts.astimezone(UTC) not in [bar.timestamp for bar in delivered[0].bars]
-    plot_manager = window._chart.plot_manager
+    plot_manager = window._single_pane._chart.plot_manager
     assert plot_manager._bar_timestamps_ns is not None
     assert len(plot_manager._bar_timestamps_ns) == len(delivered[0].bars)
     assert any(key.startswith("vertical_line_") for key in plot_manager._drawn)

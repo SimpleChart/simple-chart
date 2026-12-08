@@ -27,6 +27,64 @@ class AxisPolicy(Enum):
 R = TypeVar("R")
 
 
+class VolatileDrawingStore:
+    """In-memory volatile drawing records and shared negative-id allocator."""
+
+    def __init__(self) -> None:
+        self._records: dict[tuple[str, str], list[Any]] = {}
+        self._next_id = -1
+
+    def next_id(self) -> int:
+        record_id = self._next_id
+        self._next_id -= 1
+        return record_id
+
+    def records(self, store_key: str, symbol: str) -> list[Any]:
+        return list(self._records.get((store_key, symbol), ()))
+
+    def add(self, store_key: str, symbol: str, record: Any) -> None:
+        self._records.setdefault((store_key, symbol), []).append(record)
+
+    def replace(
+        self,
+        store_key: str,
+        symbol: str,
+        match: Callable[[Any], bool],
+        record: Any,
+    ) -> bool:
+        key = (store_key, symbol)
+        existing = self._records.get(key)
+        if not existing:
+            return False
+        changed = False
+        updated: list[Any] = []
+        for current in existing:
+            if match(current):
+                updated.append(record)
+                changed = True
+            else:
+                updated.append(current)
+        if changed:
+            self._records[key] = updated
+        return changed
+
+    def delete(
+        self,
+        store_key: str,
+        symbol: str,
+        match: Callable[[Any], bool],
+    ) -> bool:
+        key = (store_key, symbol)
+        existing = self._records.get(key)
+        if not existing:
+            return False
+        remaining = [current for current in existing if not match(current)]
+        if len(remaining) == len(existing):
+            return False
+        self._records[key] = remaining
+        return True
+
+
 class DrawingStore(ABC, Generic[R]):
     """
     Generic persistence handler for a drawing tool's records.
@@ -71,9 +129,12 @@ class DrawingStore(ABC, Generic[R]):
         self._active_symbol: str | None = None
         # Durable records for the active symbol, reloaded on each load_for_symbol.
         self._durable: list[R] = []
-        # Volatile records per symbol, kept for the lifetime of the process.
-        self._volatile: dict[str, list[R]] = {}
-        self._next_volatile_id = -1
+        shared_volatile = getattr(context, "volatile_store", None)
+        self._volatile_store: VolatileDrawingStore = (
+            shared_volatile
+            if isinstance(shared_volatile, VolatileDrawingStore)
+            else VolatileDrawingStore()
+        )
 
     # ------------------------------------------------------------------
     # Hooks the tool implements
@@ -223,8 +284,17 @@ class DrawingStore(ABC, Generic[R]):
     def _active_records(self) -> list[R]:
         if self._active_symbol is None:
             return []
-        records = self._durable + self._volatile.get(self._active_symbol, [])
+        volatile: list[R] = self._volatile_store.records(self.store_key, self._active_symbol)
+        records = self._durable + volatile
         return [record for record in records if self._visible_on_current_timeframe(record)]
+
+    def _matches_id(self, record_id: int) -> Callable[[Any], bool]:
+        return lambda current: self.record_id(current) == record_id
+
+    def _mark_context_mutated(self) -> None:
+        mark = getattr(self._context, "mark_mutated", None)
+        if callable(mark):
+            mark()
 
     def _add(self, record: R) -> None:
         symbol = self._context.current_symbol()
@@ -242,9 +312,9 @@ class DrawingStore(ABC, Generic[R]):
                 self.from_payload(persisted.record_id, persisted.symbol, persisted.sort_key, persisted.payload)
             )
         else:
-            stored = self.with_id(record, self._next_volatile_id)
-            self._next_volatile_id -= 1
-            self._volatile.setdefault(symbol, []).append(stored)
+            stored = self.with_id(record, self._volatile_store.next_id())
+            self._volatile_store.add(self.store_key, symbol, stored)
+            self._mark_context_mutated()
 
     def _update(self, record: R) -> None:
         record_id = self.record_id(record)
@@ -265,10 +335,13 @@ class DrawingStore(ABC, Generic[R]):
             self._context.update_extension_record(record_id, self.sort_key(record), self.to_payload(record))
             self._durable = [record if self.record_id(c) == record_id else c for c in self._durable]
         elif self._active_symbol is not None:
-            lines = self._volatile.get(self._active_symbol, [])
-            self._volatile[self._active_symbol] = [
-                record if self.record_id(c) == record_id else c for c in lines
-            ]
+            if self._volatile_store.replace(
+                self.store_key,
+                self._active_symbol,
+                self._matches_id(record_id),
+                record,
+            ):
+                self._mark_context_mutated()
 
     def _delete(self, record: R, *, reconcile: bool = True) -> None:
         record_id = self.record_id(record)
@@ -278,8 +351,12 @@ class DrawingStore(ABC, Generic[R]):
             self._context.delete_extension_record(record_id)
             self._durable = [c for c in self._durable if self.record_id(c) != record_id]
         elif self._active_symbol is not None:
-            lines = self._volatile.get(self._active_symbol, [])
-            self._volatile[self._active_symbol] = [c for c in lines if self.record_id(c) != record_id]
+            if self._volatile_store.delete(
+                self.store_key,
+                self._active_symbol,
+                self._matches_id(record_id),
+            ):
+                self._mark_context_mutated()
         self._context.remove_series_visibility(self.extension_name, self.series_key(record))
         if reconcile:
             self._reconcile_state()
@@ -313,14 +390,16 @@ class DrawingStore(ABC, Generic[R]):
                     self._context.delete_extension_record(record_id)
                 self._durable = [c for c in self._durable if c is not record]
                 self._context.remove_series_visibility(self.extension_name, self.series_key(record))
-        lines = self._volatile.get(self._active_symbol, [])
-        active_lines: list[R] = []
-        for record in lines:
+        for record in self._volatile_store.records(self.store_key, self._active_symbol):
             if self._is_expired(record, now_ms):
+                record_id = self.record_id(record)
+                if record_id is not None:
+                    self._volatile_store.delete(
+                        self.store_key,
+                        self._active_symbol,
+                        self._matches_id(record_id),
+                    )
                 self._context.remove_series_visibility(self.extension_name, self.series_key(record))
-            else:
-                active_lines.append(record)
-        self._volatile[self._active_symbol] = active_lines
 
 
 def _now_ms() -> int:

@@ -211,8 +211,8 @@ def test_tokyo_mainwindow_daily_weekly_intraday_and_persisted_instants(
     daily = _load(qtbot, window, symbol, Timeframe.DAILY)
     _configure(window, 3)
     pivot = PivotPointsIndicator()
-    window._state.extensions.append(ChartExtensionState(pivot.name(), pivot.default_params()))
-    window._reload_extensions(draw_bars=False)
+    window._single_pane._state.extensions.append(ChartExtensionState(pivot.name(), pivot.default_params()))
+    window._single_pane._reload_extensions(draw_bars=False)
 
     assert daily[:-1] == history
     assert isinstance(daily[-1], TemporaryDailyBar) and daily[-1].timestamp == temp_stamp
@@ -220,11 +220,11 @@ def test_tokyo_mainwindow_daily_weekly_intraday_and_persisted_instants(
     expected_daily = _independent_values(full_closes, 3)
     np.testing.assert_allclose(_indicator_values(values, 3)[:, -1], expected_daily)
     marker_key = f"{CHART_EVENT_PREFIX}{monday.isoformat()}"
-    qtbot.waitUntil(lambda: marker_key in window._chart.plot_manager.active_marker_keys())
+    qtbot.waitUntil(lambda: marker_key in window._single_pane._chart.plot_manager.active_marker_keys())
     assert window._earnings.history == ((monday,), (monday,))
 
-    runtime = window._extension_runtime
-    series = window._current_series
+    runtime = window._single_pane._extension_runtime
+    series = window._single_pane._current_series
     assert series is not None
     anchor_index = len(history) - 2
     anchor_bar = daily[anchor_index]
@@ -232,7 +232,7 @@ def test_tokyo_mainwindow_daily_weekly_intraday_and_persisted_instants(
     assert event.timestamp_ms == _ms(anchor_bar.timestamp)
     action = get_extension("avwap").apply_action(series, {"anchors": []}, "add_anchor", event)
     assert action is not None and action.payload["label"] == monday.isoformat()
-    window._extension_store.apply(action)
+    window._single_pane._extension_store.apply(action)
     assert runtime.start_drawing("vertical_line", series, event).done
     runtime.render_all(series)
     drawing = runtime.config_request("vertical_line_-1")
@@ -253,7 +253,7 @@ def test_tokyo_mainwindow_daily_weekly_intraday_and_persisted_instants(
     official = _independent_daily(_at(day, time.min, UTC), rows)
     source.daily.append(official)
     _poll(qtbot, window)
-    current = window._current_series
+    current = window._single_pane._current_series
     assert current is not None and current.bars[-1] == official and len(current.bars) == len(daily)
     rendered = {item.state.name: item.render for item in runtime.render_all(current)}
     assert rendered["vertical_line"].vertical_lines[0].x_index == anchor_index
@@ -275,7 +275,7 @@ def test_tokyo_mainwindow_daily_weekly_intraday_and_persisted_instants(
     weekly = _load(qtbot, window, symbol, Timeframe.WEEKLY)
     assert weekly == source.weekly
     np.testing.assert_allclose(_indicator_values(values, 3)[:, -1], expected_daily)
-    current = window._current_series
+    current = window._single_pane._current_series
     assert current is not None and _bar_dates(current) == [prior_week, monday]
 
     values.clear()
@@ -283,7 +283,7 @@ def test_tokyo_mainwindow_daily_weekly_intraday_and_persisted_instants(
     assert intraday
     expected = [_independent_values(full_closes[:-1] + [bar.close], 3) for bar in intraday]
     np.testing.assert_allclose(_indicator_values(values, 3), np.array(expected).T)
-    current = window._current_series
+    current = window._single_pane._current_series
     assert current is not None
     pivots = next(item.render for item in runtime.render_all(current) if item.state.name == pivot.name())
     level = next(segment for segment in pivots.segments if segment.key.endswith(f"_{day.isoformat()}_p"))

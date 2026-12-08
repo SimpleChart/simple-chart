@@ -378,21 +378,21 @@ def test_large_price_horizontal_line_tool_places_at_candle(
     window.show()
     qtbot.waitExposed(window)
     series = OHLCVSeries("SPY", Timeframe.MIN5, _large_series().bars)
-    window._extension_store.load_for_symbol("SPY")
+    window._single_pane._extension_store.load_for_symbol("SPY")
     _render(window, series)
     QApplication.processEvents()
 
-    pm = window._chart.plot_manager
+    pm = window._single_pane._chart.plot_manager
     vb = pm.price_viewbox()
     assert vb.yscale.scalef == 1_000_000.0
 
-    candle_y = _candle_scene_y(window._chart)
+    candle_y = _candle_scene_y(window._single_pane._chart)
     scene_pt = vb.mapViewToScene(QPointF(20.0, vb.yscale.invxform(_PRICE)))
-    viewport = window._chart._master.viewport()
+    viewport = window._single_pane._chart._master.viewport()
     assert viewport is not None
-    widget_pt = window._chart._master.mapFromScene(scene_pt)
+    widget_pt = window._single_pane._chart._master.mapFromScene(scene_pt)
 
-    window._extensions.on_drawing_tool_selected("horizontal_line")
+    window._single_pane._extensions.on_drawing_tool_selected("horizontal_line")
     _mouse_click(qtbot, viewport, Qt.MouseButton.LeftButton, pos=widget_pt)
     QApplication.processEvents()
 

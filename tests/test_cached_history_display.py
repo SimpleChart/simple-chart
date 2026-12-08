@@ -19,6 +19,7 @@ import pytest
 import app.controller as controller_module
 import app.extension_runtime as extension_runtime_module
 import app.provider_session as provider_session_module
+from app.chart_pane import ChartPane
 from app.controller import MainWindow
 from app.data_quality import SymbolRefreshDialog
 from data.provider.registry import ProviderRegistry
@@ -243,29 +244,29 @@ def _window(
         "show_warning",
         lambda _parent, title, message: pytest.fail(f"{title}: {message}"),
     )
-    production_load = MainWindow._load
-    monkeypatch.setattr(MainWindow, "_load", lambda window, **_kwargs: None)
+    production_load = ChartPane._load
+    monkeypatch.setattr(ChartPane, "_load", lambda window, **_kwargs: None)
     monkeypatch.setattr(MainWindow, "_refresh_watchlist_snapshots", lambda window: None)
     monkeypatch.setattr(MainWindow, "_refresh_level1", lambda window: None)
     window = MainWindow(str(db_path), provider_registry=provider_registry)
     qtbot.addWidget(window)
-    monkeypatch.setattr(MainWindow, "_load", production_load)
+    monkeypatch.setattr(ChartPane, "_load", production_load)
     return window
 
 
 def _show(qtbot: Any, window: MainWindow, timeframe: Timeframe) -> list[Bar]:
-    window._state.symbol = _SYMBOL
-    window._state.timeframe = timeframe
-    window._load()
-    request = window._load_state.current_request
+    window._single_pane._state.symbol = _SYMBOL
+    window._single_pane._state.timeframe = timeframe
+    window._single_pane._load()
+    request = window._single_pane._load_state.current_request
     assert request is not None
     qtbot.waitUntil(
-        lambda: window._load_state.is_terminal(request)
-        and window._load_state.pending_request is None
+        lambda: window._single_pane._load_state.is_terminal(request)
+        and window._single_pane._load_state.pending_request is None
         and not window._chart_load_tasks,
         timeout=30_000,
     )
-    series = window._current_series
+    series = window._single_pane._current_series
     assert series is not None
     return series.bars
 
@@ -320,9 +321,9 @@ def test_redraw_after_a_config_change_keeps_the_displayed_history(
     shown = _show(qtbot, window, Timeframe.MIN5)
     assert shown[0].timestamp == _at(_OLD_START)
 
-    window._reload_extensions()
+    window._single_pane._reload_extensions()
 
-    series = window._current_series
+    series = window._single_pane._current_series
     assert series is not None
     assert len(series.bars) == len(shown)
     assert series.bars[0].timestamp == shown[0].timestamp

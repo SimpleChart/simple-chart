@@ -14,14 +14,12 @@ import logging
 from collections.abc import Callable, Iterable
 from typing import Any
 
-from PyQt6.QtCore import QLine, QObject, QTimer, Qt
+from PyQt6.QtCore import QLine, QObject, QTimer
 from PyQt6.QtGui import QColor, QCursor, QPen
 from PyQt6.QtWidgets import QMenu, QWidget
 
 from app.chart_events import CHART_EVENT_PREFIX
 from app.dialogs import (
-    ApplicationMessageDialog,
-    MessageKind,
     show_information,
     show_warning,
 )
@@ -57,15 +55,12 @@ from simplechart.api import (
 from simplechart.extensions._guard import (
     call_extension,
     is_disabled,
-    set_disable_handler,
-    take_notices,
 )
 from simplechart.extensions._registry import extension_label
 from simplechart.extensions._returns import checked_name, checked_params, checked_truth
 
 _LOGGER = logging.getLogger(__name__)
 
-_EXTENSION_NOTICE_TITLE = "Startup Notice"
 _DRAWING_PREVIEW_FRAME_MS = 16
 
 DEFAULT_INITIAL_EXTENSIONS: list[tuple[str, dict[str, Any]]] = [
@@ -160,6 +155,8 @@ class ExtensionPresenter(QObject):
         reload_extensions: Callable[..., None],
         flush_held_history_merge: Callable[[], None],
         is_stopping: Callable[[], bool],
+        is_active: Callable[[], bool] = lambda: True,
+        on_inactive_cleanup: Callable[[], None] | None = None,
         get_initial_extensions: Callable[[], list[tuple[str, dict[str, Any]]]] = (
             lambda: DEFAULT_INITIAL_EXTENSIONS
         ),
@@ -179,6 +176,8 @@ class ExtensionPresenter(QObject):
         self._reload_extensions = reload_extensions
         self._flush_held_history_merge = flush_held_history_merge
         self._is_stopping = is_stopping
+        self._is_active = is_active
+        self._on_inactive_cleanup = on_inactive_cleanup
         self._get_initial_extensions = get_initial_extensions
         self._show_warning = show_warning_fn
         self._show_information = show_information_fn
@@ -190,7 +189,6 @@ class ExtensionPresenter(QObject):
         self.per_symbol_state: dict[str, list[ChartExtensionState]] = {}
 
         self._turned_off_extensions: set[str] = set()
-        self._notice_dialogs: list[ApplicationMessageDialog] = []
         self._cleanup_scheduled = False
         self._pending_preview_event: ChartEvent | None = None
         self._preview_timer = QTimer(self)
@@ -215,16 +213,6 @@ class ExtensionPresenter(QObject):
     def stop(self) -> None:
         if self._preview_timer.isActive():
             self._preview_timer.stop()
-        for dialog in tuple(self._notice_dialogs):
-            dialog.close()
-        self._notice_dialogs.clear()
-
-    def install_disable_handler(self) -> None:
-        set_disable_handler(self.on_extensions_turned_off)
-        self.schedule_cleanup()
-
-    def uninstall_disable_handler(self) -> None:
-        set_disable_handler(None)
 
     # ------------------------------------------------------------------
     # Per-symbol state & lookback
@@ -800,8 +788,12 @@ class ExtensionPresenter(QObject):
             self.set_active_drawing_tool(None)
         if self._runtime.release_turned_off_drag():
             chart.interactions.cancel_drag()
-        self._turned_off_extensions.update(names)
-        self.schedule_cleanup()
+        if names:
+            if self._is_active():
+                self._turned_off_extensions.update(names)
+                self.schedule_cleanup()
+            elif self._on_inactive_cleanup is not None:
+                self._on_inactive_cleanup()
 
     def schedule_cleanup(self) -> None:
         if self._cleanup_scheduled:
@@ -815,10 +807,13 @@ class ExtensionPresenter(QObject):
         self._turned_off_extensions = set()
         if self._is_stopping():
             return
+        if names and not self._is_active():
+            if self._on_inactive_cleanup is not None:
+                self._on_inactive_cleanup()
+            return
         if names and self._get_current_series() is not None and self._state.symbol is not None:
             self._reload_extensions(draw_bars=False, preserve_view=True)
             self._flush_held_history_merge()
-        self.show_notices()
 
     def _release_unused_panels(self, names: frozenset[str]) -> None:
         in_use = {
@@ -830,29 +825,3 @@ class ExtensionPresenter(QObject):
             target = self._runtime.rendered_target(name)
             if target is not None and target != RENDER_CHART and target not in in_use:
                 self._attached_chart.release_extension_panel(target)
-
-    def show_notices(self) -> None:
-        notices = take_notices()
-        if not notices:
-            return
-        # Non-blocking: the chart stays usable while the notice is open.
-        dialog = ApplicationMessageDialog(
-            _EXTENSION_NOTICE_TITLE,
-            "\n".join(notices),
-            MessageKind.WARNING,
-            self._parent_widget,
-        )
-        dialog.setModal(False)
-        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-
-        def untrack(_arg: object = None) -> None:
-            self._notice_dialogs = [
-                open_dialog
-                for open_dialog in self._notice_dialogs
-                if open_dialog is not dialog
-            ]
-
-        self._notice_dialogs.append(dialog)
-        dialog.finished.connect(untrack)
-        dialog.destroyed.connect(untrack)
-        dialog.show()

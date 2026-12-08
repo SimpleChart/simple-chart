@@ -32,6 +32,7 @@ from app.bar_comparison import (
     BarComparisonService,
     BarFieldSuggestion,
 )
+from app.chart_pane import ChartPane
 from app.controller import MainWindow
 from app.data_quality import DataQualityTab, SymbolRefreshDialog
 from data.provider.spec import Capability, ConnectionTemplate, CredentialField, NamespaceSpec, ProviderSpec
@@ -253,11 +254,12 @@ def test_main_window_data_quality_uses_registry_sources(
         dialog.reject()
         return QDialog.DialogCode.Rejected
 
-    def skip_load(window: MainWindow) -> None:
+    def skip_load(_target: object, *args: object, **kwargs: object) -> None:
         pass
 
-    monkeypatch.setattr(MainWindow, "_load", skip_load)
+    monkeypatch.setattr(ChartPane, "_load", skip_load)
     monkeypatch.setattr(MainWindow, "_refresh_watchlist_snapshots", skip_load)
+    monkeypatch.setattr(MainWindow, "_refresh_level1", skip_load)
     monkeypatch.setattr(SymbolRefreshDialog, "exec", capture_confirmation)
     monkeypatch.setattr(ApplicationSettingsDialog, "exec", exercise_settings)
 

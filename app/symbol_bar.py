@@ -23,32 +23,21 @@ from PyQt6.QtWidgets import (
     QCompleter,
     QHBoxLayout,
     QLineEdit,
-    QPushButton,
     QToolButton,
     QWidget,
 )
 
 from app.symbol_search import SymbolSearch
+from app.timeframe_bar import STOCK_ONLY_TIMEFRAMES as STOCK_ONLY_TIMEFRAMES, TimeframeBar
 from data.models import SymbolMatch, Timeframe
 from data.provider.routing import CapabilityRouter
 
 
-# Display labels for each timeframe button, in the order they appear.
-_TIMEFRAME_LABELS: list[tuple[Timeframe, str]] = [
-    (Timeframe.MIN5,   "5m"),
-    (Timeframe.MIN15,  "15m"),
-    (Timeframe.MIN30,  "30m"),
-    (Timeframe.MIN39,  "39m"),
-    (Timeframe.MIN65,  "65m"),
-    (Timeframe.DAILY,  "D"),
-    (Timeframe.WEEKLY, "W"),
-]
-
-_SETTINGS_ICON_PATH = Path(__file__).resolve().parent.parent / "assets" / "settings.svg"
-STOCK_ONLY_TIMEFRAMES = frozenset((Timeframe.MIN39, Timeframe.MIN65))
-_STOCK_ONLY_TOOLTIP = "Available for stocks only."
-# MIN1 is intentionally excluded — it is an internal base timeframe
-# used by the aggregator, not a user-chartable timeframe.
+_ASSETS_DIR = Path(__file__).resolve().parent.parent / "assets"
+_SETTINGS_ICON_PATH = _ASSETS_DIR / "settings.svg"
+_SPLIT_VIEW_ICON_PATH = _ASSETS_DIR / "split-view.svg"
+_SPLIT_VIEW_OFF_TOOLTIP = "Split view: off"
+_SPLIT_VIEW_ON_TOOLTIP = "Split view: on"
 
 
 class _SymbolInput(QLineEdit):
@@ -91,13 +80,12 @@ class SymbolBar(QWidget):
 
     symbol_changed:    pyqtSignal = pyqtSignal(str)
     timeframe_changed: pyqtSignal = pyqtSignal(object)   # emits Timeframe
+    split_view_toggled: pyqtSignal = pyqtSignal(bool)
     settings_requested: pyqtSignal = pyqtSignal()
     search_idle: pyqtSignal = pyqtSignal()
 
     def __init__(self, router: CapabilityRouter, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self._active_timeframe: Timeframe = Timeframe.DAILY
-        self._tf_buttons: dict[Timeframe, QPushButton] = {}
         self._build()
         self._search = SymbolSearch(router, self)
         self._search.results.connect(self._show_search_results)
@@ -126,17 +114,22 @@ class SymbolBar(QWidget):
         self._symbol_input.returnPressed.connect(self._on_symbol_submitted)
         layout.addWidget(self._symbol_input)
 
-        # Timeframe buttons
-        for tf, label in _TIMEFRAME_LABELS:
-            btn = QPushButton(label)
-            btn.setObjectName("timeframeButton")
-            btn.setCheckable(True)
-            btn.setFixedWidth(40)
-            btn.clicked.connect(lambda _checked, t=tf: self._on_timeframe_clicked(t))
-            self._tf_buttons[tf] = btn
-            layout.addWidget(btn)
+        self._timeframe_bar = TimeframeBar(compact=False, parent=self)
+        self._timeframe_bar.timeframe_changed.connect(self.timeframe_changed.emit)
+        self._tf_buttons = self._timeframe_bar._tf_buttons
+        layout.addWidget(self._timeframe_bar)
 
         layout.addStretch()
+
+        self._split_view_button = QToolButton(self)
+        self._split_view_button.setObjectName("splitViewButton")
+        self._split_view_button.setCheckable(True)
+        self._split_view_button.setIcon(QIcon(str(_SPLIT_VIEW_ICON_PATH)))
+        self._split_view_button.setIconSize(QSize(16, 16))
+        self._split_view_button.setFixedSize(24, 24)
+        self._split_view_button.setToolTip(_SPLIT_VIEW_OFF_TOOLTIP)
+        self._split_view_button.toggled.connect(self._on_split_view_toggled)
+        layout.addWidget(self._split_view_button)
 
         settings_button = QToolButton(self)
         settings_button.setObjectName("applicationSettingsButton")
@@ -148,7 +141,6 @@ class SymbolBar(QWidget):
         layout.addWidget(settings_button)
 
         self.setLayout(layout)
-        self._highlight(self._active_timeframe)
 
     def set_symbol(self, symbol: str, *, preserve_edit: bool = False) -> None:
         """Update the field from the chart or an explicit symbol selection."""
@@ -158,15 +150,23 @@ class SymbolBar(QWidget):
         self._symbol_input.setText(symbol.upper())
 
     def set_timeframe(self, tf: Timeframe) -> None:
-        self._active_timeframe = tf
-        self._highlight(tf)
+        self._timeframe_bar.set_timeframe(tf)
 
     def set_stock_timeframes_enabled(self, enabled: bool) -> None:
-        tooltip = "" if enabled else _STOCK_ONLY_TOOLTIP
-        for tf in STOCK_ONLY_TIMEFRAMES:
-            btn = self._tf_buttons[tf]
-            btn.setEnabled(enabled)
-            btn.setToolTip(tooltip)
+        self._timeframe_bar.set_stock_timeframes_enabled(enabled)
+
+    def set_timeframes_visible(self, visible: bool) -> None:
+        self._timeframe_bar.setVisible(visible)
+
+    def set_split_view_checked(self, checked: bool) -> None:
+        was_blocked = self._split_view_button.blockSignals(True)
+        try:
+            self._split_view_button.setChecked(checked)
+        finally:
+            self._split_view_button.blockSignals(was_blocked)
+        self._split_view_button.setToolTip(
+            _SPLIT_VIEW_ON_TOOLTIP if checked else _SPLIT_VIEW_OFF_TOOLTIP
+        )
 
     def begin_chart_entry(self, first_character: str) -> None:
         self._symbol_input.begin_chart_entry(first_character)
@@ -223,16 +223,8 @@ class SymbolBar(QWidget):
         self._symbol_input.setModified(False)
         self.symbol_changed.emit(symbol)
 
-    def _on_timeframe_clicked(self, tf: Timeframe) -> None:
-        if tf == self._active_timeframe:
-            # Re-clicking the active button does nothing.
-            self._tf_buttons[tf].setChecked(True)
-            return
-        self._active_timeframe = tf
-        self._highlight(tf)
-        self.timeframe_changed.emit(tf)
-
-    def _highlight(self, active: Timeframe) -> None:
-        """Set the checked state and style for all timeframe buttons."""
-        for tf, btn in self._tf_buttons.items():
-            btn.setChecked(tf == active)
+    def _on_split_view_toggled(self, checked: bool) -> None:
+        self._split_view_button.setToolTip(
+            _SPLIT_VIEW_ON_TOOLTIP if checked else _SPLIT_VIEW_OFF_TOOLTIP
+        )
+        self.split_view_toggled.emit(checked)

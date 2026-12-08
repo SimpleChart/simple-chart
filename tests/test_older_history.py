@@ -152,7 +152,7 @@ def _alpaca_window(
 
 
 def _older(qtbot: Any, window: MainWindow, bars_wanted: int = 100) -> list[Bar]:
-    window._on_older_history_wanted(bars_wanted)
+    window._single_pane._on_older_history_wanted(bars_wanted)
     return _settled(qtbot, window)
 
 
@@ -172,16 +172,16 @@ def test_the_chart_asks_for_older_history_near_its_left_edge(
     db_path = tmp_path / "test.db"
     _seed_alpaca(db_path, Timeframe.MIN30)
     window = _alpaca_window(qtbot, db_path, monkeypatch, _FlooredSource(_FLOOR))
-    monkeypatch.setattr(window, "_on_older_history_wanted", lambda _bars: None)
+    monkeypatch.setattr(window._single_pane, "_on_older_history_wanted", lambda _bars: None)
     _show(qtbot, window, Timeframe.MIN30)
-    viewbox: Any = window._chart.plot_manager.price_viewbox()
+    viewbox: Any = window._single_pane._chart.plot_manager.price_viewbox()
 
-    with qtbot.waitSignal(window._chart.older_history_wanted, timeout=2000) as blocker:
+    with qtbot.waitSignal(window._single_pane._chart.older_history_wanted, timeout=2000) as blocker:
         viewbox.setXRange(-40, 160, padding=0)
 
     assert blocker.args is not None and blocker.args[0] >= 200
     viewbox.setXRange(1000, 1200, padding=0)
-    assert window._chart.older_history_bars_wanted() == 0
+    assert window._single_pane._chart.older_history_bars_wanted() == 0
 
 
 def test_older_intraday_history_loads_and_keeps_the_view(
@@ -194,7 +194,7 @@ def test_older_intraday_history_loads_and_keeps_the_view(
     provider = _FlooredSource(_FLOOR)
     window = _alpaca_window(qtbot, db_path, monkeypatch, provider)
     shown = _show(qtbot, window, Timeframe.MIN30)
-    viewbox: Any = window._chart.plot_manager.price_viewbox()
+    viewbox: Any = window._single_pane._chart.plot_manager.price_viewbox()
     viewbox.setXRange(5.0, 205.0, padding=0)
     edge_times = (shown[5].timestamp, shown[205].timestamp)
 
@@ -240,7 +240,7 @@ def test_older_history_stops_at_the_provider_floor_across_restarts(
     _older(qtbot, restarted, bars_wanted=2000)
 
     assert _older_requests(provider, Timeframe.MIN30) == []
-    series = restarted._current_series
+    series = restarted._single_pane._current_series
     assert series is not None and series.bars[0].timestamp == _FLOOR
 
 
@@ -313,23 +313,23 @@ def test_a_timeframe_change_drops_an_older_result_and_waits_for_it(
     window = _alpaca_window(qtbot, db_path, monkeypatch, provider)
     _show(qtbot, window, Timeframe.MIN30)
     provider.gate = threading.Event()
-    window._on_older_history_wanted(100)
+    window._single_pane._on_older_history_wanted(100)
     qtbot.waitUntil(provider.gated.is_set, timeout=10_000)
 
-    window._state.timeframe = Timeframe.MIN15
-    window._load()
+    window._single_pane._state.timeframe = Timeframe.MIN15
+    window._single_pane._load()
     qtbot.wait(controller_module._CHART_LOAD_DEBOUNCE_MS * 3)
 
     # The same symbol's load waits for the older writer to finish.
-    assert window._load_state.pending_request is not None
+    assert window._single_pane._load_state.pending_request is not None
     assert [task.request.timeframe for task in window._chart_load_tasks.values()] == [
         Timeframe.MIN30,
     ]
     provider.gate.set()
     bars = _settled(qtbot, window)
 
-    assert window._current_series is not None
-    assert window._current_series.timeframe == Timeframe.MIN15
+    assert window._single_pane._current_series is not None
+    assert window._single_pane._current_series.timeframe == Timeframe.MIN15
     assert bars[0].timestamp == _ALPACA_FETCH_START
 
 
@@ -342,15 +342,15 @@ def test_an_older_merge_waits_for_a_drag(
     _seed_alpaca(db_path, Timeframe.MIN30)
     window = _alpaca_window(qtbot, db_path, monkeypatch, _FlooredSource(_FLOOR))
     shown = _show(qtbot, window, Timeframe.MIN30)
-    runtime_type = type(window._extension_runtime)
+    runtime_type = type(window._single_pane._extension_runtime)
     monkeypatch.setattr(runtime_type, "drag_active", property(lambda _self: True))
 
     held = _older(qtbot, window)
 
     assert held == shown
     monkeypatch.setattr(runtime_type, "drag_active", property(lambda _self: False))
-    window._flush_held_history_merge()
-    series = window._current_series
+    window._single_pane._flush_held_history_merge()
+    series = window._single_pane._current_series
     assert series is not None and series.bars[0].timestamp == _FIRST_CHUNK_START
 
 
@@ -365,9 +365,9 @@ def test_a_redraw_keeps_the_older_history(
     _show(qtbot, window, Timeframe.MIN30)
     extended = _older(qtbot, window)
 
-    window._reload_extensions()
+    window._single_pane._reload_extensions()
 
-    series = window._current_series
+    series = window._single_pane._current_series
     assert series is not None and series.bars == extended
 
 
@@ -383,13 +383,13 @@ def test_a_basis_change_at_the_oldest_cached_session_reloads_instead(
     provider = _FlooredSource(_FLOOR, ex_before=_at(date(2025, 6, 2)))
     window = _alpaca_window(qtbot, db_path, monkeypatch, provider)
     _show(qtbot, window, Timeframe.MIN30)
-    request = window._load_state.current_request
+    request = window._single_pane._load_state.current_request
     assert request is not None
     provider.calls.clear()
 
     _older(qtbot, window)
 
-    reload = window._load_state.current_request
+    reload = window._single_pane._load_state.current_request
     assert reload is not None and reload.generation > request.generation
     assert not any(end < _ALPACA_FETCH_START for _tf, _start, end in provider.calls if _start < _ALPACA_FETCH_START - timedelta(days=2))
     with Cache(str(db_path), registry=startup_registry()) as cache:
@@ -419,7 +419,7 @@ def test_deep_intraday_indicators_read_daily_bars_back_to_the_series_start(
 
     monkeypatch.setattr(window._cache, "get_bars", get_bars)
 
-    window._extension_runtime._daily_bars_for(window._current_series)  # type: ignore[arg-type]
+    window._single_pane._extension_runtime._daily_bars_for(window._single_pane._current_series)  # type: ignore[arg-type]
 
     assert reads and reads[0] <= _ms(bars[0].timestamp - timedelta(days=600))
 
@@ -556,17 +556,17 @@ def _anchor_probe() -> Iterator[None]:
 
 def _with_anchor(window: MainWindow, anchor: datetime) -> None:
     # Added after the symbol's first load, which installs the defaults.
-    window._state.extensions.append(
+    window._single_pane._state.extensions.append(
         ChartExtensionState(
             name="test_older_anchor_probe",
             params={"anchors_ms": [_ms(anchor)]},
         )
     )
-    window._reload_extensions(draw_bars=False)
+    window._single_pane._reload_extensions(draw_bars=False)
 
 
 def _anchor_keys(window: MainWindow) -> list[str]:
-    probe = window._state.get_extension("test_older_anchor_probe")
+    probe = window._single_pane._state.get_extension("test_older_anchor_probe")
     return [] if probe is None else sorted(probe.series_keys)
 
 
@@ -587,7 +587,7 @@ def test_an_anchor_before_the_loaded_bars_loads_older_history_until_covered(
 
     assert bars[0].timestamp <= anchor
     assert _anchor_keys(window) == [f"anchor_{_ms(anchor)}"]
-    assert window._extension_runtime.pending_history_start_ms is None
+    assert window._single_pane._extension_runtime.pending_history_start_ms is None
 
 
 @pytest.mark.usefixtures("_anchor_probe")
@@ -607,7 +607,7 @@ def test_an_anchor_older_than_any_history_renders_once_history_is_exhausted(
     bars = _settled(qtbot, window)
 
     assert bars[0].timestamp == _FLOOR
-    assert window._load_state.older_history_is_stopped()
+    assert window._single_pane._load_state.older_history_is_stopped()
 
 
 # ------------------------------------------------------------------
@@ -631,9 +631,9 @@ def test_default_view_requests_stop_at_the_provider_floor(
     for _ in range(8):
         _older(qtbot, window)
 
-    assert window._current_series is not None
-    assert window._current_series.bars[0].timestamp == _FLOOR
-    assert window._load_state.older_history_is_stopped()
+    assert window._single_pane._current_series is not None
+    assert window._single_pane._current_series.bars[0].timestamp == _FLOOR
+    assert window._single_pane._load_state.older_history_is_stopped()
 
 
 def test_a_recent_listing_stops_asking_for_older_history(
@@ -647,7 +647,7 @@ def test_a_recent_listing_stops_asking_for_older_history(
     provider = _FlooredSource(_at(date(2026, 9, 28)))
     window = _alpaca_window(qtbot, db_path, monkeypatch, provider)
     tasks: list[int] = []
-    production = window._on_older_history_wanted
+    production = window._single_pane._on_older_history_wanted
 
     def counting(bars_wanted: int) -> None:
         before = len(window._chart_load_tasks)
@@ -655,16 +655,16 @@ def test_a_recent_listing_stops_asking_for_older_history(
         if len(window._chart_load_tasks) > before:
             tasks.append(bars_wanted)
 
-    monkeypatch.setattr(window, "_on_older_history_wanted", counting)
-    window._chart.older_history_wanted.disconnect()
-    window._chart.older_history_wanted.connect(counting)
+    monkeypatch.setattr(window._single_pane, "_on_older_history_wanted", counting)
+    window._single_pane._chart.older_history_wanted.disconnect()
+    window._single_pane._chart.older_history_wanted.connect(counting)
 
     _show(qtbot, window, Timeframe.MIN30)
     qtbot.wait(1500)
     _settled(qtbot, window)
 
     assert len(tasks) <= 2
-    assert window._load_state.older_history_is_stopped()
+    assert window._single_pane._load_state.older_history_is_stopped()
 
 
 def test_a_seam_basis_change_resets_the_cache_and_reloads_once(
@@ -680,13 +680,13 @@ def test_a_seam_basis_change_resets_the_cache_and_reloads_once(
     window = _alpaca_window(qtbot, db_path, monkeypatch, provider)
     _show(qtbot, window, Timeframe.MIN30)
     loads: list[int] = []
-    production_load = window._load
+    production_load = window._single_pane._load
 
     def counting_load(*args: Any, **kwargs: Any) -> None:
         loads.append(1)
         production_load(*args, **kwargs)
 
-    monkeypatch.setattr(window, "_load", counting_load)
+    monkeypatch.setattr(window._single_pane, "_load", counting_load)
 
     _older(qtbot, window)
     qtbot.wait(1000)
@@ -738,7 +738,7 @@ def test_yahoo_intraday_does_not_request_a_sliver_before_its_limit(
     _older(qtbot, window)
 
     assert [call for call in provider.calls if call[0].is_intraday] == []
-    assert window._load_state.older_history_is_stopped()
+    assert window._single_pane._load_state.older_history_is_stopped()
     status_bar = window.statusBar()
     assert status_bar is not None and status_bar.currentMessage() == ""
 
@@ -764,7 +764,7 @@ def test_history_unavailable_on_the_older_path_means_exhausted(
 
     _older(qtbot, window)
 
-    assert window._load_state.older_history_is_stopped()
+    assert window._single_pane._load_state.older_history_is_stopped()
     status_bar = window.statusBar()
     assert status_bar is not None and status_bar.currentMessage() == ""
 
@@ -779,7 +779,7 @@ def test_saved_visibility_of_removed_series_is_pruned(
     _seed_alpaca(db_path, Timeframe.MIN30)
     window = _alpaca_window(qtbot, db_path, monkeypatch, _FlooredSource(_FLOOR))
     _show(qtbot, window, Timeframe.MIN30)
-    window._state.extensions.append(
+    window._single_pane._state.extensions.append(
         ChartExtensionState(
             name="sma",
             params={
@@ -790,9 +790,9 @@ def test_saved_visibility_of_removed_series_is_pruned(
         )
     )
 
-    window._reload_extensions(draw_bars=False)
+    window._single_pane._reload_extensions(draw_bars=False)
 
-    sma = window._state.extensions[-1]
+    sma = window._single_pane._state.extensions[-1]
     assert sma.series_visibility == {}
 
 
@@ -898,7 +898,7 @@ def test_a_failed_seam_request_is_an_error_not_exhaustion(
     qtbot.wait(300)
     _settled(qtbot, window)
 
-    assert window._load_state.older_history_is_stopped()
+    assert window._single_pane._load_state.older_history_is_stopped()
     assert _anchor_keys(window) == []
     status_bar = window.statusBar()
     assert status_bar is not None and "unavailable" in status_bar.currentMessage()
@@ -1009,15 +1009,15 @@ def test_an_extension_notice_shows_in_the_status_bar_until_it_clears(
         name="test_notice_probe",
         params={"notice": "AVWAP X is anchored more than 600 days back."},
     )
-    window._state.extensions.append(probe)
+    window._single_pane._state.extensions.append(probe)
     status_bar = window.statusBar()
     assert status_bar is not None
 
-    window._reload_extensions(draw_bars=False)
+    window._single_pane._reload_extensions(draw_bars=False)
 
     assert status_bar.currentMessage() == "AVWAP X is anchored more than 600 days back."
 
     probe.params = {"notice": None}
-    window._reload_extensions(draw_bars=False)
+    window._single_pane._reload_extensions(draw_bars=False)
 
     assert status_bar.currentMessage() == ""

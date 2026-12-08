@@ -37,19 +37,19 @@ _NAMES = ("sma", "ema", "rsi")
 
 
 def _configure(window: MainWindow, days: int) -> None:
-    window._state.extensions = []
+    window._single_pane._state.extensions = []
     for name in _NAMES:
         params = get_extension(name).default_params() | {"days": days}
         if name in ("sma", "ema"):
             params["smooth_intraday"] = False
-        window._state.extensions.append(ChartExtensionState(name, params))
+        window._single_pane._state.extensions.append(ChartExtensionState(name, params))
 
 
 def _capture_plots(
     window: MainWindow, monkeypatch: pytest.MonkeyPatch,
 ) -> dict[str, np.ndarray]:
     plots: dict[str, np.ndarray] = {}
-    pm = window._chart.plot_manager
+    pm = window._single_pane._chart.plot_manager
     update = pm.update_extension
 
     def capture(
@@ -110,7 +110,7 @@ def test_main_window_renders_live_daily_state_on_intraday_bars(
             half_day_count = len(bars)
     series = OHLCVSeries(_SYMBOL, timeframe, bars)
     window._cache.put_bars(_YAHOO, _SYMBOL, Timeframe.DAILY, references[:-1])
-    window._render(series)
+    window._single_pane._render(series)
     live = _indicator_values(plots, 3)
 
     np.testing.assert_allclose(live[:, [0, half_day_count - 1, half_day_count, -1]], [
@@ -119,14 +119,14 @@ def test_main_window_renders_live_daily_state_on_intraday_bars(
         [100 * 2 / 6, 100 * 5 / 6, 100 * 16 / 18, 100 * 5 / 9],
     ])
     window._cache.put_bars(_YAHOO, _SYMBOL, Timeframe.DAILY, [_daily(monday, 999)])
-    window._render(series)
+    window._single_pane._render(series)
     np.testing.assert_array_equal(_indicator_values(plots, 3), live)
-    window._chart.clear_all()
-    window._render(OHLCVSeries(_SYMBOL, Timeframe.DAILY, references))
+    window._single_pane._chart.clear_all()
+    window._single_pane._render(OHLCVSeries(_SYMBOL, Timeframe.DAILY, references))
     np.testing.assert_allclose(
         live[:, [half_day_count - 1, -1]], _indicator_values(plots, 3)[:, -2:],
     )
-    assert all("_daily_bars" not in state.params for state in window._state.extensions)
+    assert all("_daily_bars" not in state.params for state in window._single_pane._state.extensions)
 
 
 class _LimitedDailySource(_AdjustedSource):
@@ -163,23 +163,23 @@ def test_daily_prefix_and_values_survive_intraday_backfill_and_pan(
     )
     assert _show(qtbot, window, Timeframe.DAILY)[:len(daily)] == daily
     _configure(window, 14)
-    window._reload_extensions(draw_bars=False)
+    window._single_pane._reload_extensions(draw_bars=False)
     expected = _indicator_values(plots, 14)[:, len(daily) - 1]
     assert np.isfinite(expected).all()
-    window._chart.clear_all()
+    window._single_pane._chart.clear_all()
 
     intraday = [
         _price_bar(_at(day, 15, 55), bar.close)
         for day, bar in zip(recent_dates, daily[-55:], strict=True)
     ]
     one_day = OHLCVSeries(_SYMBOL, Timeframe.MIN5, intraday[-1:])
-    window._load_state.replace_displayed_series(one_day)
-    window._render(one_day)
+    window._single_pane._load_state.replace_displayed_series(one_day)
+    window._single_pane._render(one_day)
     first = _indicator_values(plots, 14)[:, -1]
     np.testing.assert_allclose(first, expected, rtol=1e-13)
 
     full = OHLCVSeries(_SYMBOL, Timeframe.MIN5, intraday)
-    window._apply_history_merge(full)
+    window._single_pane._apply_history_merge(full)
     np.testing.assert_array_equal(_indicator_values(plots, 14)[:, -1], first)
 
     # Older intraday coverage can extend before the ordinary Daily fetch floor.
@@ -188,7 +188,7 @@ def test_daily_prefix_and_values_survive_intraday_backfill_and_pan(
         _price_bar(_at(source.floor.date()), daily[0].close),
         *intraday,
     ])
-    window._apply_history_merge(panned)
+    window._single_pane._apply_history_merge(panned)
     np.testing.assert_array_equal(_indicator_values(plots, 14)[:, -1], first)
 
 
@@ -204,20 +204,20 @@ def test_sma_200_renders_on_view_only_request_and_avwap_still_loads_older_histor
     monkeypatch.setattr(controller, "INITIAL_EXTENSIONS", [("sma", params)])
     plots = _capture_plots(window, monkeypatch)
     recent: list[tuple[Bar, int | None, float]] = []
-    render = window._render
+    render = window._single_pane._render
 
     def capture_recent(series: OHLCVSeries, history_complete: bool = True) -> None:
         render(series, history_complete)
         if not history_complete:
             values = plots.get("sma_200", np.array([np.nan]))
             recent.append((
-                series.bars[-1], window._extension_runtime.pending_history_start_ms,
+                series.bars[-1], window._single_pane._extension_runtime.pending_history_start_ms,
                 float(values[-1]),
             ))
 
-    monkeypatch.setattr(window, "_render", capture_recent)
+    monkeypatch.setattr(window._single_pane, "_render", capture_recent)
     _show(qtbot, window, timeframe)
-    request = window._load_state.current_request
+    request = window._single_pane._load_state.current_request
     assert request is not None
     now = _FixedDateTime.now(tz=UTC)
     floor = history_policy.history_start(timeframe, window._selected_route.aggregator, now, US_EQUITY)
@@ -238,14 +238,14 @@ def test_sma_200_renders_on_view_only_request_and_avwap_still_loads_older_histor
 
     source.calls.clear()
     anchor = _at(date(2026, 5, 15))
-    window._extension_store.apply(ChartExtensionMutation("avwap", "add_anchor", {
+    window._single_pane._extension_store.apply(ChartExtensionMutation("avwap", "add_anchor", {
         "anchor_ts": _ms(anchor), "label": "Older anchor", "color": "#4488aa",
     }))
-    window._reload_extensions(draw_bars=False)
-    assert window._extension_runtime.pending_history_start_ms == _ms(anchor)
+    window._single_pane._reload_extensions(draw_bars=False)
+    assert window._single_pane._extension_runtime.pending_history_start_ms == _ms(anchor)
 
     def anchor_plotted() -> bool:
-        return any(key.startswith("avwap_") for key in window._chart.plot_manager.active_series_keys())
+        return any(key.startswith("avwap_") for key in window._single_pane._chart.plot_manager.active_series_keys())
 
     qtbot.waitUntil(anchor_plotted, timeout=20_000)
     bars = _settled(qtbot, window)
@@ -282,7 +282,7 @@ def test_daily_reference_arrival_on_live_poll_redraws_unchanged_candles(
     plots = _capture_plots(window, monkeypatch)
     candles = _show(qtbot, window, Timeframe.MIN5)
     _configure(window, 3)
-    window._reload_extensions(draw_bars=False)
+    window._single_pane._reload_extensions(draw_bars=False)
     assert any(bar.timestamp.date() == source.missing_day for bar in candles)
     cached = window._cache.get_bars(_YAHOO, _SYMBOL, Timeframe.DAILY, 0, _ms(now))
     assert not any(bar.timestamp.date() == source.missing_day for bar in cached)
@@ -332,7 +332,7 @@ def test_daily_reference_arrival_on_live_poll_redraws_when_five_minute_unavailab
     plots = _capture_plots(window, monkeypatch)
     candles = _show(qtbot, window, Timeframe.MIN15)
     _configure(window, 3)
-    window._reload_extensions(draw_bars=False)
+    window._single_pane._reload_extensions(draw_bars=False)
     assert any(bar.timestamp.date() == source.missing_day for bar in candles)
     assert window._cache.get_bar_fetch_coverage(_YAHOO, _SYMBOL, Timeframe.MIN5) is None
     assert any(tf == Timeframe.MIN5 for tf, _, _ in source.calls)
@@ -380,15 +380,15 @@ def test_main_window_renders_weekly_values_from_each_weeks_last_daily_bar(
         for i, (monday, sessions) in enumerate(zip(week_starts, sessions_by_week, strict=True))
         for offset in sessions
     ]
-    window._render(OHLCVSeries(_SYMBOL, Timeframe.DAILY, references))
+    window._single_pane._render(OHLCVSeries(_SYMBOL, Timeframe.DAILY, references))
     daily_values = _indicator_values(plots, 3)
-    window._chart.clear_all()
+    window._single_pane._chart.clear_all()
     window._cache.put_bars(_YAHOO, _SYMBOL, Timeframe.DAILY, [
         _daily(source.floor.date() - timedelta(days=1), 500), *references,
     ])
 
     weekly = [_daily(monday, 100 + i) for i, monday in enumerate(week_starts)]
-    window._render(OHLCVSeries(_SYMBOL, Timeframe.WEEKLY, weekly))
+    window._single_pane._render(OHLCVSeries(_SYMBOL, Timeframe.WEEKLY, weekly))
     np.testing.assert_allclose(
         _indicator_values(plots, 3),
         np.column_stack((
@@ -411,7 +411,7 @@ def test_weekly_load_fetches_daily_floor_without_requesting_indicator_history(
 
     now = _FixedDateTime.now(tz=UTC)
     assert (Timeframe.DAILY, source.floor, now) in source.calls
-    request = window._load_state.current_request
+    request = window._single_pane._load_state.current_request
     assert request is not None and request.lookback_bars == 0
     assert np.isfinite(_indicator_values(plots, 200)[:, -1]).all()
 
@@ -440,7 +440,7 @@ def test_weekly_live_poll_redraws_when_only_the_partial_daily_reference_changes(
     plots = _capture_plots(window, monkeypatch)
     candles = _show(qtbot, window, Timeframe.WEEKLY)
     _configure(window, 3)
-    window._reload_extensions(draw_bars=False)
+    window._single_pane._reload_extensions(draw_bars=False)
     before = _indicator_values(plots, 3)
 
     source.calls.clear()

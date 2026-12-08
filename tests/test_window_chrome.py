@@ -16,6 +16,7 @@ from PyQt6.QtWidgets import (
 from PyQt6.QtTest import QTest
 
 import app.controller as controller_module
+from app.chart_pane import ChartPane
 from app.controller import MainWindow
 from data.provider.registry import ProviderRegistry
 from app.theme import active_theme, apply_theme
@@ -450,12 +451,13 @@ def test_main_window_wires_custom_chrome_only_on_wayland(
         "is_wayland_platform",
         lambda platform_name: custom_chrome,
     )
-    monkeypatch.setattr(MainWindow, "_load", lambda window: None)
+    monkeypatch.setattr(ChartPane, "_load", lambda pane, *args, **kwargs: None)
     monkeypatch.setattr(
         MainWindow,
         "_refresh_watchlist_snapshots",
         lambda window: None,
     )
+    monkeypatch.setattr(MainWindow, "_refresh_level1", lambda window: None)
 
     window = MainWindow(str(tmp_path / "test.db"), provider_registry=provider_registry)
     qtbot.addWidget(window)

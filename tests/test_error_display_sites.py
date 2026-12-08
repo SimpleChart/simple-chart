@@ -15,6 +15,7 @@ from typing import Any, cast
 import pytest
 
 import app.controller as controller_module
+from app.chart_pane import ChartPane
 from app.chart_workers import FetchWorker as _FetchWorker, RefreshReload as _RefreshReload
 from app.controller import MainWindow
 from app.provider_session import ProviderValidationWorker as _ProviderValidationWorker
@@ -147,13 +148,13 @@ def _window(
         "initialize_keyring_credential_store",
         lambda *, registry: credential_access,
     )
-    production_load = MainWindow._load
-    monkeypatch.setattr(MainWindow, "_load", lambda window: None)
+    production_load = ChartPane._load
+    monkeypatch.setattr(ChartPane, "_load", lambda pane, *args, **kwargs: None)
     monkeypatch.setattr(MainWindow, "_refresh_watchlist_snapshots", lambda window: None)
     monkeypatch.setattr(MainWindow, "_refresh_level1", lambda window: None)
     window = MainWindow(str(tmp_path / "test.db"), connection_id, provider_registry=provider_registry)
     qtbot.addWidget(window)
-    monkeypatch.setattr(MainWindow, "_load", production_load)
+    monkeypatch.setattr(ChartPane, "_load", production_load)
     return window
 
 
@@ -188,13 +189,13 @@ def _status_text(window: MainWindow) -> str:
 
 
 def _current_request(window: MainWindow, timeframe: Timeframe) -> Any:
-    request = window._make_chart_load_request(
+    request = window._single_pane._make_chart_load_request(
         "XBI", timeframe, window._selected_route.connection,
     )
-    window._load_state.requested(request)
-    window._load_state.dispatched()
-    window._state.symbol = "XBI"
-    window._state.timeframe = timeframe
+    window._single_pane._load_state.requested(request)
+    window._single_pane._load_state.dispatched()
+    window._single_pane._state.symbol = "XBI"
+    window._single_pane._state.timeframe = timeframe
     return request
 
 
@@ -243,7 +244,7 @@ def test_whole_load_error_dialog_and_refresh_status_are_shielded(
     window._refresh_reload = _RefreshReload(request, datetime.now(tz=UTC))
     _capture_logs(caplog)
 
-    window._start_chart_load(request)
+    window._single_pane._start_chart_load(request)
     qtbot.waitUntil(lambda: bool(shown) and not window._chart_load_tasks, timeout=5000)
 
     assert [(item.title, item.message) for item in shown] == [
@@ -276,14 +277,14 @@ def test_background_history_error_status_bar_is_shielded(
     shown = capture_message_dialogs(monkeypatch)
     exc = _real_error(error_server, label)
     request = _current_request(window, Timeframe.MIN5)
-    window._on_chart_recent_ready(request, _series(300))
+    window._single_pane._on_chart_recent_ready(request, _series(300))
     worker = _FetchWorker(
         window._db_path,
         provider_registry.aggregator(request.connection, _FailingProvider(exc)),
         request,
         registry=provider_registry,
     )
-    worker.error.connect(window._on_chart_fetch_error)
+    worker.error.connect(window._single_pane._on_chart_fetch_error)
     _capture_logs(caplog)
 
     worker.run()
@@ -313,14 +314,14 @@ def test_cached_refresh_error_status_bar_is_shielded(
     shown = capture_message_dialogs(monkeypatch)
     exc = _real_error(error_server, label)
     request = _current_request(window, Timeframe.MIN5)
-    window._on_chart_cached_ready(request, _series(300))
+    window._single_pane._on_chart_cached_ready(request, _series(300))
     worker = _FetchWorker(
         window._db_path,
         provider_registry.aggregator(request.connection, _FailingProvider(exc)),
         request,
         registry=provider_registry,
     )
-    worker.error.connect(window._on_chart_fetch_error)
+    worker.error.connect(window._single_pane._on_chart_fetch_error)
     _capture_logs(caplog)
 
     worker.run()
@@ -347,7 +348,7 @@ def test_quote_error_status_bar_is_shielded(
 ) -> None:
     window = _window(provider_registry, qtbot, tmp_path, monkeypatch)
     exc = _real_error(error_server, label)
-    window._state.symbol = "XBI"
+    window._single_pane._state.symbol = "XBI"
     request = _Level1Request(
         "XBI",
         window._quotes._level1_symbol_generation,
@@ -564,10 +565,10 @@ def test_panel_limit_dialog_shows_guidance_and_shields_other_errors(
 ) -> None:
     window = _window(provider_registry, qtbot, tmp_path, monkeypatch)
     shown = capture_message_dialogs(monkeypatch)
-    monkeypatch.setattr(window._chart, "ensure_extension_panel", ensure_panel)
+    monkeypatch.setattr(window._single_pane._chart, "ensure_extension_panel", ensure_panel)
     _capture_logs(caplog)
 
-    window._extensions.draw_extension_render(cast(Any, SimpleNamespace(
+    window._single_pane._extensions.draw_extension_render(cast(Any, SimpleNamespace(
         render_target="stochastic", state=SimpleNamespace(name="stochastic"),
     )))
 
@@ -596,10 +597,10 @@ def wired_window(
         window._watchlist.remove_symbol(symbol)
     window._cache.add_to_watchlist("SPY")
     window._watchlist.add_symbol("SPY")
-    window._state.symbol = "SPY"
+    window._single_pane._state.symbol = "SPY"
     monkeypatch.setattr(MainWindow, "_refresh_watchlist_snapshots", real_snapshots)
     monkeypatch.setattr(MainWindow, "_refresh_level1", real_level1)
-    monkeypatch.setattr(window, "_start_chart_load", lambda request: None)
+    monkeypatch.setattr(window._single_pane, "_start_chart_load", lambda request: None)
     try:
         yield window
     finally:

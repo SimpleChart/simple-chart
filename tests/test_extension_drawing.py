@@ -63,7 +63,7 @@ def plugins(tmp_path: Path) -> Iterator[tuple[ModuleType, ModuleType]]:
 
 
 def _set_extensions(window: MainWindow, *names: str) -> None:
-    window._state.extensions = [ChartExtensionState(name, {}) for name in names]
+    window._single_pane._state.extensions = [ChartExtensionState(name, {}) for name in names]
 
 
 @pytest.fixture
@@ -75,7 +75,7 @@ def drawing_window(render_window: MainWindow) -> MainWindow:
 def _exercise_view(window: MainWindow) -> None:
     window.resize(960, 660)
     window.show()
-    pm = window._chart.plot_manager
+    pm = window._single_pane._chart.plot_manager
     ax = pm._price_panel.ax
     vb = ax.vb
     vb.setRange(QRectF(0, 98, 4, 9), padding=0)
@@ -87,13 +87,13 @@ def _exercise_view(window: MainWindow) -> None:
 
 
 def _assert_clean(window: MainWindow, items: list[Any]) -> None:
-    plot = window._chart.plot_manager
+    plot = window._single_pane._chart.plot_manager
     axes = [plot._price_panel.ax, plot._volume_panel.ax] + [
-        slot.panel.ax for slot in window._chart._extension_slots
+        slot.panel.ax for slot in window._single_pane._chart._extension_slots
     ]
     assert is_disabled(_FAULT) and not is_disabled(_HEALTHY)
     assert all(not key.startswith(_FAULT) for key, _ in plot.drawn_renders())
-    assert all(not key.startswith(_FAULT) for key in window._chart.legend._labels)
+    assert all(not key.startswith(_FAULT) for key in window._single_pane._chart.legend._labels)
     for item in items:
         assert all(item not in ax.items and item not in ax.scene().items() for ax in axes)
         assert item.scene() is None
@@ -106,7 +106,7 @@ def test_bad_drawing_clears_partial_output_and_keeps_other_extensions(
 ) -> None:
     window = drawing_window
     fault, healthy = plugins
-    plot = window._chart.plot_manager
+    plot = window._single_pane._chart.plot_manager
     original_render = fault._render
     failed_render = False
 
@@ -142,16 +142,16 @@ def test_bad_drawing_clears_partial_output_and_keeps_other_extensions(
 
     _set_extensions(window, _FAULT)
     if entry != "first":
-        window._reload_extensions(draw_bars=False)
-        assert fault.KEY in window._chart.legend._labels
+        window._single_pane._reload_extensions(draw_bars=False)
+        assert fault.KEY in window._single_pane._chart.legend._labels
 
     if entry in {"drag", "preview-start", "preview-move"}:
         _set_extensions(window, _FAULT, _HEALTHY)
-        window._reload_extensions(draw_bars=False)
+        window._single_pane._reload_extensions(draw_bars=False)
         healthy_item = plot._drawn[healthy.KEY][SeriesRender].item
         if entry == "drag":
             _exercise_view(window)
-            interactions = window._chart.interactions
+            interactions = window._single_pane._chart.interactions
             vb = plot._price_panel.ax.vb
             vb.mouseDragEvent(_DragEvent(vb, finish=False))
             assert interactions._drag_active
@@ -159,30 +159,30 @@ def test_bad_drawing_clears_partial_output_and_keeps_other_extensions(
             vb.mouseDragEvent(_DragEvent(vb, finish=False))
             assert not interactions._drag_active
         else:
-            window._extensions.on_drawing_tool_selected(_FAULT)
+            window._single_pane._extensions.on_drawing_tool_selected(_FAULT)
             failed_render = entry == "preview-start"
-            window._extensions.on_bar_clicked(1.0, 100.0, 1.0, 1.0)
+            window._single_pane._extensions.on_bar_clicked(1.0, 100.0, 1.0, 1.0)
             if entry == "preview-move":
-                assert window._extensions.drawing_session is not None
-                assert window._extensions.preview_keys
+                assert window._single_pane._extensions.drawing_session is not None
+                assert window._single_pane._extensions.preview_keys
                 failed_render = True
-                window._extensions.on_mouse_move(1.5, 100.0, 1.0, 1.0)
-                window._extensions.flush_drawing_preview()
+                window._single_pane._extensions.on_mouse_move(1.5, 100.0, 1.0, 1.0)
+                window._single_pane._extensions.flush_drawing_preview()
         assert plot._drawn[healthy.KEY][SeriesRender].item is healthy_item
     else:
         # The healthy extension has no previous output to conceal a skipped draw.
         _set_extensions(window, _FAULT, _HEALTHY)
         failed_render = True
-        window._reload_extensions(draw_bars=False)
+        window._single_pane._reload_extensions(draw_bars=False)
         assert healthy.CALLS.count("render") == 1
 
     assert tracked
     _assert_clean(window, tracked)
-    assert window._extensions.drawing_session is None and not window._extensions.preview_keys
-    assert window._extensions.active_drawing_tool is None
-    assert not window._extension_runtime.drag_active
-    assert "fault_panel" not in {slot.name for slot in window._chart._extension_slots}
-    assert healthy.KEY in window._chart.legend._labels
+    assert window._single_pane._extensions.drawing_session is None and not window._single_pane._extensions.preview_keys
+    assert window._single_pane._extensions.active_drawing_tool is None
+    assert not window._single_pane._extension_runtime.drag_active
+    assert "fault_panel" not in {slot.name for slot in window._single_pane._chart._extension_slots}
+    assert healthy.KEY in window._single_pane._chart.legend._labels
     assert healthy.KEY in plot.active_series_keys()
     assert _BAD_COLOR not in caplog.text
     _exercise_view(window)
@@ -200,7 +200,7 @@ def test_panel_limit_keeps_existing_host_warning(
     fault, healthy = plugins
     window = render_window
     for target in ("one", "two", "three"):
-        window._chart.ensure_extension_panel(target)
+        window._single_pane._chart.ensure_extension_panel(target)
     monkeypatch.setattr(fault, "TARGET", "four")
     reports: list[str] = []
 
@@ -209,10 +209,10 @@ def test_panel_limit_keeps_existing_host_warning(
 
     monkeypatch.setattr(controller, "show_warning", warn)
     _set_extensions(window, _FAULT, _HEALTHY)
-    window._reload_extensions(draw_bars=False)
+    window._single_pane._reload_extensions(draw_bars=False)
     assert reports == ["Panel Limit Reached"]
     assert not is_disabled(_FAULT)
-    assert healthy.KEY in window._chart.legend._labels
+    assert healthy.KEY in window._single_pane._chart.legend._labels
 
 
 def test_bad_replacement_of_vertical_line_removes_its_existing_legend(
@@ -227,15 +227,15 @@ def test_bad_replacement_of_vertical_line_removes_its_existing_legend(
 
     monkeypatch.setattr(fault, "_render", render)
     _set_extensions(window, _FAULT)
-    window._reload_extensions(draw_bars=False)
-    plot = window._chart.plot_manager
+    window._single_pane._reload_extensions(draw_bars=False)
+    plot = window._single_pane._chart.plot_manager
     item = plot._drawn[fault.KEY][VerticalLineRender].item
-    assert fault.KEY in window._chart.legend._labels
+    assert fault.KEY in window._single_pane._chart.legend._labels
     line.color = _BAD_COLOR
     _set_extensions(window, _FAULT, _HEALTHY)
-    window._reload_extensions(draw_bars=False)
+    window._single_pane._reload_extensions(draw_bars=False)
     _assert_clean(window, [item])
-    assert healthy.KEY in window._chart.legend._labels
+    assert healthy.KEY in window._single_pane._chart.legend._labels
 
 
 def test_panel_series_range_is_checked_in_its_own_dtype(
@@ -254,9 +254,9 @@ def test_panel_series_range_is_checked_in_its_own_dtype(
 
     monkeypatch.setattr(fault, "_render", render)
     _set_extensions(drawing_window, _FAULT, _HEALTHY)
-    drawing_window._reload_extensions(draw_bars=False)
+    drawing_window._single_pane._reload_extensions(draw_bars=False)
     _assert_clean(drawing_window, [])
-    assert "fault_panel" not in {slot.name for slot in drawing_window._chart._extension_slots}
+    assert "fault_panel" not in {slot.name for slot in drawing_window._single_pane._chart._extension_slots}
     _exercise_view(drawing_window)
 
 
@@ -276,9 +276,9 @@ def test_live_refresh_isolates_a_new_render_failure(
     monkeypatch.setattr(fault, "_render", forming_render)
     window, _ = _live_window(qtbot, tmp_path, monkeypatch, _LiveSource())
     _set_extensions(window, _FAULT, _HEALTHY)
-    window._reload_extensions(draw_bars=False)
+    window._single_pane._reload_extensions(draw_bars=False)
     _poll(qtbot, window, _at(10, 41), monkeypatch)
-    plot = window._chart.plot_manager
+    plot = window._single_pane._chart.plot_manager
     items = [plot._drawn[key][kind].item for key, kind in plot.drawn_renders(frozenset({_FAULT}))]
     assert items and not is_disabled(_FAULT)
     latest = _poll(qtbot, window, _at(10, 43), monkeypatch)
@@ -377,9 +377,9 @@ def test_bad_primitive_cannot_escape_draw_paint_view_change_or_refresh(
         with monkeypatch.context() as patch:
             patch.setattr(fault, "_render", malformed)
             _set_extensions(window, _FAULT, _HEALTHY)
-            window._reload_extensions(draw_bars=False)
+            window._single_pane._reload_extensions(draw_bars=False)
             _assert_clean(window, [])
-            assert healthy.KEY in window._chart.legend._labels
+            assert healthy.KEY in window._single_pane._chart.legend._labels
             _exercise_view(window)
 
     for index, (primitive, field, value) in enumerate(_BAD_FIELDS):
@@ -388,14 +388,14 @@ def test_bad_primitive_cannot_escape_draw_paint_view_change_or_refresh(
         with isolated_extension_case(
             f"committed draw, paint, view change and refresh, {kind}.{field}={value!r} (case {index})"
         ):
-            assert window._chart.plot_manager.drawn_renders() == []
-            assert window._chart.legend._labels == {}
+            assert window._single_pane._chart.plot_manager.drawn_renders() == []
+            assert window._single_pane._chart.legend._labels == {}
             check_field(field, value)
-            assert not window._extensions._cleanup_scheduled
+            assert not window._single_pane._extensions._cleanup_scheduled
             for dialog in _notice_dialogs(window):
                 dialog.close()
             _set_extensions(window)
-            window._reload_extensions(draw_bars=False)
+            window._single_pane._reload_extensions(draw_bars=False)
 
 
 @pytest.mark.parametrize("mode", ["committed", "preview"])
@@ -403,13 +403,13 @@ def test_shared_key_drops_only_the_omitted_type(
     mode: str, render_window: MainWindow,
 ) -> None:
     window = render_window
-    plot = window._chart.plot_manager
-    draw = window._extensions.draw_extension_render if mode == "committed" else window._extensions.draw_preview_render
+    plot = window._single_pane._chart.plot_manager
+    draw = window._single_pane._extensions.draw_extension_render if mode == "committed" else window._single_pane._extensions.draw_preview_render
 
     for kind in _PRIMITIVES:
         with isolated_extension_case(f"{mode} draw cleanup, omitted primitive {kind}"):
             assert plot.drawn_renders() == []
-            assert window._chart.legend._labels == {}
+            assert window._single_pane._chart.legend._labels == {}
             primitives = _primitives("shared", 2)
             drop = primitives[kind]
             sibling_kind = "vertical_lines" if kind == "series" else "series"
@@ -424,39 +424,39 @@ def test_shared_key_drops_only_the_omitted_type(
             assert dropped_item.scene() is not None
             draw(retained)
             if mode == "committed":
-                window._extensions.remove_stale_renders([retained])
+                window._single_pane._extensions.remove_stale_renders([retained])
             assert dropped_item.scene() is None
             assert set(plot._drawn["shared"]) == {type(sibling)}
             assert plot._drawn["shared"][type(sibling)].item.scene() is not None
-            assert ("shared" in window._chart.legend._labels) == (mode == "committed")
+            assert ("shared" in window._single_pane._chart.legend._labels) == (mode == "committed")
             if mode == "preview":
-                window._extensions.clear_preview_render()
+                window._single_pane._extensions.clear_preview_render()
                 assert plot.drawn_renders() == []
             else:
-                window._extensions.remove_stale_renders([])
+                window._single_pane._extensions.remove_stale_renders([])
 
 
 def test_legend_removed_with_last_owner_even_when_non_legend_siblings_stay(
     render_window: MainWindow,
 ) -> None:
     window = render_window
-    plot = window._chart.plot_manager
+    plot = window._single_pane._chart.plot_manager
     primitives = _primitives("shared", 2)
     line, segment = primitives["series"], primitives["segments"]
     tag, fill = primitives["axis_price_labels"], primitives["fills"]
 
     initial = _render_pass(ChartExtensionRender(series=[line], segments=[segment],
                                                axis_price_labels=[tag], fills=[fill]))
-    window._extensions.draw_extension_render(initial)
+    window._single_pane._extensions.draw_extension_render(initial)
     remaining = _render_pass(ChartExtensionRender(segments=[segment], axis_price_labels=[tag], fills=[fill]))
-    window._extensions.draw_extension_render(remaining)
-    window._extensions.remove_stale_renders([remaining])
-    assert "shared" in window._chart.legend._labels
+    window._single_pane._extensions.draw_extension_render(remaining)
+    window._single_pane._extensions.remove_stale_renders([remaining])
+    assert "shared" in window._single_pane._chart.legend._labels
 
     segment.reference = True
-    window._extensions.draw_extension_render(remaining)
-    window._extensions.remove_stale_renders([remaining])
-    assert "shared" not in window._chart.legend._labels
+    window._single_pane._extensions.draw_extension_render(remaining)
+    window._single_pane._extensions.remove_stale_renders([remaining])
+    assert "shared" not in window._single_pane._chart.legend._labels
     assert set(plot._drawn["shared"]) == {HorizontalSegmentRender, AxisPriceLabelRender, FillBetweenRender}
 
 
@@ -464,9 +464,9 @@ def test_stale_cleanup_preserves_chart_event_marker_and_scrubs_orphan(
     render_window: MainWindow,
 ) -> None:
     window = render_window
-    series = window._current_series
+    series = window._single_pane._current_series
     assert series is not None
-    plot = window._chart.plot_manager
+    plot = window._single_pane._chart.plot_manager
     ax = plot._price_panel.ax
     window._earnings._symbol = series.symbol
     window._earnings._visibility = (True, False)
@@ -478,14 +478,14 @@ def test_stale_cleanup_preserves_chart_event_marker_and_scrubs_orphan(
     ax.addItem(orphan)
 
     line = SeriesRender(key, np.full(len(series.bars), 101.0), "Series", _COLOR, 1.0)
-    window._extensions.draw_extension_render(_render_pass(ChartExtensionRender(series=[line]), key))
+    window._single_pane._extensions.draw_extension_render(_render_pass(ChartExtensionRender(series=[line]), key))
     line_item = plot._drawn[key][SeriesRender].item
-    window._extensions.remove_stale_renders([])
+    window._single_pane._extensions.remove_stale_renders([])
     assert line_item.scene() is None and orphan.scene() is None
     assert event_item in ax.items and event_item.scene() is ax.scene()
     assert plot._drawn[key][MarkerRender].item is event_item
     assert plot._drawn[key][MarkerRender].extension_name is None
-    assert key not in window._chart.legend._labels
+    assert key not in window._single_pane._chart.legend._labels
 
 
 def test_nan_and_infinity_in_supported_drawing_fields_stay_legal(
@@ -511,7 +511,7 @@ def test_nan_and_infinity_in_supported_drawing_fields_stay_legal(
     _render(render_window, _series(20))
     _exercise_view(render_window)
     assert not is_disabled(_FAULT)
-    assert len(render_window._chart.plot_manager.drawn_renders()) == len(_PRIMITIVES)
+    assert len(render_window._single_pane._chart.plot_manager.drawn_renders()) == len(_PRIMITIVES)
 
 
 def test_process_survives_repaint_with_output_safety_installed(tmp_path: Path) -> None:
@@ -520,6 +520,7 @@ def test_process_survives_repaint_with_output_safety_installed(tmp_path: Path) -
         from unittest.mock import patch
 
         from PyQt6.QtWidgets import QApplication
+        from app.chart_pane import ChartPane
         from app.controller import MainWindow
         from data.provider.credentials import CredentialStoreAccess, UnavailableCredentialStore
         from provider_support import startup_registry
@@ -529,13 +530,14 @@ def test_process_survives_repaint_with_output_safety_installed(tmp_path: Path) -
         from test_duplicate_line_guard import _render
         from test_fill_between import _series
 
-        def noop(*args: object) -> None:
+        def noop(*args: object, **kwargs: object) -> None:
             pass
 
         registry = startup_registry()
         app = QApplication([])
         with (
-            patch.multiple(MainWindow, _load=noop, _select_earnings_symbol=noop,
+            patch.object(ChartPane, "_load", noop),
+            patch.multiple(MainWindow, _select_earnings_symbol=noop,
                            _refresh_live_bars=noop, _refresh_level1=noop,
                            _refresh_watchlist_snapshots=noop),
             patch("app.controller.PROJECT_THEMES_DIR", Path("project-themes")),
@@ -570,8 +572,8 @@ def test_process_survives_repaint_with_output_safety_installed(tmp_path: Path) -
             _render(window, _series(20))
             _exercise_view(window)
             assert is_disabled(_FAULT) and not is_disabled(_HEALTHY)
-            assert healthy.KEY in window._chart.legend._labels
-            plot = window._chart.plot_manager
+            assert healthy.KEY in window._single_pane._chart.legend._labels
+            plot = window._single_pane._chart.plot_manager
             assert plot._drawn[healthy.KEY][FillBetweenRender].item._paths
             window.close()
             print("paint survived", flush=True)

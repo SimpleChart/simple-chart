@@ -9,6 +9,7 @@ from PyQt6.QtGui import QMouseEvent, QWheelEvent
 from PyQt6.QtWidgets import QApplication
 from pytestqt.qtbot import QtBot
 
+from app.chart_pane import ChartPane
 from app.controller import MainWindow
 from chart._items import CandlestickItem, _downsample_ohlc, classify_candles
 from chart.plot_manager import _bar_timestamps_ms
@@ -418,13 +419,13 @@ def _main_window(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> MainWindow:
-    production_load = MainWindow._load
-    monkeypatch.setattr(MainWindow, "_load", lambda window: None)
+    production_load = ChartPane._load
+    monkeypatch.setattr(ChartPane, "_load", lambda pane, *args, **kwargs: None)
     monkeypatch.setattr(MainWindow, "_refresh_watchlist_snapshots", lambda window: None)
     monkeypatch.setattr(MainWindow, "_refresh_level1", lambda window: None)
     window = MainWindow(str(tmp_path / "test.db"), provider_registry=provider_registry)
     qtbot.addWidget(window)
-    monkeypatch.setattr(MainWindow, "_load", production_load)
+    monkeypatch.setattr(ChartPane, "_load", production_load)
     return window
 
 
@@ -442,14 +443,14 @@ def test_price_axis_drag_rescales_progressively(
     scalef: int,
 ) -> None:
     window = _main_window(provider_registry, qtbot, tmp_path, monkeypatch)
-    chart = window._chart
+    chart = window._single_pane._chart
     price_ax = chart._price_panel.ax
     first = datetime(2026, 6, 1, 13, 30, tzinfo=timezone.utc)
     series = OHLCVSeries("XBI", Timeframe.MIN5, [
         Bar(first + timedelta(minutes=5 * i), price, price * 1.02, price * 0.98, price, 1_000)
         for i in range(40)
     ])
-    window._render(series)
+    window._single_pane._render(series)
     window.resize(1200, 800)
     window.show()
     qtbot.waitExposed(window)

@@ -11,6 +11,7 @@ import pytest
 import app.chart_workers as chart_workers_module
 import app.controller as controller_module
 from app.chart_load_state import ChartLoadPhase
+from app.chart_pane import ChartPane
 from app.chart_workers import FetchWorker as _FetchWorker
 from app.controller import MainWindow
 from data import bar_sync, history_policy
@@ -34,8 +35,8 @@ def _window(
     tmp_path: Any,
     monkeypatch: pytest.MonkeyPatch,
 ) -> tuple[MainWindow, Any]:
-    production_load = MainWindow._load
-    monkeypatch.setattr(MainWindow, "_load", lambda window: None)
+    production_load = ChartPane._load
+    monkeypatch.setattr(ChartPane, "_load", lambda pane, *args, **kwargs: None)
     monkeypatch.setattr(
         MainWindow,
         "_refresh_watchlist_snapshots",
@@ -44,7 +45,7 @@ def _window(
     monkeypatch.setattr(MainWindow, "_refresh_level1", lambda window: None)
     window = MainWindow(str(tmp_path / "test.db"), provider_registry=provider_registry)
     qtbot.addWidget(window)
-    monkeypatch.setattr(MainWindow, "_load", production_load)
+    monkeypatch.setattr(ChartPane, "_load", production_load)
     return window, production_load
 
 
@@ -68,11 +69,12 @@ class _FinishedThreadStub:
         pass
 
 
-def _finished_task_stub(request: Any) -> SimpleNamespace:
+def _finished_task_stub(request: Any, owner: object = None) -> SimpleNamespace:
     return SimpleNamespace(
         thread=_FinishedThreadStub(),
         request=request,
         cancellation_event=threading.Event(),
+        owner=owner,
         older=False,
     )
 
@@ -99,10 +101,10 @@ def test_load_never_waits_for_running_fetch(
         def wait(self) -> None:
             raise AssertionError("GUI load path waited for a provider call")
 
-    symbol = window._state.symbol
+    symbol = window._single_pane._state.symbol
     assert symbol is not None
     connection = window._selected_route.connection
-    active_request = window._make_chart_load_request(
+    active_request = window._single_pane._make_chart_load_request(
         "XLE",
         Timeframe.DAILY,
         connection,
@@ -112,22 +114,23 @@ def test_load_never_waits_for_running_fetch(
         thread=RunningThread(),
         request=active_request,
         cancellation_event=threading.Event(),
+        owner=window._single_pane,
         older=False,
     )
-    generation_before_load = window._load_state.generation
+    generation_before_load = window._single_pane._load_state.generation
 
     try:
-        production_load(window)
+        production_load(window._single_pane)
 
-        assert window._load_state.generation == generation_before_load + 1
-        assert window._load_state.current_request is not None
-        assert window._load_state.current_request.symbol == symbol
-        assert window._load_state.pending_request == window._load_state.current_request
-        assert window._chart_load_timer.isActive()
+        assert window._single_pane._load_state.generation == generation_before_load + 1
+        assert window._single_pane._load_state.current_request is not None
+        assert window._single_pane._load_state.current_request.symbol == symbol
+        assert window._single_pane._load_state.pending_request == window._single_pane._load_state.current_request
+        assert window._single_pane._chart_load_timer.isActive()
         assert tasks[active_request.generation].cancellation_event.is_set()
     finally:
-        window._chart_load_timer.stop()
-        window._load_state.dispatched()
+        window._single_pane._chart_load_timer.stop()
+        window._single_pane._load_state.dispatched()
         tasks.clear()
 
 
@@ -140,7 +143,7 @@ def test_stopping_data_workers_marks_every_chart_task_cancelled(
     window, _ = _window(provider_registry, qtbot, tmp_path, monkeypatch)
     tasks = cast(dict[int, Any], window._chart_load_tasks)
     requests = [
-        window._make_chart_load_request(
+        window._single_pane._make_chart_load_request(
             symbol,
             Timeframe.DAILY,
             window._selected_route.connection,
@@ -153,18 +156,19 @@ def test_stopping_data_workers_marks_every_chart_task_cancelled(
             request=request,
             thread=_FinishedThreadStub(),
             cancellation_event=cancellation_event,
+            owner=window._single_pane,
             older=False,
         )
-    window._load_state.requested(requests[0])
+    window._single_pane._load_state.requested(requests[0])
     started: list[Any] = []
-    monkeypatch.setattr(window, "_start_chart_load", started.append)
+    monkeypatch.setattr(window._single_pane, "_start_chart_load", started.append)
 
     window._stop_data_workers()
-    window._on_chart_thread_finished(0)
+    window._task_pool._on_thread_finished(0)
 
     assert all(event.is_set() for event in events)
-    assert window._load_state.pending_request is None
-    assert not window._chart_load_timer.isActive()
+    assert window._single_pane._load_state.pending_request is None
+    assert not window._single_pane._chart_load_timer.isActive()
     assert started == []
     tasks.clear()
 
@@ -177,16 +181,16 @@ def test_rapid_navigation_starts_only_latest_debounced_request(
 ) -> None:
     window, production_load = _window(provider_registry, qtbot, tmp_path, monkeypatch)
     started: list[Any] = []
-    monkeypatch.setattr(window, "_start_chart_load", started.append)
+    monkeypatch.setattr(window._single_pane, "_start_chart_load", started.append)
 
     for symbol in ("XLE", "TSLA", "NVDA"):
-        window._state.symbol = symbol
-        production_load(window)
+        window._single_pane._state.symbol = symbol
+        production_load(window._single_pane)
 
     qtbot.waitUntil(lambda: len(started) == 1, timeout=500)
 
     assert started[0].symbol == "NVDA"
-    assert started[0].timeframe is window._state.timeframe
+    assert started[0].timeframe is window._single_pane._state.timeframe
 
 
 def test_stale_chart_success_and_error_do_not_reach_current_ui_handlers(
@@ -197,30 +201,30 @@ def test_stale_chart_success_and_error_do_not_reach_current_ui_handlers(
 ) -> None:
     window, _ = _window(provider_registry, qtbot, tmp_path, monkeypatch)
     connection = window._selected_route.connection
-    old_request = window._make_chart_load_request("XLE", Timeframe.DAILY, connection)
-    current_request = window._make_chart_load_request(
+    old_request = window._single_pane._make_chart_load_request("XLE", Timeframe.DAILY, connection)
+    current_request = window._single_pane._make_chart_load_request(
         "NVDA",
         Timeframe.DAILY,
         connection,
     )
-    window._load_state.requested(current_request)
-    window._state.symbol = "NVDA"
-    window._state.timeframe = Timeframe.DAILY
+    window._single_pane._load_state.requested(current_request)
+    window._single_pane._state.symbol = "NVDA"
+    window._single_pane._state.timeframe = Timeframe.DAILY
     accepted: list[str] = []
     errors: list[str] = []
     monkeypatch.setattr(
-        window,
+        window._single_pane,
         "_on_fetch_done",
         lambda series: accepted.append(series.symbol),
     )
-    monkeypatch.setattr(window, "_on_fetch_error", errors.append)
+    monkeypatch.setattr(window._single_pane, "_on_fetch_error", errors.append)
 
-    window._on_chart_fetch_done(
+    window._single_pane._on_chart_fetch_done(
         old_request,
         OHLCVSeries("XLE", Timeframe.DAILY, []),
     )
-    window._on_chart_fetch_error(old_request, "stale failure")
-    window._on_chart_fetch_done(
+    window._single_pane._on_chart_fetch_error(old_request, "stale failure")
+    window._single_pane._on_chart_fetch_done(
         current_request,
         OHLCVSeries("NVDA", Timeframe.DAILY, []),
     )
@@ -236,27 +240,27 @@ def test_terminal_chart_request_rejects_duplicate_delivery(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     window, _ = _window(provider_registry, qtbot, tmp_path, monkeypatch)
-    request = window._make_chart_load_request(
+    request = window._single_pane._make_chart_load_request(
         "NVDA",
         Timeframe.DAILY,
         window._selected_route.connection,
     )
-    window._load_state.requested(request)
-    window._state.symbol = request.symbol
-    window._state.timeframe = request.timeframe
+    window._single_pane._load_state.requested(request)
+    window._single_pane._state.symbol = request.symbol
+    window._single_pane._state.timeframe = request.timeframe
     accepted: list[str] = []
     errors: list[str] = []
     monkeypatch.setattr(
-        window,
+        window._single_pane,
         "_on_fetch_done",
         lambda series: accepted.append(series.symbol),
     )
-    monkeypatch.setattr(window, "_on_fetch_error", errors.append)
+    monkeypatch.setattr(window._single_pane, "_on_fetch_error", errors.append)
     series = OHLCVSeries(request.symbol, request.timeframe, [])
 
-    window._on_chart_fetch_done(request, series)
-    window._on_chart_fetch_done(request, series)
-    window._on_chart_fetch_error(request, "duplicate failure")
+    window._single_pane._on_chart_fetch_done(request, series)
+    window._single_pane._on_chart_fetch_done(request, series)
+    window._single_pane._on_chart_fetch_error(request, "duplicate failure")
 
     assert accepted == ["NVDA"]
     assert errors == []
@@ -270,24 +274,24 @@ def test_finished_task_promotes_latest_pending_request(
 ) -> None:
     window, _ = _window(provider_registry, qtbot, tmp_path, monkeypatch)
     connection = window._selected_route.connection
-    request = window._make_chart_load_request("NVDA", Timeframe.DAILY, connection)
+    request = window._single_pane._make_chart_load_request("NVDA", Timeframe.DAILY, connection)
     tasks = cast(dict[int, Any], window._chart_load_tasks)
     max_tasks = controller_module._MAX_ACTIVE_CHART_LOADS
     for slot in range(1, max_tasks + 1):
-        tasks[slot] = _finished_task_stub(request)
-    window._load_state.requested(request)
+        tasks[slot] = _finished_task_stub(request, owner=window._single_pane)
+    window._single_pane._load_state.requested(request)
     started: list[Any] = []
-    monkeypatch.setattr(window, "_start_chart_load", started.append)
+    monkeypatch.setattr(window._single_pane, "_start_chart_load", started.append)
 
-    window._dispatch_pending_chart_load()
+    window._single_pane._dispatch_pending_chart_load()
     assert started == []
 
-    window._on_chart_thread_finished(1)
+    window._task_pool._on_thread_finished(1)
 
     assert started == [request]
-    assert window._load_state.pending_request is None
+    assert window._single_pane._load_state.pending_request is None
     for slot in range(2, max_tasks + 1):
-        window._on_chart_thread_finished(slot)
+        window._task_pool._on_thread_finished(slot)
     assert started == [request]
     assert tasks == {}
 
@@ -301,17 +305,17 @@ def test_finished_task_preserves_active_debounce_window(
     window, production_load = _window(provider_registry, qtbot, tmp_path, monkeypatch)
     tasks = cast(dict[int, Any], window._chart_load_tasks)
     connection = window._selected_route.connection
-    old_request = window._make_chart_load_request("XLE", Timeframe.DAILY, connection)
+    old_request = window._single_pane._make_chart_load_request("XLE", Timeframe.DAILY, connection)
     for slot in range(1, controller_module._MAX_ACTIVE_CHART_LOADS + 1):
-        tasks[slot] = _finished_task_stub(old_request)
+        tasks[slot] = _finished_task_stub(old_request, owner=window._single_pane)
     started: list[Any] = []
-    monkeypatch.setattr(window, "_start_chart_load", started.append)
+    monkeypatch.setattr(window._single_pane, "_start_chart_load", started.append)
 
-    window._state.symbol = "NVDA"
-    production_load(window)
-    assert window._chart_load_timer.isActive()
+    window._single_pane._state.symbol = "NVDA"
+    production_load(window._single_pane)
+    assert window._single_pane._chart_load_timer.isActive()
 
-    window._on_chart_thread_finished(1)
+    window._task_pool._on_thread_finished(1)
     assert started == []
 
     qtbot.waitUntil(lambda: len(started) == 1, timeout=500)
@@ -326,22 +330,22 @@ def test_route_change_before_start_terminates_current_request(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     window, _ = _window(provider_registry, qtbot, tmp_path, monkeypatch)
-    request = window._make_chart_load_request(
+    request = window._single_pane._make_chart_load_request(
         "NVDA",
         Timeframe.DAILY,
         alpaca_paper_connection(),
     )
-    window._load_state.requested(request)
-    window._load_state.dispatched()
-    window._state.symbol = request.symbol
-    window._state.timeframe = request.timeframe
+    window._single_pane._load_state.requested(request)
+    window._single_pane._load_state.dispatched()
+    window._single_pane._state.symbol = request.symbol
+    window._single_pane._state.timeframe = request.timeframe
     errors: list[str] = []
-    monkeypatch.setattr(window, "_on_fetch_error", errors.append)
+    monkeypatch.setattr(window._single_pane, "_on_fetch_error", errors.append)
 
-    window._start_chart_load(request)
+    window._single_pane._start_chart_load(request)
 
     assert errors == ["The data source changed before the chart load started."]
-    assert window._load_state.is_terminal(request)
+    assert window._single_pane._load_state.is_terminal(request)
     assert window._chart_load_tasks == {}
 
 
@@ -393,46 +397,51 @@ def test_chart_worker_owns_resources_and_is_retained_until_thread_finishes(
 
     _set_route_provider(window, BlockingProvider())
     monkeypatch.setattr(controller_module, "Cache", create_test_cache)
-    production_cleanup = window._on_chart_thread_finished
+    production_cleanup = window._task_pool._on_thread_finished
 
-    def record_cleanup_thread(generation: int) -> None:
+    def record_cleanup_thread(task_id: int) -> None:
         cleanup_thread_ids.append(threading.get_ident())
-        production_cleanup(generation)
+        production_cleanup(task_id)
 
-    monkeypatch.setattr(window, "_on_chart_thread_finished", record_cleanup_thread)
-    request = window._make_chart_load_request(
+    monkeypatch.setattr(window._task_pool, "_on_thread_finished", record_cleanup_thread)
+    request = window._single_pane._make_chart_load_request(
         "NVDA",
         Timeframe.DAILY,
         window._selected_route.connection,
     )
-    window._load_state.requested(request)
-    window._load_state.dispatched()
-    window._state.symbol = request.symbol
-    window._state.timeframe = request.timeframe
+    window._single_pane._load_state.requested(request)
+    window._single_pane._load_state.dispatched()
+    window._single_pane._state.symbol = request.symbol
+    window._single_pane._state.timeframe = request.timeframe
     accepted: list[str] = []
     monkeypatch.setattr(
-        window,
+        window._single_pane,
         "_on_fetch_done",
         lambda series: accepted.append(series.symbol),
     )
 
-    window._start_chart_load(request)
+    window._single_pane._start_chart_load(request)
+    task_id = next(
+        tid
+        for tid, item in window._chart_load_tasks.items()
+        if item.request == request
+    )
     worker_reference = weakref.ref(
-        window._chart_load_tasks[request.generation].worker
+        window._chart_load_tasks[task_id].worker
     )
     terminal: list[bool] = []
-    window._chart_load_tasks[request.generation].worker.completed.connect(
+    window._chart_load_tasks[task_id].worker.completed.connect(
         lambda: terminal.append(True)
     )
     qtbot.waitUntil(started.is_set, timeout=500)
     gc.collect()
 
-    assert request.generation in window._chart_load_tasks
-    assert window._chart_load_tasks[request.generation].thread.isRunning()
+    assert task_id in window._chart_load_tasks
+    assert window._chart_load_tasks[task_id].thread.isRunning()
 
     release.set()
     qtbot.waitUntil(
-        lambda: request.generation not in window._chart_load_tasks,
+        lambda: task_id not in window._chart_load_tasks,
         timeout=1000,
     )
 
@@ -452,7 +461,7 @@ def test_cancelled_chart_worker_before_run_emits_only_completion(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     window, _ = _window(provider_registry, qtbot, tmp_path, monkeypatch)
-    request = window._make_chart_load_request(
+    request = window._single_pane._make_chart_load_request(
         "NVDA",
         Timeframe.DAILY,
         window._selected_route.connection,
@@ -506,7 +515,7 @@ def test_cancel_during_provider_call_persists_range_then_skips_next_call(
     provider_fails: bool,
 ) -> None:
     window, _ = _window(provider_registry, qtbot, tmp_path, monkeypatch)
-    request = window._make_chart_load_request(
+    request = window._single_pane._make_chart_load_request(
         "NVDA",
         Timeframe.MIN5,
         window._selected_route.connection,
@@ -898,7 +907,7 @@ def test_fetch_worker_uses_completed_boundaries_for_repeat_load(
 
     monkeypatch.setattr(controller_module, "datetime", FixedDateTime)
     monkeypatch.setattr(chart_workers_module, "datetime", FixedDateTime)
-    request = window._make_chart_load_request(
+    request = window._single_pane._make_chart_load_request(
         "AAPL",
         Timeframe.MIN5,
         window._selected_route.connection,
@@ -981,7 +990,7 @@ def test_fetch_worker_uses_complete_premarket_equity_cache(
 
     monkeypatch.setattr(controller_module, "datetime", FixedDateTime)
     monkeypatch.setattr(chart_workers_module, "datetime", FixedDateTime)
-    request = window._make_chart_load_request(
+    request = window._single_pane._make_chart_load_request(
         "AAPL",
         Timeframe.MIN5,
         window._selected_route.connection,
@@ -1082,7 +1091,7 @@ def test_fetch_worker_repairs_stale_premarket_equity_cache(
 
     monkeypatch.setattr(controller_module, "datetime", FixedDateTime)
     monkeypatch.setattr(chart_workers_module, "datetime", FixedDateTime)
-    request = window._make_chart_load_request(
+    request = window._single_pane._make_chart_load_request(
         "AAPL",
         Timeframe.MIN5,
         window._selected_route.connection,
@@ -1191,7 +1200,7 @@ def test_real_alpaca_factory_worker_materializes_65m_from_cached_5m(
     monkeypatch.setattr(chart_workers_module, "datetime", FixedDateTime)
     monkeypatch.setattr(AlpacaProvider, "fetch_bars", unexpected_fetch)
     connection = alpaca_paper_connection()
-    request = window._make_chart_load_request(
+    request = window._single_pane._make_chart_load_request(
         "QQQ",
         Timeframe.MIN65,
         connection,
@@ -1305,8 +1314,8 @@ def test_two_real_workers_do_not_block_latest_debounced_request(
             return [Timeframe.DAILY]
 
     _set_route_provider(window, CoordinatedProvider())
-    production_done = window._on_chart_fetch_done
-    production_error = window._on_chart_fetch_error
+    production_done = window._single_pane._on_chart_fetch_done
+    production_error = window._single_pane._on_chart_fetch_error
 
     def record_worker_success(request: Any, series: OHLCVSeries) -> None:
         worker_successes.append(request.symbol)
@@ -1316,40 +1325,40 @@ def test_two_real_workers_do_not_block_latest_debounced_request(
         worker_errors.append(f"{request.symbol}: {message}")
         production_error(request, message)
 
-    monkeypatch.setattr(window, "_on_chart_fetch_done", record_worker_success)
-    monkeypatch.setattr(window, "_on_chart_fetch_error", record_worker_error)
+    monkeypatch.setattr(window._single_pane, "_on_chart_fetch_done", record_worker_success)
+    monkeypatch.setattr(window._single_pane, "_on_chart_fetch_error", record_worker_error)
     connection = window._selected_route.connection
-    first_request = window._make_chart_load_request(
+    first_request = window._single_pane._make_chart_load_request(
         "XLE",
         Timeframe.DAILY,
         connection,
     )
-    second_request = window._make_chart_load_request(
+    second_request = window._single_pane._make_chart_load_request(
         "TSLA",
         Timeframe.DAILY,
         connection,
     )
-    window._start_chart_load(first_request)
-    window._start_chart_load(second_request)
+    window._single_pane._start_chart_load(first_request)
+    window._single_pane._start_chart_load(second_request)
 
     qtbot.waitUntil(first_two_started.is_set, timeout=1000)
-    window._chart_load_timer.setInterval(60_000)
+    window._single_pane._chart_load_timer.setInterval(60_000)
     accepted: list[str] = []
     current_errors: list[str] = []
     monkeypatch.setattr(
-        window,
+        window._single_pane,
         "_on_fetch_done",
         lambda series: accepted.append(series.symbol),
     )
-    monkeypatch.setattr(window, "_on_fetch_error", current_errors.append)
-    window._state.symbol = "NVDA"
-    window._state.timeframe = Timeframe.DAILY
-    production_load(window)
+    monkeypatch.setattr(window._single_pane, "_on_fetch_error", current_errors.append)
+    window._single_pane._state.symbol = "NVDA"
+    window._single_pane._state.timeframe = Timeframe.DAILY
+    production_load(window._single_pane)
 
     assert len(window._chart_load_tasks) == 2
-    assert window._load_state.pending_request is not None
-    assert window._load_state.pending_request.symbol == "NVDA"
-    assert window._chart_load_timer.isActive()
+    assert window._single_pane._load_state.pending_request is not None
+    assert window._single_pane._load_state.pending_request.symbol == "NVDA"
+    assert window._single_pane._chart_load_timer.isActive()
     assert "NVDA" not in fetch_calls
 
     release_first_two.set()
@@ -1357,12 +1366,15 @@ def test_two_real_workers_do_not_block_latest_debounced_request(
         lambda: not {
             first_request.generation,
             second_request.generation,
-        }.intersection(window._chart_load_tasks),
+        }.intersection(
+            task.request.generation
+            for task in window._chart_load_tasks.values()
+        ),
         timeout=1000,
     )
 
-    assert window._load_state.pending_request is not None
-    assert window._load_state.pending_request.symbol == "NVDA"
+    assert window._single_pane._load_state.pending_request is not None
+    assert window._single_pane._load_state.pending_request.symbol == "NVDA"
     assert "NVDA" not in fetch_calls
     assert accepted == []
     assert current_errors == []
@@ -1384,8 +1396,8 @@ def test_two_real_workers_do_not_block_latest_debounced_request(
                 Timeframe.DAILY,
             ) is not None
 
-    window._chart_load_timer.setInterval(0)
-    window._chart_load_timer.start()
+    window._single_pane._chart_load_timer.setInterval(0)
+    window._single_pane._chart_load_timer.start()
 
     qtbot.waitUntil(
         lambda: not window._chart_load_tasks and accepted == ["NVDA"],
@@ -1456,8 +1468,8 @@ def test_real_alpaca_factory_and_cache_support_two_chart_workers(
             fetch_barrier.wait(timeout=2)
         return [Bar(start, 10.0, 11.0, 9.0, 10.5, 100)]
 
-    production_done = window._on_chart_fetch_done
-    production_error = window._on_chart_fetch_error
+    production_done = window._single_pane._on_chart_fetch_done
+    production_error = window._single_pane._on_chart_fetch_error
 
     def record_worker_success(request: Any, series: OHLCVSeries) -> None:
         worker_successes.append(request.symbol)
@@ -1468,8 +1480,8 @@ def test_real_alpaca_factory_and_cache_support_two_chart_workers(
         production_error(request, message)
 
     monkeypatch.setattr(AlpacaProvider, "fetch_bars", fetch_test_bars)
-    monkeypatch.setattr(window, "_on_chart_fetch_done", record_worker_success)
-    monkeypatch.setattr(window, "_on_chart_fetch_error", record_worker_error)
+    monkeypatch.setattr(window._single_pane, "_on_chart_fetch_done", record_worker_success)
+    monkeypatch.setattr(window._single_pane, "_on_chart_fetch_error", record_worker_error)
     store = SyntheticCredentialStore()
     window._provider_session.credential_store = store
     connection = alpaca_paper_connection()
@@ -1482,12 +1494,12 @@ def test_real_alpaca_factory_and_cache_support_two_chart_workers(
         provider_registry,
     )
     requests = [
-        window._make_chart_load_request(symbol, Timeframe.DAILY, connection)
+        window._single_pane._make_chart_load_request(symbol, Timeframe.DAILY, connection)
         for symbol in ("XLE", "TSLA")
     ]
 
     for request in requests:
-        window._start_chart_load(request)
+        window._single_pane._start_chart_load(request)
 
     qtbot.waitUntil(lambda: not window._chart_load_tasks, timeout=3000)
 
@@ -1573,20 +1585,20 @@ def test_two_cancelled_blocked_loads_allow_new_cached_click_to_dispatch_and_draw
 
     try:
         for symbol in ("XLE", "TSLA"):
-            req = window._make_chart_load_request(symbol, Timeframe.DAILY, connection)
-            window._start_chart_load(req)
+            req = window._single_pane._make_chart_load_request(symbol, Timeframe.DAILY, connection)
+            window._single_pane._start_chart_load(req)
         qtbot.waitUntil(two_blocked.is_set, timeout=1500)
 
-        window._state.timeframe = Timeframe.DAILY
-        window._chart_load_timer.setInterval(0)
+        window._single_pane._state.timeframe = Timeframe.DAILY
+        window._single_pane._chart_load_timer.setInterval(0)
         window._on_symbol_changed("NVDA")
 
         # Both earlier loads are still blocked and cancelled, yet NVDA dispatches
         # immediately and draws its cached bars while its own network refresh blocks.
         qtbot.waitUntil(
-            lambda: window._load_state.phase is ChartLoadPhase.CACHED
-            and window._current_series is not None
-            and window._current_series.symbol == "NVDA",
+            lambda: window._single_pane._load_state.phase is ChartLoadPhase.CACHED
+            and window._single_pane._current_series is not None
+            and window._single_pane._current_series.symbol == "NVDA",
             timeout=1500,
         )
         qtbot.waitUntil(nvda_entered.is_set, timeout=1500)
@@ -1642,25 +1654,25 @@ def test_ninth_chart_load_waits_until_an_active_slot_finishes(
     _set_route_provider(window, GatedProvider())
     try:
         for symbol in gates:
-            req = window._make_chart_load_request(symbol, Timeframe.DAILY, connection)
-            window._start_chart_load(req)
+            req = window._single_pane._make_chart_load_request(symbol, Timeframe.DAILY, connection)
+            window._single_pane._start_chart_load(req)
         qtbot.waitUntil(all_eight_started.is_set, timeout=2000)
         assert len(window._chart_load_tasks) == max_slots
 
-        window._state.symbol = "NINTH"
-        window._state.timeframe = Timeframe.DAILY
-        window._chart_load_timer.setInterval(0)
-        production_load(window)
-        qtbot.waitUntil(lambda: not window._chart_load_timer.isActive(), timeout=500)
+        window._single_pane._state.symbol = "NINTH"
+        window._single_pane._state.timeframe = Timeframe.DAILY
+        window._single_pane._chart_load_timer.setInterval(0)
+        production_load(window._single_pane)
+        qtbot.waitUntil(lambda: not window._single_pane._chart_load_timer.isActive(), timeout=500)
 
-        assert window._load_state.pending_request is not None
-        assert window._load_state.pending_request.symbol == "NINTH"
+        assert window._single_pane._load_state.pending_request is not None
+        assert window._single_pane._load_state.pending_request.symbol == "NINTH"
         assert not ninth_started.is_set()
         assert len(window._chart_load_tasks) == max_slots
 
         gates["SYM0"].set()
         qtbot.waitUntil(ninth_started.is_set, timeout=1500)
-        assert window._load_state.pending_request is None
+        assert window._single_pane._load_state.pending_request is None
     finally:
         for gate in gates.values():
             gate.set()

@@ -25,6 +25,7 @@ class Cache(_BarsMixin, _CorrectionsMixin, _BasisMixin, _AppStoreMixin):
     """Wraps a SQLite connection and exposes all persistence operations."""
 
     def __init__(self, db_path: str, *, registry: ProviderRegistry) -> None:
+        self.db_path = db_path
         self.registry = registry
         self._conn = sqlite3.connect(db_path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row

@@ -13,10 +13,13 @@ from __future__ import annotations
 
 import contextvars
 import logging
+import os
 import sqlite3
 import threading
-from collections.abc import Callable
+from collections import deque
+from collections.abc import Callable, Iterator
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
@@ -52,6 +55,10 @@ OLDER_MORE = "more"
 OLDER_EXHAUSTED = "exhausted"
 OLDER_RESET = "reset"
 
+_LOCK_POLL_INTERVAL_SECONDS = 0.01
+
+_SyncLockKey = tuple[str | int, str, str, str]
+
 
 class SyncCancelled(Exception):
     """Raised when a bar-sync or background data operation is cancelled."""
@@ -67,6 +74,102 @@ class BasisReset(Exception):
 def check_cancelled(cancellation_event: threading.Event | None) -> None:
     if cancellation_event is not None and cancellation_event.is_set():
         raise SyncCancelled
+
+
+class _FifoSyncLock:
+    """Non-reentrant FIFO lock whose waiters poll a cancellation event."""
+
+    __slots__ = ("_cond", "_held", "_next_ticket", "_waiters")
+
+    def __init__(self) -> None:
+        self._cond = threading.Condition()
+        self._held = False
+        self._next_ticket = 0
+        self._waiters: deque[int] = deque()
+
+    def acquire(self, cancellation_event: threading.Event | None) -> None:
+        check_cancelled(cancellation_event)
+        with self._cond:
+            if not self._held and not self._waiters:
+                self._held = True
+                return
+            ticket = self._next_ticket
+            self._next_ticket += 1
+            self._waiters.append(ticket)
+            try:
+                while self._held or self._waiters[0] != ticket:
+                    check_cancelled(cancellation_event)
+                    if cancellation_event is None:
+                        self._cond.wait()
+                    else:
+                        self._cond.wait(timeout=_LOCK_POLL_INTERVAL_SECONDS)
+                check_cancelled(cancellation_event)
+            except BaseException:
+                self._waiters.remove(ticket)
+                if not self._held:
+                    self._cond.notify_all()
+                raise
+            self._waiters.popleft()
+            self._held = True
+
+    def release(self) -> None:
+        with self._cond:
+            if not self._held:
+                raise RuntimeError("Sync lock released while not held")
+            self._held = False
+            self._cond.notify_all()
+
+
+_SYNC_LOCKS_GUARD = threading.Lock()
+_SYNC_LOCKS: dict[_SyncLockKey, _FifoSyncLock] = {}
+
+
+def _cache_lock_key(cache: Cache) -> str | int:
+    db_path = getattr(cache, "db_path", None)
+    if not isinstance(db_path, str) or not db_path or db_path == ":memory:":
+        return id(cache)
+    return os.path.abspath(db_path)
+
+
+def _sync_group_for_native(native: Timeframe) -> str:
+    if native in (Timeframe.DAILY, Timeframe.WEEKLY):
+        return "daily"
+    return native.value
+
+
+def _sync_group(aggregator: Aggregator, timeframe: Timeframe) -> str:
+    return _sync_group_for_native(aggregator.native_timeframe(timeframe))
+
+
+def _get_sync_lock(
+    cache: Cache,
+    cache_namespace: str,
+    symbol: str,
+    group: str,
+) -> _FifoSyncLock:
+    key: _SyncLockKey = (_cache_lock_key(cache), cache_namespace, symbol, group)
+    with _SYNC_LOCKS_GUARD:
+        lock = _SYNC_LOCKS.get(key)
+        if lock is None:
+            lock = _FifoSyncLock()
+            _SYNC_LOCKS[key] = lock
+        return lock
+
+
+@contextmanager
+def _sync_lock(
+    cache: Cache,
+    cache_namespace: str,
+    symbol: str,
+    group: str,
+    cancellation_event: threading.Event | None,
+) -> Iterator[None]:
+    lock = _get_sync_lock(cache, cache_namespace, symbol, group)
+    lock.acquire(cancellation_event)
+    try:
+        yield
+    finally:
+        lock.release()
 
 
 @dataclass(frozen=True, slots=True)
@@ -89,19 +192,26 @@ def refresh_daily_references(
     daily_start = policy.history_start(
         Timeframe.DAILY, aggregator, daily_end, aggregator.trading_hours(symbol),
     )
-    fetch_and_cache_bars(
-        aggregator,
+    with _sync_lock(
         cache,
         cache_namespace,
         symbol,
-        Timeframe.DAILY,
-        daily_start,
-        daily_end,
-        cancellation_event=cancellation_event,
-    )
-    refresh_temporary_daily(
-        aggregator, cache, cache_namespace, symbol, now, cancellation_event,
-    )
+        _sync_group(aggregator, Timeframe.DAILY),
+        cancellation_event,
+    ):
+        _fetch_and_cache_bars(
+            aggregator,
+            cache,
+            cache_namespace,
+            symbol,
+            Timeframe.DAILY,
+            daily_start,
+            daily_end,
+            cancellation_event=cancellation_event,
+        )
+        refresh_temporary_daily(
+            aggregator, cache, cache_namespace, symbol, now, cancellation_event,
+        )
 
 
 def refresh_temporary_daily(
@@ -269,78 +379,86 @@ def fetch_series(
     full_start = policy.history_start(timeframe, aggregator, history_end, hours)
     if history_start is None:
         history_start = full_start
-    series: OHLCVSeries | None = None
-    if aggregator.native_timeframe(timeframe) != timeframe:
-        series = fetch_synthesized_series(
-            aggregator,
-            cache,
-            cache_namespace,
-            symbol,
-            timeframe,
-            history_start,
-            history_end,
-            cancellation_event=cancellation_event,
-            on_history_progress=on_history_progress,
-        )
-    else:
-        fetch_and_cache_bars(
-            aggregator,
-            cache,
-            cache_namespace,
-            symbol,
-            timeframe,
-            history_start,
-            history_end,
-            cancellation_event=cancellation_event,
-            on_history_progress=on_history_progress,
-        )
-        check_cancelled(cancellation_event)
-        if timeframe == Timeframe.DAILY:
-            refresh_temporary_daily(
-                aggregator, cache, cache_namespace, symbol, now, cancellation_event,
-            )
     include_older = history_start <= full_start
-    if include_older and aggregator.native_timeframe(timeframe) != timeframe:
-        materialize_older_cached_history(
-            aggregator,
-            cache,
-            cache_namespace,
-            symbol,
-            timeframe,
-            history_start,
-            history_end,
-            earliest_display_start=earliest_display_start,
-            cancellation_event=cancellation_event,
-        )
-        check_cancelled(cancellation_event)
-    if series is not None:
-        display_start = (
-            policy.display_history_start(
+    native = aggregator.native_timeframe(timeframe)
+    series: OHLCVSeries | None = None
+    with _sync_lock(
+        cache,
+        cache_namespace,
+        symbol,
+        _sync_group_for_native(native),
+        cancellation_event,
+    ):
+        if native != timeframe:
+            series = _fetch_synthesized_series_unlocked(
+                aggregator,
                 cache,
                 cache_namespace,
                 symbol,
                 timeframe,
                 history_start,
                 history_end,
-                hours,
-                earliest_display_start=earliest_display_start,
+                cancellation_event=cancellation_event,
+                on_history_progress=on_history_progress,
             )
-            if include_older
-            else history_start
+            if include_older:
+                _materialize_older_cached_history_unlocked(
+                    aggregator,
+                    cache,
+                    cache_namespace,
+                    symbol,
+                    timeframe,
+                    history_start,
+                    history_end,
+                    earliest_display_start=earliest_display_start,
+                    cancellation_event=cancellation_event,
+                )
+                check_cancelled(cancellation_event)
+        else:
+            _fetch_and_cache_bars(
+                aggregator,
+                cache,
+                cache_namespace,
+                symbol,
+                timeframe,
+                history_start,
+                history_end,
+                cancellation_event=cancellation_event,
+                on_history_progress=on_history_progress,
+            )
+            check_cancelled(cancellation_event)
+            if timeframe == Timeframe.DAILY:
+                refresh_temporary_daily(
+                    aggregator, cache, cache_namespace, symbol, now, cancellation_event,
+                )
+        if series is not None:
+            display_start = (
+                policy.display_history_start(
+                    cache,
+                    cache_namespace,
+                    symbol,
+                    timeframe,
+                    history_start,
+                    history_end,
+                    hours,
+                    earliest_display_start=earliest_display_start,
+                )
+                if include_older
+                else history_start
+            )
+            if display_start == history_start:
+                return series
+        return read_cached_series(
+            aggregator,
+            cache,
+            cache_namespace,
+            symbol,
+            timeframe,
+            history_start,
+            history_end,
+            include_older_contiguous=include_older,
+            earliest_display_start=earliest_display_start,
         )
-        if display_start == history_start:
-            return series
-    return read_cached_series(
-        aggregator,
-        cache,
-        cache_namespace,
-        symbol,
-        timeframe,
-        history_start,
-        history_end,
-        include_older_contiguous=include_older,
-        earliest_display_start=earliest_display_start,
-    )
 
 
 def fetch_older_history(
@@ -375,109 +493,116 @@ def fetch_older_history(
     else:
         floor = limit
     floor_ms = datetime_to_ms(floor)
-    coverage = cache.get_bar_fetch_coverage(cache_namespace, symbol, native)
-    if coverage is None:
-        return None, OLDER_EXHAUSTED
     want_ms = datetime_to_ms(want)
-    if (
-        want_ms < coverage[0]
-        and not policy.older_history_exhausted(
-            cache, cache_namespace, symbol, native, coverage, floor_ms,
-        )
+    with _sync_lock(
+        cache,
+        cache_namespace,
+        symbol,
+        _sync_group_for_native(native),
+        cancellation_event,
     ):
-        seam = seam_validation_bars(
-            cache,
-            cache_namespace,
-            symbol,
-            native,
-            coverage[0],
-            hours,
-            policy.revisable_daily_start(hours, native, now),
-        )
-        if seam:
-            # The seam range has cached bars, so the provider has them too:
-            # a refusal here is an error, not missing history.
-            fetched = aggregator.fetch_bars(
+        coverage = cache.get_bar_fetch_coverage(cache_namespace, symbol, native)
+        if coverage is None:
+            return None, OLDER_EXHAUSTED
+        if (
+            want_ms < coverage[0]
+            and not policy.older_history_exhausted(
+                cache, cache_namespace, symbol, native, coverage, floor_ms,
+            )
+        ):
+            seam = seam_validation_bars(
+                cache,
+                cache_namespace,
                 symbol,
                 native,
-                seam[0].timestamp,
-                seam[-1].timestamp + policy.bar_span(native),
+                coverage[0],
+                hours,
+                policy.revisable_daily_start(hours, native, now),
             )
-            change = detect_basis_change(seam, fetched)
-            if change is not None:
-                reset_for_basis_change(
+            if seam:
+                # The seam range has cached bars, so the provider has them too:
+                # a refusal here is an error, not missing history.
+                fetched = aggregator.fetch_bars(
+                    symbol,
+                    native,
+                    seam[0].timestamp,
+                    seam[-1].timestamp + policy.bar_span(native),
+                )
+                change = detect_basis_change(seam, fetched)
+                if change is not None:
+                    reset_for_basis_change(
+                        aggregator,
+                        cache,
+                        cache_namespace,
+                        symbol,
+                        native,
+                        change,
+                        policy.history_start(native, aggregator, now, hours),
+                        now,
+                        cancellation_event=cancellation_event,
+                    )
+                    return None, OLDER_RESET
+            check_cancelled(cancellation_event)
+            coverage_start = ms_to_datetime(coverage[0])
+            try:
+                fetch_bar_range(
                     aggregator,
                     cache,
                     cache_namespace,
                     symbol,
                     native,
-                    change,
-                    policy.history_start(native, aggregator, now, hours),
-                    now,
+                    ms_to_datetime(max(want_ms, floor_ms)),
+                    coverage_start,
+                    coverage_end=coverage_start,
                     cancellation_event=cancellation_event,
+                    on_history_progress=on_history_progress,
                 )
-                return None, OLDER_RESET
-        check_cancelled(cancellation_event)
-        coverage_start = ms_to_datetime(coverage[0])
-        try:
-            fetch_bar_range(
+            except HistoryUnavailableError:
+                return None, OLDER_EXHAUSTED
+            coverage = cache.get_bar_fetch_coverage(cache_namespace, symbol, native)
+            assert coverage is not None
+        exhausted = policy.older_history_exhausted(
+            cache, cache_namespace, symbol, native, coverage, floor_ms,
+        )
+        if native != timeframe:
+            rebuild_start = first_session_open_at_or_after(
+                ms_to_datetime(max(want_ms, coverage[0])),
+                hours,
+            )
+            _materialize_synthesized_history_unlocked(
                 aggregator,
                 cache,
                 cache_namespace,
                 symbol,
-                native,
-                ms_to_datetime(max(want_ms, floor_ms)),
-                coverage_start,
-                coverage_end=coverage_start,
+                timeframe,
+                datetime_to_ms(rebuild_start),
                 cancellation_event=cancellation_event,
-                on_history_progress=on_history_progress,
             )
-        except HistoryUnavailableError:
+            target_coverage = cache.get_bar_fetch_coverage(cache_namespace, symbol, timeframe)
+            if target_coverage is not None:
+                coverage = target_coverage
+        coverage_start = ms_to_datetime(coverage[0])
+        if timeframe.is_intraday:
+            coverage_start = first_session_open_at_or_after(coverage_start, hours)
+        display_start = max(want, coverage_start)
+        if display_start >= displayed_start:
             return None, OLDER_EXHAUSTED
-        coverage = cache.get_bar_fetch_coverage(cache_namespace, symbol, native)
-        assert coverage is not None
-    exhausted = policy.older_history_exhausted(
-        cache, cache_namespace, symbol, native, coverage, floor_ms,
-    )
-    if native != timeframe:
-        rebuild_start = first_session_open_at_or_after(
-            ms_to_datetime(max(want_ms, coverage[0])),
-            hours,
-        )
-        materialize_synthesized_history(
-            aggregator,
-            cache,
-            cache_namespace,
+        series = aggregator.series(
             symbol,
             timeframe,
-            datetime_to_ms(rebuild_start),
-            cancellation_event=cancellation_event,
+            cache.get_bars(
+                cache_namespace,
+                symbol,
+                timeframe,
+                datetime_to_ms(display_start),
+                datetime_to_ms(displayed_end),
+            ),
         )
-        target_coverage = cache.get_bar_fetch_coverage(cache_namespace, symbol, timeframe)
-        if target_coverage is not None:
-            coverage = target_coverage
-    coverage_start = ms_to_datetime(coverage[0])
-    if timeframe.is_intraday:
-        coverage_start = first_session_open_at_or_after(coverage_start, hours)
-    display_start = max(want, coverage_start)
-    if display_start >= displayed_start:
-        return None, OLDER_EXHAUSTED
-    series = aggregator.series(
-        symbol,
-        timeframe,
-        cache.get_bars(
-            cache_namespace,
-            symbol,
-            timeframe,
-            datetime_to_ms(display_start),
-            datetime_to_ms(displayed_end),
-        ),
-    )
-    if not series.bars or series.bars[0].timestamp >= displayed_start:
-        return None, OLDER_EXHAUSTED
-    if exhausted and display_start == coverage_start:
-        return series, OLDER_EXHAUSTED
-    return series, OLDER_MORE
+        if not series.bars or series.bars[0].timestamp >= displayed_start:
+            return None, OLDER_EXHAUSTED
+        if exhausted and display_start == coverage_start:
+            return series, OLDER_EXHAUSTED
+        return series, OLDER_MORE
 
 
 def fetch_synthesized_series(
@@ -492,94 +617,118 @@ def fetch_synthesized_series(
     cancellation_event: threading.Event | None = None,
     on_history_progress: Callable[[int], None] | None = None,
 ) -> OHLCVSeries:
-    check_cancelled(cancellation_event)
-    hours = aggregator.trading_hours(symbol)
-    requested_start_ms = datetime_to_ms(history_start)
-    requested_end_ms = datetime_to_ms(history_end)
-    existing = cache.get_bars(
+    with _sync_lock(
+        cache,
         cache_namespace,
         symbol,
-        timeframe,
-        requested_start_ms,
-        requested_end_ms,
-    )
-    target_coverage = cache.get_bar_fetch_coverage(
-        cache_namespace,
-        symbol,
-        timeframe,
-    )
-    base_timeframe = aggregator.native_timeframe(timeframe)
-    base_coverage = cache.get_bar_fetch_coverage(
-        cache_namespace,
-        symbol,
-        base_timeframe,
-    )
-    target_refresh_start: datetime | None = None
-    target_coverage_is_legacy = False
-    if target_coverage is not None:
-        target_coverage_is_legacy = policy.is_legacy_target_coverage(
-            aggregator,
-            timeframe,
-            target_coverage,
-            hours,
-        )
-    if existing and target_coverage is not None:
-        target_coverage_end = ms_to_datetime(target_coverage[1])
-        target_refresh_start = policy.cached_tail_refresh_start(
-            aggregator,
-            symbol,
-            timeframe,
-            history_start,
-            target_coverage_end,
-            existing[-1].timestamp,
-            history_end,
-        )
-    base_coverage_start = (
-        ms_to_datetime(base_coverage[0]) if base_coverage is not None else None
-    )
-    base_coverage_end = (
-        ms_to_datetime(base_coverage[1]) if base_coverage is not None else None
-    )
-    base_history_start = _choose_synthesized_base_start(
-        requested_start_ms,
-        history_start,
-        existing[0].timestamp if existing else None,
-        target_coverage[0] if target_coverage is not None else None,
-        target_coverage_is_legacy,
-        base_coverage_start,
-        base_coverage_end,
-        target_refresh_start,
-    )
-    if base_history_start is None:
-        return aggregator.series(symbol, timeframe, existing)
-    try:
-        if fetch_and_cache_bars(
+        _sync_group(aggregator, timeframe),
+        cancellation_event,
+    ):
+        return _fetch_synthesized_series_unlocked(
             aggregator,
             cache,
             cache_namespace,
             symbol,
-            base_timeframe,
-            base_history_start,
+            timeframe,
+            history_start,
             history_end,
             cancellation_event=cancellation_event,
             on_history_progress=on_history_progress,
-        ):
-            return fetch_synthesized_series(
+        )
+
+
+def _fetch_synthesized_series_unlocked(
+    aggregator: Aggregator,
+    cache: Cache,
+    cache_namespace: str,
+    symbol: str,
+    timeframe: Timeframe,
+    history_start: datetime,
+    history_end: datetime,
+    *,
+    cancellation_event: threading.Event | None = None,
+    on_history_progress: Callable[[int], None] | None = None,
+) -> OHLCVSeries:
+    hours = aggregator.trading_hours(symbol)
+    requested_start_ms = datetime_to_ms(history_start)
+    requested_end_ms = datetime_to_ms(history_end)
+    base_timeframe = aggregator.native_timeframe(timeframe)
+    while True:
+        check_cancelled(cancellation_event)
+        existing = cache.get_bars(
+            cache_namespace,
+            symbol,
+            timeframe,
+            requested_start_ms,
+            requested_end_ms,
+        )
+        target_coverage = cache.get_bar_fetch_coverage(
+            cache_namespace,
+            symbol,
+            timeframe,
+        )
+        base_coverage = cache.get_bar_fetch_coverage(
+            cache_namespace,
+            symbol,
+            base_timeframe,
+        )
+        target_refresh_start: datetime | None = None
+        target_coverage_is_legacy = False
+        if target_coverage is not None:
+            target_coverage_is_legacy = policy.is_legacy_target_coverage(
+                aggregator,
+                timeframe,
+                target_coverage,
+                hours,
+            )
+        if existing and target_coverage is not None:
+            target_coverage_end = ms_to_datetime(target_coverage[1])
+            target_refresh_start = policy.cached_tail_refresh_start(
+                aggregator,
+                symbol,
+                timeframe,
+                history_start,
+                target_coverage_end,
+                existing[-1].timestamp,
+                history_end,
+            )
+        base_coverage_start = (
+            ms_to_datetime(base_coverage[0]) if base_coverage is not None else None
+        )
+        base_coverage_end = (
+            ms_to_datetime(base_coverage[1]) if base_coverage is not None else None
+        )
+        base_history_start = _choose_synthesized_base_start(
+            requested_start_ms,
+            history_start,
+            existing[0].timestamp if existing else None,
+            target_coverage[0] if target_coverage is not None else None,
+            target_coverage_is_legacy,
+            base_coverage_start,
+            base_coverage_end,
+            target_refresh_start,
+        )
+        if base_history_start is None:
+            return aggregator.series(symbol, timeframe, existing)
+        try:
+            if _fetch_and_cache_bars(
                 aggregator,
                 cache,
                 cache_namespace,
                 symbol,
-                timeframe,
-                history_start,
+                base_timeframe,
+                base_history_start,
                 history_end,
                 cancellation_event=cancellation_event,
                 on_history_progress=on_history_progress,
-            )
-    except HistoryUnavailableError:
-        if base_coverage is None:
-            if not existing:
-                raise
-            return aggregator.series(symbol, timeframe, existing)
+            ):
+                continue
+        except HistoryUnavailableError:
+            if base_coverage is None:
+                if not existing:
+                    raise
+                return aggregator.series(symbol, timeframe, existing)
+        break
 
     base_coverage = cache.get_bar_fetch_coverage(
         cache_namespace,
@@ -658,6 +807,38 @@ def materialize_older_cached_history(
     cached history older than the target's own coverage, so both show the
     same history depth. Local only.
     """
+    with _sync_lock(
+        cache,
+        cache_namespace,
+        symbol,
+        _sync_group(aggregator, timeframe),
+        cancellation_event,
+    ):
+        _materialize_older_cached_history_unlocked(
+            aggregator,
+            cache,
+            cache_namespace,
+            symbol,
+            timeframe,
+            fetch_start,
+            end,
+            earliest_display_start=earliest_display_start,
+            cancellation_event=cancellation_event,
+        )
+
+
+def _materialize_older_cached_history_unlocked(
+    aggregator: Aggregator,
+    cache: Cache,
+    cache_namespace: str,
+    symbol: str,
+    timeframe: Timeframe,
+    fetch_start: datetime,
+    end: datetime,
+    *,
+    earliest_display_start: datetime | None = None,
+    cancellation_event: threading.Event | None = None,
+) -> None:
     check_cancelled(cancellation_event)
     target_coverage = cache.get_bar_fetch_coverage(
         cache_namespace,
@@ -681,7 +862,7 @@ def materialize_older_cached_history(
     )
     if not target_coverage[0] <= datetime_to_ms(fetch_start):
         return
-    materialize_synthesized_history(
+    _materialize_synthesized_history_unlocked(
         aggregator,
         cache,
         cache_namespace,
@@ -707,6 +888,34 @@ def materialize_synthesized_history(
     session of its coverage from the base timeframe's cached raw bars, and
     move its coverage start back to start_ms. Local only.
     """
+    with _sync_lock(
+        cache,
+        cache_namespace,
+        symbol,
+        _sync_group(aggregator, timeframe),
+        cancellation_event,
+    ):
+        _materialize_synthesized_history_unlocked(
+            aggregator,
+            cache,
+            cache_namespace,
+            symbol,
+            timeframe,
+            start_ms,
+            cancellation_event=cancellation_event,
+        )
+
+
+def _materialize_synthesized_history_unlocked(
+    aggregator: Aggregator,
+    cache: Cache,
+    cache_namespace: str,
+    symbol: str,
+    timeframe: Timeframe,
+    start_ms: int,
+    *,
+    cancellation_event: threading.Event | None = None,
+) -> None:
     check_cancelled(cancellation_event)
     target_coverage = cache.get_bar_fetch_coverage(
         cache_namespace,
@@ -764,6 +973,43 @@ def fetch_and_cache_bars(
     basis and it was downloaded again; paged timeframes raise BasisReset
     after the reset so the load restarts recent-first.
     """
+    check_cancelled(cancellation_event)
+    if aggregator.native_timeframe(timeframe) != timeframe:
+        raise ValueError(
+            f"Synthesized timeframe {timeframe.value} must use the cache path."
+        )
+    with _sync_lock(
+        cache,
+        cache_namespace,
+        symbol,
+        _sync_group_for_native(timeframe),
+        cancellation_event,
+    ):
+        return _fetch_and_cache_bars(
+            aggregator,
+            cache,
+            cache_namespace,
+            symbol,
+            timeframe,
+            history_start,
+            now,
+            cancellation_event=cancellation_event,
+            on_history_progress=on_history_progress,
+        )
+
+
+def _fetch_and_cache_bars(
+    aggregator: Aggregator,
+    cache: Cache,
+    cache_namespace: str,
+    symbol: str,
+    timeframe: Timeframe,
+    history_start: datetime,
+    now: datetime,
+    *,
+    cancellation_event: threading.Event | None = None,
+    on_history_progress: Callable[[int], None] | None = None,
+) -> bool:
     check_cancelled(cancellation_event)
     if aggregator.native_timeframe(timeframe) != timeframe:
         raise ValueError(

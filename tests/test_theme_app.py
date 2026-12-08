@@ -99,7 +99,7 @@ def test_saved_dark_theme_reaches_the_stylesheet_palette_and_chart(
     assert app.palette().color(QPalette.ColorRole.Link) == QColor(
         active_colors()["primary_lighten_2"]
     )
-    chart: Any = window._chart
+    chart: Any = window._single_pane._chart
     assert chart.plot_manager._colors.background == "#16181d"
     assert chart._master.backgroundBrush().color().name() == "#16181d"
     assert chart.plot_manager._last_price_line.opts["pen"].color().name() == "#2962ff"
@@ -127,7 +127,7 @@ def test_light_keeps_the_platform_style_and_palette(
     after_style = app.style()
     assert after_style is not None and after_style.objectName() == style
     assert app.palette() == palette
-    assert window._chart.plot_manager._colors.background == "#ffffff"
+    assert window._single_pane._chart.plot_manager._colors.background == "#ffffff"
 
 
 def test_a_missing_saved_theme_falls_back_to_light_with_a_notice(
@@ -137,7 +137,7 @@ def test_a_missing_saved_theme_falls_back_to_light_with_a_notice(
 ) -> None:
     window = _window_with_theme(qtbot, tmp_path, monkeypatch, "Gone")
 
-    assert window._chart.plot_manager._colors.background == "#ffffff"
+    assert window._single_pane._chart.plot_manager._colors.background == "#ffffff"
     assert any('"Gone"' in notice for notice in take_notices())
 
 
@@ -219,7 +219,7 @@ def test_project_themes_reach_startup_and_settings(
         (user / "z.toml").write_text(user_copy, encoding="utf-8")
 
     window = _window_with_theme(qtbot, tmp_path, monkeypatch, selected)
-    assert window._chart._master.backgroundBrush().color().name() == background
+    assert window._single_pane._chart._master.backgroundBrush().color().name() == background
     notices = take_notices()
     if user_copy is not None and selected == "Slate":
         assert len(notices) == 1
@@ -276,7 +276,7 @@ def test_first_valid_theme_within_a_folder_wins(
     window = _window_with_theme(qtbot, tmp_path, monkeypatch, "Mine")
 
     assert window._theme_names == ["Light", "Dark", "Mine"]
-    assert window._chart._master.backgroundBrush().color().name() == "#ff00ff"
+    assert window._single_pane._chart._master.backgroundBrush().color().name() == "#ff00ff"
     notices = take_notices()
     assert len(notices) == 2
     assert str(folder) in notices[0] and "a.toml" in notices[0] and "unknown variable" in notices[0]
@@ -296,7 +296,7 @@ def test_missing_project_themes_folder_is_silent(
     window = _window_with_theme(qtbot, tmp_path, monkeypatch, "Mine")
 
     assert window._theme_names == ["Light", "Dark", "Mine"]
-    assert window._chart._master.backgroundBrush().color().name() == "#ff00ff"
+    assert window._single_pane._chart._master.backgroundBrush().color().name() == "#ff00ff"
     assert take_notices() == []
 
 
@@ -457,7 +457,7 @@ def test_last_price_tag_contrasts_with_composited_fill(
     _show(qtbot, window, Timeframe.DAILY)
 
     assert active_colors()["last_price_text"] == "#ffffff"
-    manager = window._chart.plot_manager
+    manager = window._single_pane._chart.plot_manager
     label = manager._last_price_label
     assert label is not None and label.text_item.color.name() == "#000000"
 
@@ -568,7 +568,7 @@ def test_settings_theme_switch_updates_chart_colors_and_preserves_viewport(
     window = _window(qtbot, tmp_path / "test.db", monkeypatch, source)
     _show(qtbot, window, Timeframe.DAILY)
 
-    chart: Any = window._chart
+    chart: Any = window._single_pane._chart
     chart.legend.add_extension("sma", "SMA 20", "#ff8800")
     chart.legend.set_extension_visible("sma", False)
     price_vb = chart.plot_manager.price_viewbox()
@@ -578,9 +578,9 @@ def test_settings_theme_switch_updates_chart_colors_and_preserves_viewport(
 
     _choose_theme_in_settings(window, monkeypatch, "Dark", accepted=True)
 
-    assert not window._load_state.awaiting_first_draw
-    assert window._load_state.pending_request is None
-    assert not window._chart_load_timer.isActive()
+    assert not window._single_pane._load_state.awaiting_first_draw
+    assert window._single_pane._load_state.pending_request is None
+    assert not window._single_pane._chart_load_timer.isActive()
     assert len(source.calls) == fetches_before
     after_rect = price_vb.viewRect()
     assert after_rect.left() == pytest.approx(before_rect.left())
@@ -601,7 +601,7 @@ def test_settings_theme_switch_updates_chart_colors_and_preserves_viewport(
     assert chart.plot_manager._last_price_line.opts["pen"].color().name() == "#2962ff"
     assert chart.plot_manager._last_price_label.text_item._tag_brush.color().name() == "#2962ff"
 
-    series = window._current_series
+    series = window._single_pane._current_series
     assert series is not None
     chart.plot_manager.clear_all()
     chart.plot_manager.draw_candles(series)
@@ -672,7 +672,7 @@ def test_settings_cancel_and_ok_without_change_do_not_reapply_or_redraw(
 
     calls: list[str] = []
     real_apply = theme_module.apply_theme
-    real_set_colors = window._chart.set_colors
+    real_set_colors = window._single_pane._chart.set_colors
 
     def track_apply(app: QApplication, theme: Any) -> None:
         calls.append(f"apply:{theme.name}")
@@ -684,7 +684,7 @@ def test_settings_cancel_and_ok_without_change_do_not_reapply_or_redraw(
 
     monkeypatch.setattr(controller_module, "apply_theme", track_apply)
     monkeypatch.setattr(theme_module, "apply_theme", track_apply)
-    monkeypatch.setattr(window._chart, "set_colors", track_set_colors)
+    monkeypatch.setattr(window._single_pane._chart, "set_colors", track_set_colors)
 
     _choose_theme_in_settings(window, monkeypatch, "Dark", accepted=False)
     assert calls == []

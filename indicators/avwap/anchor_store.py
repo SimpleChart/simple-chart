@@ -101,6 +101,8 @@ class AvwapAnchorStore:
     def prepare_active_extensions(self) -> None:
         if self._anchors:
             self._context.ensure_extension_state("avwap", {"anchors": []})
+        else:
+            self._context.remove_extension_state("avwap")
 
     def _cleanup_deleted_anchor(self, anchor: AnchorRecord) -> None:
         self._context.remove_series_visibility("avwap", avwap_anchor_key(anchor))

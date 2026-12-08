@@ -10,6 +10,7 @@ from PyQt6.QtWidgets import QMenu
 import app.controller as controller_module
 from data import bar_sync
 import tools.trend_line  # noqa: F401
+from app.chart_pane import ChartPane
 from app.controller import MainWindow
 from app.state import ChartExtensionState
 from data.provider.registry import ProviderRegistry
@@ -184,14 +185,14 @@ def _window(
         "initialize_keyring_credential_store",
         lambda *, registry: CredentialStoreAccess(UnavailableCredentialStore("test"), False, "test"),
     )
-    production_load = MainWindow._load
-    monkeypatch.setattr(MainWindow, "_load", lambda window: None)
+    production_load = ChartPane._load
+    monkeypatch.setattr(ChartPane, "_load", lambda pane, *args, **kwargs: None)
     monkeypatch.setattr(MainWindow, "_refresh_watchlist_snapshots", lambda window: None)
     monkeypatch.setattr(MainWindow, "_refresh_level1", lambda window: None)
     monkeypatch.setattr(controller_module, "show_warning", lambda *_args: None)
     window = MainWindow(str(tmp_path / "test.db"), provider_registry=provider_registry)
     qtbot.addWidget(window)
-    monkeypatch.setattr(MainWindow, "_load", production_load)
+    monkeypatch.setattr(ChartPane, "_load", production_load)
     window.resize(1200, 800)
     window.show()
     qtbot.waitExposed(window)
@@ -211,16 +212,16 @@ def _series(symbol: str, count: int, base: float, first: datetime = _FIRST) -> O
 
 def _start_load(window: MainWindow, symbol: str, timeframe: Timeframe = Timeframe.MIN5) -> None:
     """Begin a production load without dispatching the fetch worker."""
-    window._state.symbol = symbol
-    window._state.timeframe = timeframe
-    window._load()
-    window._chart_load_timer.stop()
+    window._single_pane._state.symbol = symbol
+    window._single_pane._state.timeframe = timeframe
+    window._single_pane._load()
+    window._single_pane._chart_load_timer.stop()
 
 
 def _deliver(window: MainWindow, series: OHLCVSeries) -> None:
-    request = window._load_state.current_request
+    request = window._single_pane._load_state.current_request
     assert request is not None
-    window._on_chart_fetch_done(request, series)
+    window._single_pane._on_chart_fetch_done(request, series)
 
 
 def _display(window: MainWindow, series: OHLCVSeries) -> None:
@@ -229,8 +230,8 @@ def _display(window: MainWindow, series: OHLCVSeries) -> None:
 
 
 def _with_tool(window: MainWindow) -> None:
-    window._state.extensions.append(ChartExtensionState(name="test_cross_load_tool", params={}))
-    window._reload_extensions(draw_bars=False)
+    window._single_pane._state.extensions.append(ChartExtensionState(name="test_cross_load_tool", params={}))
+    window._single_pane._reload_extensions(draw_bars=False)
 
 
 def test_trend_line_started_on_one_symbol_cannot_finish_on_another(
@@ -239,21 +240,21 @@ def test_trend_line_started_on_one_symbol_cannot_finish_on_another(
 ) -> None:
     window = _window(provider_registry, qtbot, tmp_path, monkeypatch)
     _display(window, _series("XBI", 50, 100.0))
-    window._extensions.on_drawing_tool_selected("trend_line")
-    window._extensions.on_bar_clicked(5.0, 100.0, 1.0, 1.0)
-    assert window._extensions.drawing_session is not None
+    window._single_pane._extensions.on_drawing_tool_selected("trend_line")
+    window._single_pane._extensions.on_bar_clicked(5.0, 100.0, 1.0, 1.0)
+    assert window._single_pane._extensions.drawing_session is not None
 
     _start_load(window, "SPY")
-    assert window._extensions.drawing_session is None
+    assert window._single_pane._extensions.drawing_session is None
     _deliver(window, _series("SPY", 50, 600.0))
-    window._extensions.on_bar_clicked(7.0, 600.0, 1.0, 1.0)
+    window._single_pane._extensions.on_bar_clicked(7.0, 600.0, 1.0, 1.0)
 
     with Cache(str(tmp_path / "test.db"), registry=provider_registry) as cache:
         assert cache.get_extension_records("trend_line.drawings", "SPY") == []
         assert cache.get_extension_records("trend_line.drawings", "XBI") == []
     # The tool stays selected; the click on SPY started a fresh line.
-    assert window._extensions.active_drawing_tool == "trend_line"
-    assert window._extensions.drawing_session is not None
+    assert window._single_pane._extensions.active_drawing_tool == "trend_line"
+    assert window._single_pane._extensions.drawing_session is not None
 
 
 def test_timeframe_change_cancels_a_drawing_in_progress(
@@ -262,13 +263,13 @@ def test_timeframe_change_cancels_a_drawing_in_progress(
 ) -> None:
     window = _window(provider_registry, qtbot, tmp_path, monkeypatch)
     _display(window, _series("XBI", 50, 100.0))
-    window._extensions.on_drawing_tool_selected("trend_line")
-    window._extensions.on_bar_clicked(5.0, 100.0, 1.0, 1.0)
+    window._single_pane._extensions.on_drawing_tool_selected("trend_line")
+    window._single_pane._extensions.on_bar_clicked(5.0, 100.0, 1.0, 1.0)
 
     _start_load(window, "XBI", Timeframe.MIN15)
 
-    assert window._extensions.drawing_session is None
-    assert window._extensions.active_drawing_tool == "trend_line"
+    assert window._single_pane._extensions.drawing_session is None
+    assert window._single_pane._extensions.active_drawing_tool == "trend_line"
 
 
 def test_reload_during_a_drag_cancels_it_and_the_release_writes_nothing(
@@ -278,7 +279,7 @@ def test_reload_during_a_drag_cancels_it_and_the_release_writes_nothing(
     window = _window(provider_registry, qtbot, tmp_path, monkeypatch)
     _display(window, _series("XBI", 300, 100.0))
     _with_tool(window)
-    interactions = window._chart.interactions
+    interactions = window._single_pane._chart.interactions
     viewbox = interactions._price_ax.vb
     viewbox.mouseDragEvent(_DragEvent(viewbox, finish=False))
     assert interactions._drag_active
@@ -293,7 +294,7 @@ def test_reload_during_a_drag_cancels_it_and_the_release_writes_nothing(
 
     assert _EVENTS == [("cancel_drag", "")]
     assert not interactions._drag_active
-    assert window._extension_runtime._drag_session is None
+    assert window._single_pane._extension_runtime._drag_session is None
 
 
     # The next gesture grabs and drags normally.
@@ -318,7 +319,7 @@ def test_right_click_while_a_new_symbol_loads_does_nothing(
     monkeypatch.setattr(QMenu, "exec", choose_first)
 
     _start_load(window, "SPY")
-    window._extensions.on_bar_right_clicked(5.0, 100.0, 1.0, 1.0)
+    window._single_pane._extensions.on_bar_right_clicked(5.0, 100.0, 1.0, 1.0)
 
     assert menus == []
     assert _EVENTS == []
@@ -341,7 +342,7 @@ def test_context_action_is_dropped_when_a_load_starts_while_its_menu_is_open(
 
     monkeypatch.setattr(QMenu, "exec", reload_then_choose)
 
-    window._extensions.on_bar_right_clicked(5.0, 100.0, 1.0, 1.0)
+    window._single_pane._extensions.on_bar_right_clicked(5.0, 100.0, 1.0, 1.0)
 
     assert _EVENTS == []
 
@@ -352,9 +353,9 @@ def test_context_action_still_applies_when_the_same_load_merges_history(
 ) -> None:
     window = _window(provider_registry, qtbot, tmp_path, monkeypatch)
     _start_load(window, "XBI")
-    request = window._load_state.current_request
+    request = window._single_pane._load_state.current_request
     assert request is not None
-    window._on_chart_recent_ready(
+    window._single_pane._on_chart_recent_ready(
         request, _series("XBI", 50, 100.0, _FIRST + timedelta(minutes=5 * 30)),
     )
     _with_tool(window)
@@ -362,12 +363,12 @@ def test_context_action_still_applies_when_the_same_load_merges_history(
     def merge_then_choose(menu: QMenu, *_args: object) -> QAction | None:
         # The same load's full history, 30 bars older, arrives while the
         # menu is open.
-        window._on_chart_fetch_done(request, _series("XBI", 80, 100.0))
+        window._single_pane._on_chart_fetch_done(request, _series("XBI", 80, 100.0))
         return _record_action(menu)
 
     monkeypatch.setattr(QMenu, "exec", merge_then_choose)
 
-    window._extensions.on_bar_right_clicked(5.0, 100.0, 1.0, 1.0)
+    window._single_pane._extensions.on_bar_right_clicked(5.0, 100.0, 1.0, 1.0)
 
     assert _EVENTS == [("apply_action", "XBI")]
     # The action receives the series its event was resolved against.
@@ -381,7 +382,7 @@ def test_drag_released_with_a_modifier_still_finishes(
     window = _window(provider_registry, qtbot, tmp_path, monkeypatch)
     _display(window, _series("XBI", 300, 100.0))
     _with_tool(window)
-    interactions = window._chart.interactions
+    interactions = window._single_pane._chart.interactions
     viewbox = interactions._price_ax.vb
     viewbox.mouseDragEvent(_DragEvent(viewbox, finish=False))
 
@@ -400,7 +401,7 @@ def test_cancelled_drag_released_with_a_modifier_does_not_block_the_next_drag(
     window = _window(provider_registry, qtbot, tmp_path, monkeypatch)
     _display(window, _series("XBI", 300, 100.0))
     _with_tool(window)
-    interactions = window._chart.interactions
+    interactions = window._single_pane._chart.interactions
     viewbox = interactions._price_ax.vb
     viewbox.mouseDragEvent(_DragEvent(viewbox, finish=False))
     assert interactions.cancel_drag()  # Escape while the mouse is held
@@ -422,7 +423,7 @@ _PX = (0.1, 0.02)
 
 
 def _measure_items(window: MainWindow) -> list[Any]:
-    plot = window._chart.plot_manager
+    plot = window._single_pane._chart.plot_manager
     drawn = [
         items[MarkerRender].item for key, items in plot._drawn.items()
         if key.endswith("__measure") and MarkerRender in items
@@ -441,10 +442,10 @@ def _assert_gone(window: MainWindow, item: Any) -> None:
 
 
 def _draw_preview(window: MainWindow) -> Any:
-    window._extensions.on_drawing_tool_selected("trend_line")
-    window._extensions.on_bar_clicked(5.0, 100.0, *_PX)
-    window._extensions.on_mouse_move(9.0, 102.0, *_PX)
-    window._extensions.flush_drawing_preview()
+    window._single_pane._extensions.on_drawing_tool_selected("trend_line")
+    window._single_pane._extensions.on_bar_clicked(5.0, 100.0, *_PX)
+    window._single_pane._extensions.on_mouse_move(9.0, 102.0, *_PX)
+    window._single_pane._extensions.flush_drawing_preview()
     [item] = _measure_items(window)
     return item
 
@@ -460,8 +461,8 @@ def test_measurement_box_shows_while_drawing_and_goes_on_commit(
 
     assert item.textItem.toPlainText() == "0 days\n4 bars\n+2.00\n+2.00%\n∠68.20°"
     assert item.fill.color().name() == "#3b3e45"
-    window._extensions.on_bar_clicked(9.0, 102.0, *_PX)
-    assert window._extensions.drawing_session is None
+    window._single_pane._extensions.on_bar_clicked(9.0, 102.0, *_PX)
+    assert window._single_pane._extensions.drawing_session is None
     _assert_gone(window, item)
 
 
@@ -472,10 +473,10 @@ def test_escape_while_drawing_removes_the_measurement_box(
     window = _window(provider_registry, qtbot, tmp_path, monkeypatch)
     _display(window, _series("XBI", 50, 100.0))
     item = _draw_preview(window)
-    window._extensions.on_mouse_move(11.0, 103.0, *_PX)  # queued, not yet drawn
+    window._single_pane._extensions.on_mouse_move(11.0, 103.0, *_PX)  # queued, not yet drawn
 
-    window._extensions.on_cancel_shortcut()
-    window._extensions.flush_drawing_preview()
+    window._single_pane._extensions.on_cancel_shortcut()
+    window._single_pane._extensions.flush_drawing_preview()
 
     _assert_gone(window, item)
 
@@ -498,7 +499,7 @@ def test_switching_chart_while_drawing_removes_the_measurement_box(
 
 
 def _scene_at(window: MainWindow, x: float, y: float) -> QPointF:
-    vb = window._chart.interactions._price_ax.vb
+    vb = window._single_pane._chart.interactions._price_ax.vb
     return QPointF(vb.mapViewToScene(QPointF(x, vb.yscale.invxform(y))))
 
 
@@ -509,14 +510,14 @@ def test_measurement_box_shows_while_dragging_and_goes_after(
 ) -> None:
     window = _window(provider_registry, qtbot, tmp_path, monkeypatch)
     _display(window, _series("XBI", 50, 100.0))
-    window._extensions.on_drawing_tool_selected("trend_line")
-    window._extensions.on_bar_clicked(5.0, 99.5, *_PX)
-    window._extensions.on_bar_clicked(9.0, 100.5, *_PX)
+    window._single_pane._extensions.on_drawing_tool_selected("trend_line")
+    window._single_pane._extensions.on_bar_clicked(5.0, 99.5, *_PX)
+    window._single_pane._extensions.on_bar_clicked(9.0, 100.5, *_PX)
     [line_key] = [
-        key for key, items in window._chart.plot_manager._drawn.items()
+        key for key, items in window._single_pane._chart.plot_manager._drawn.items()
         if PolylineRender in items
     ]
-    vb = window._chart.interactions._price_ax.vb
+    vb = window._single_pane._chart.interactions._price_ax.vb
 
     # A real drag gesture: press on the end vertex, then move to bar 12.
     vb.mouseDragEvent(_DragEvent(vb, finish=False, scene_pos=_scene_at(window, 9.0, 100.5)))
@@ -528,13 +529,13 @@ def test_measurement_box_shows_while_dragging_and_goes_after(
         vb.mouseDragEvent(_DragEvent(vb, finish=True, scene_pos=_scene_at(window, 12.0, 100.8)))
         expected_x = [5.0, 12.0]
     else:
-        window._chart._cancel_drag()  # the chart's Esc handler
+        window._single_pane._chart._cancel_drag()  # the chart's Esc handler
         vb.mouseDragEvent(_DragEvent(vb, finish=True, scene_pos=_scene_at(window, 12.0, 100.8)))
         expected_x = [5.0, 9.0]
 
     _assert_gone(window, item)
-    assert not window._chart.interactions._drag_active
-    line = window._chart.plot_manager._drawn[line_key][PolylineRender].item
+    assert not window._single_pane._chart.interactions._drag_active
+    line = window._single_pane._chart.plot_manager._drawn[line_key][PolylineRender].item
     xs, _ys = line.getData()
     assert list(xs) == expected_x
 
@@ -545,25 +546,25 @@ def test_older_history_running_out_waits_for_the_drawing_to_end(
 ) -> None:
     window = _window(provider_registry, qtbot, tmp_path, monkeypatch)
     _display(window, _series("XBI", 50, 100.0))
-    request = window._load_state.current_request
+    request = window._single_pane._load_state.current_request
     assert request is not None
     item = _draw_preview(window)
     reloads: list[bool] = []
-    production_reload = window._reload_extensions
+    production_reload = window._single_pane._reload_extensions
 
     def counting_reload(*args: Any, **kwargs: Any) -> None:
         reloads.append(True)
         production_reload(*args, **kwargs)
 
-    monkeypatch.setattr(window, "_reload_extensions", counting_reload)
+    monkeypatch.setattr(window._single_pane, "_reload_extensions", counting_reload)
 
-    window._on_older_history_done(request, None, bar_sync.OLDER_EXHAUSTED)
+    window._single_pane._on_older_history_done(request, None, bar_sync.OLDER_EXHAUSTED)
 
     # The preview survives: nothing reloads while the user is drawing.
     assert reloads == []
     assert _measure_items(window) == [item]
     # Ending the drawing runs the reload that was held back.
-    window._extensions.on_cancel_shortcut()
+    window._single_pane._extensions.on_cancel_shortcut()
     assert reloads == [True]
     _assert_gone(window, item)
 
@@ -574,11 +575,11 @@ def test_older_history_running_out_reloads_at_once_when_idle(
 ) -> None:
     window = _window(provider_registry, qtbot, tmp_path, monkeypatch)
     _display(window, _series("XBI", 50, 100.0))
-    request = window._load_state.current_request
+    request = window._single_pane._load_state.current_request
     assert request is not None
     reloads: list[bool] = []
-    monkeypatch.setattr(window, "_reload_extensions", lambda *_a, **_k: reloads.append(True))
+    monkeypatch.setattr(window._single_pane, "_reload_extensions", lambda *_a, **_k: reloads.append(True))
 
-    window._on_older_history_done(request, None, bar_sync.OLDER_EXHAUSTED)
+    window._single_pane._on_older_history_done(request, None, bar_sync.OLDER_EXHAUSTED)
 
     assert reloads == [True]

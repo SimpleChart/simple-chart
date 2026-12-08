@@ -228,7 +228,7 @@ def test_main_window_uses_reference_provider_for_all_six_capabilities(
     assert "Reference headline" in dialog._news.toPlainText()
     banner = window._app_header.findChild(QLabel, "level1Quote")
     assert banner is not None and ">Oct 26</span>" in banner.text()
-    plot = window._chart.plot_manager
+    plot = window._single_pane._chart.plot_manager
     marker_key, = plot.active_marker_keys()
     assert plot._drawn[marker_key][MarkerRender].item.toPlainText() == "E D"
 

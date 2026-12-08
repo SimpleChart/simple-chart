@@ -93,9 +93,9 @@ def _smoothing_dialog(
 
 
 def _compute(window: MainWindow, name: str, days: int, smooth: bool) -> np.ndarray:
-    series = window._current_series
+    series = window._single_pane._current_series
     assert series is not None
-    daily, start = window._extension_runtime._daily_bars_for(series)
+    daily, start = window._single_pane._extension_runtime._daily_bars_for(series)
     params = {"days": days, "smooth_intraday": smooth, "_daily_bars": daily, "_daily_reference_start": start}
     return get_extension(name).compute(series, params)[f"{name}_{days}"]
 
@@ -107,13 +107,13 @@ def test_daily_average_defaults_and_per_line_config_survive_chart_loads(
     open_window, source = open_chart
     window = open_window()
     plots = _capture_plots(window, monkeypatch)
-    request = window._load_state.current_request
+    request = window._single_pane._load_state.current_request
     assert request is not None and request.lookback_bars == 50
-    assert [state.params["smooth_intraday"] for state in window._state.extensions] == [True] * 3
+    assert [state.params["smooth_intraday"] for state in window._single_pane._state.extensions] == [True] * 3
 
     window._on_timeframe_changed(Timeframe.MIN30)
     _settled(qtbot, window)
-    request = window._load_state.current_request
+    request = window._single_pane._load_state.current_request
     assert request is not None and request.lookback_bars == 0
     first_start, end = next((start, end) for tf, start, end in source.calls if tf == Timeframe.MIN30)
     floor = history_policy.history_start(Timeframe.MIN30, window._selected_route.aggregator, end, US_EQUITY)
@@ -121,7 +121,7 @@ def test_daily_average_defaults_and_per_line_config_survive_chart_loads(
 
     for days in (5, 20, 50):
         key = f"sma_{days}"
-        assert key in window._chart.plot_manager.active_series_keys()
+        assert key in window._single_pane._chart.plot_manager.active_series_keys()
         np.testing.assert_array_equal(plots[key], _compute(window, "sma", days, True))
         assert np.any(np.abs(plots[key] - _compute(window, "sma", days, False)) > 0)
         _smoothing_dialog(window, monkeypatch, key, True)
@@ -137,7 +137,7 @@ def test_daily_average_defaults_and_per_line_config_survive_chart_loads(
 
     before = plots.copy()
     _smoothing_dialog(window, monkeypatch, "sma_20", True, change=True)
-    assert set(window._chart.plot_manager._active_keys(SeriesRender)) == before.keys()
+    assert set(window._single_pane._chart.plot_manager._active_keys(SeriesRender)) == before.keys()
     np.testing.assert_array_equal(plots["sma_20"], _compute(window, "sma", 20, False))
     for key in before.keys() - {"sma_20"}:
         np.testing.assert_array_equal(plots[key], before[key])
@@ -157,7 +157,7 @@ def test_daily_average_defaults_and_per_line_config_survive_chart_loads(
     np.testing.assert_array_equal(plots["sma_20"], _compute(window, "sma", 20, False))
     _smoothing_dialog(window, monkeypatch, "sma_20", False)
 
-    original_symbol = window._state.symbol
+    original_symbol = window._single_pane._state.symbol
     assert original_symbol is not None
     window._on_symbol_changed("QQQ" if original_symbol != "QQQ" else "SPY")
     _settled(qtbot, window)
@@ -217,14 +217,14 @@ def test_initial_probe_uses_same_defaults_in_fetch_render_and_configure(
     open_window, _source = open_chart
     window = open_window()
     assert is_disabled(invalid_name)
-    startup = [state for state in window._state.extensions if state.name == name]
+    startup = [state for state in window._single_pane._state.extensions if state.name == name]
     assert [state.params["level"] for state in startup] == [17, 17]
-    request = window._load_state.current_request
+    request = window._single_pane._load_state.current_request
     assert request is not None and request.lookback_bars == 17
     plots = _capture_plots(window, monkeypatch)
     _settled(qtbot, window)
     assert set(plots) == {f"{name}_2", f"{name}_3"}
-    first_symbol = [state for state in window._state.extensions if state.name == name]
+    first_symbol = [state for state in window._single_pane._state.extensions if state.name == name]
     dialog_params: list[dict[str, Any]] = []
 
     def inspect(dialog: ExtensionConfigDialog) -> QDialog.DialogCode:
@@ -234,7 +234,7 @@ def test_initial_probe_uses_same_defaults_in_fetch_render_and_configure(
     monkeypatch.setattr(ExtensionConfigDialog, "exec", inspect)
     for offset, style in ((2, "solid"), (3, "dash")):
         key = f"{name}_{offset}"
-        assert key in window._chart.plot_manager.active_series_keys()
+        assert key in window._single_pane._chart.plot_manager.active_series_keys()
         _legend_click(window, monkeypatch, key, "Configure...")
         (params,) = dialog_params
         dialog_params.clear()
@@ -248,7 +248,7 @@ def test_initial_probe_uses_same_defaults_in_fetch_render_and_configure(
     first_symbol[1].params["line_style"].options.append("dot")
     assert options == ["solid", "dash"]
     assert [state.params["line_style"].options for state in startup] == [["solid", "dash"]] * 2
-    window._on_symbol_changed("QQQ" if window._state.symbol != "QQQ" else "SPY")
+    window._on_symbol_changed("QQQ" if window._single_pane._state.symbol != "QQQ" else "SPY")
     _settled(qtbot, window)
-    arriving = [state for state in window._state.extensions if state.name == name]
+    arriving = [state for state in window._single_pane._state.extensions if state.name == name]
     assert [state.params["line_style"].options for state in arriving] == [["solid", "dash"]] * 2

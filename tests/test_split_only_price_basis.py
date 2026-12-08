@@ -9,6 +9,7 @@ import pandas as pd
 import pytest
 from pytestqt.qtbot import QtBot
 
+from app.chart_pane import ChartPane
 from app.controller import MainWindow
 from data.history_policy import basis_change_message as _basis_change_message
 from data.adjustment import BasisChangeRecord
@@ -139,15 +140,16 @@ def test_startup_migrates_split_only_cache_once(
 
     groups_at_startup: list[dict[str, set[tuple[str, str]]]] = []
 
-    def observe_first_load(window: MainWindow) -> None:
+    def observe_first_load(pane: ChartPane, *args: object, **kwargs: object) -> None:
         with closing(sqlite3.connect(path)) as db:
             groups_at_startup.append(_bar_groups(db))
 
     def skip_snapshots(window: MainWindow) -> None:
         pass
 
-    monkeypatch.setattr(MainWindow, "_load", observe_first_load)
+    monkeypatch.setattr(ChartPane, "_load", observe_first_load)
     monkeypatch.setattr(MainWindow, "_refresh_watchlist_snapshots", skip_snapshots)
+    monkeypatch.setattr(MainWindow, "_refresh_level1", skip_snapshots)
     window = MainWindow(path, provider_registry=provider_registry)
     qtbot.addWidget(window)
     window.close()

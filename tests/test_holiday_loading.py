@@ -20,6 +20,7 @@ import pytest
 
 import app.controller as controller_module
 import app.extension_runtime as extension_runtime_module
+from app.chart_pane import ChartPane
 from app.controller import MainWindow
 from data.provider.registry import ProviderRegistry
 from data.cache import Cache
@@ -270,13 +271,13 @@ def _window(
         "show_warning",
         lambda _parent, title, message: warnings.append(f"{title}: {message}"),
     )
-    production_load = MainWindow._load
-    monkeypatch.setattr(MainWindow, "_load", lambda window: None)
+    production_load = ChartPane._load
+    monkeypatch.setattr(ChartPane, "_load", lambda pane, *args, **kwargs: None)
     monkeypatch.setattr(MainWindow, "_refresh_watchlist_snapshots", lambda window: None)
     monkeypatch.setattr(MainWindow, "_refresh_level1", lambda window: None)
     window = MainWindow(str(db_path), provider_registry=provider_registry)
     qtbot.addWidget(window)
-    monkeypatch.setattr(MainWindow, "_load", production_load)
+    monkeypatch.setattr(ChartPane, "_load", production_load)
     return window, warnings
 
 
@@ -288,8 +289,8 @@ def _load_to_terminal(
     """Run one production load (debounce, worker thread, delivery, render)."""
     delivered: list[OHLCVSeries] = []
     errors: list[str] = []
-    production_done = window._on_chart_fetch_done
-    production_error = window._on_chart_fetch_error
+    production_done = window._single_pane._on_chart_fetch_done
+    production_error = window._single_pane._on_chart_fetch_error
 
     def record_done(request: Any, series: OHLCVSeries) -> None:
         delivered.append(series)
@@ -300,16 +301,16 @@ def _load_to_terminal(
         production_error(request, message)
 
     # Instance attributes shadow the methods the worker signals connect to.
-    window._on_chart_fetch_done = record_done  # type: ignore[method-assign]
-    window._on_chart_fetch_error = record_error  # type: ignore[method-assign]
-    window._state.symbol = _SYMBOL
-    window._state.timeframe = timeframe
-    window._load()
-    request = window._load_state.current_request
+    window._single_pane._on_chart_fetch_done = record_done  # type: ignore[method-assign]
+    window._single_pane._on_chart_fetch_error = record_error  # type: ignore[method-assign]
+    window._single_pane._state.symbol = _SYMBOL
+    window._single_pane._state.timeframe = timeframe
+    window._single_pane._load()
+    request = window._single_pane._load_state.current_request
     assert request is not None
     qtbot.waitUntil(
-        lambda: window._load_state.is_terminal(request)
-        and window._load_state.pending_request is None
+        lambda: window._single_pane._load_state.is_terminal(request)
+        and window._single_pane._load_state.pending_request is None
         and not window._chart_load_tasks,
         timeout=10_000,
     )
@@ -370,9 +371,9 @@ def _assert_loads_complete_cleanly(
         assert errors == [] and warnings == []
         assert len(delivered) == 1
         assert _bar_tuples(delivered[0].bars) == expected_bars
-        assert window._current_series == delivered[0]
-        assert window._load_state.displayed_history_complete
-        plot_manager = window._chart.plot_manager
+        assert window._single_pane._current_series == delivered[0]
+        assert window._single_pane._load_state.displayed_history_complete
+        plot_manager = window._single_pane._chart.plot_manager
         assert plot_manager._candle_plot is not None
         assert plot_manager._bar_timestamps_ns is not None
         assert len(plot_manager._bar_timestamps_ns) == len(expected_bars)

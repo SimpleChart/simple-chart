@@ -56,7 +56,7 @@ from test_older_history import (
 
 
 def _view(window: MainWindow) -> tuple[float, float]:
-    rect = window._chart.plot_manager.price_viewbox().viewRect()
+    rect = window._single_pane._chart.plot_manager.price_viewbox().viewRect()
     return float(rect.left()), float(rect.right())
 
 
@@ -66,7 +66,7 @@ def _view_center_and_width(window: MainWindow) -> tuple[float, float]:
 
 
 def _session_centered(window: MainWindow, target: date) -> bool:
-    series = window._current_series
+    series = window._single_pane._current_series
     if series is None or not series.bars:
         return False
     indices = [
@@ -79,7 +79,7 @@ def _session_centered(window: MainWindow, target: date) -> bool:
 
 
 def _daily_centered(window: MainWindow, target: date) -> bool:
-    series = window._current_series
+    series = window._single_pane._current_series
     if series is None or not series.bars:
         return False
     idx = next(
@@ -118,12 +118,12 @@ def _run_go_to_date(
     if via_shortcut:
         assert qtbot is not None
         qtbot.keyClick(
-            window._chart._master,
+            window._single_pane._chart._master,
             Qt.Key.Key_G,
             Qt.KeyboardModifier.ControlModifier,
         )
     else:
-        window._on_go_to_date_requested()
+        window._single_pane._on_go_to_date_requested()
     return recorded
 
 
@@ -262,7 +262,7 @@ def test_weekday_on_daily_and_weekly_is_centred_with_unchanged_width(
     window = _window(qtbot, tmp_path / "test.db", monkeypatch, _LiveSource())
     bars = _show(qtbot, window, Timeframe.DAILY)
 
-    vb = window._chart.plot_manager.price_viewbox()
+    vb = window._single_pane._chart.plot_manager.price_viewbox()
     vb.update_y_zoom(200.0, 280.0)
     _, width_before = _view_center_and_width(window)
     assert width_before == pytest.approx(80.0)
@@ -301,8 +301,8 @@ def test_weekday_on_5m_centres_middle_of_session(
     window = _window(qtbot, tmp_path / "test.db", monkeypatch, _LiveSource())
     bars = _show(qtbot, window, Timeframe.MIN5)
 
-    vb = window._chart.plot_manager.price_viewbox()
-    vol_vb = window._chart._volume_panel.ax.vb
+    vb = window._single_pane._chart.plot_manager.price_viewbox()
+    vol_vb = window._single_pane._chart._volume_panel.ax.vb
     vb.update_y_zoom(len(bars) - 100.0, float(len(bars)))
     _, width_before = _view_center_and_width(window)
 
@@ -476,7 +476,7 @@ def test_history_exhausted_goes_to_oldest_bar_and_shows_status_message(
     assert window.statusBar().currentMessage() == "Earliest available: 2024-06-03"
 
     # A second Go to Date older than the already-exhausted history still jumps immediately.
-    vb = window._chart.plot_manager.price_viewbox()
+    vb = window._single_pane._chart.plot_manager.price_viewbox()
     vb.jump_to_last_bar()
     window.statusBar().clearMessage()
     calls_before = len(source.calls)
@@ -533,7 +533,7 @@ def test_future_date_goes_to_newest_bar(
     window = _window(qtbot, tmp_path / "test.db", monkeypatch, _LiveSource())
     bars = _show(qtbot, window, Timeframe.MIN5)
 
-    vb = window._chart.plot_manager.price_viewbox()
+    vb = window._single_pane._chart.plot_manager.price_viewbox()
     vb.update_y_zoom(50.0, 90.0)
     _, width_before = _view_center_and_width(window)
     assert width_before == pytest.approx(40.0)
@@ -566,8 +566,8 @@ def test_symbol_and_timeframe_switch_cancel_pending_go_to_date(
     gate.set()
 
     new_bars = _settled(qtbot, window)
-    assert window._current_series is not None
-    assert window._current_series.symbol == "MSFT"
+    assert window._single_pane._current_series is not None
+    assert window._single_pane._current_series.symbol == "MSFT"
     assert new_bars[0].timestamp == _ALPACA_FETCH_START
     left, right = _view(window)
     assert right == pytest.approx(len(new_bars) + 4.5)
@@ -587,8 +587,8 @@ def test_symbol_and_timeframe_switch_cancel_pending_go_to_date(
     gate2.set()
 
     daily_bars = _settled(qtbot, window)
-    assert window._current_series is not None
-    assert window._current_series.timeframe == Timeframe.DAILY
+    assert window._single_pane._current_series is not None
+    assert window._single_pane._current_series.timeframe == Timeframe.DAILY
     d_left, d_right = _view(window)
     assert d_right == pytest.approx(len(daily_bars) + 4.5)
     assert d_left <= len(daily_bars) - 1 <= d_right
@@ -687,9 +687,9 @@ def test_futures_intraday_sunday_evening_bars_belong_to_monday_session(
     window = _window(qtbot, tmp_path / "test.db", monkeypatch, source)
     monkeypatch.setattr(_FixedDateTime, "frozen", datetime(2026, 10, 21, 16, 0, tzinfo=ET))
 
-    window._state.symbol = "ES=F"
-    window._state.timeframe = Timeframe.MIN30
-    window._load()
+    window._single_pane._state.symbol = "ES=F"
+    window._single_pane._state.timeframe = Timeframe.MIN30
+    window._single_pane._load()
     bars = _settled(qtbot, window)
 
     sunday_open = datetime.combine(sunday, time(18, 0), tzinfo=ET)
@@ -700,7 +700,7 @@ def test_futures_intraday_sunday_evening_bars_belong_to_monday_session(
     midnight_mon = next(i for i, bar in enumerate(bars) if bar.timestamp == monday_midnight)
     assert first_mon < midnight_mon < last_mon
 
-    vb = window._chart.plot_manager.price_viewbox()
+    vb = window._single_pane._chart.plot_manager.price_viewbox()
     vb.update_y_zoom(float(len(bars) - 40), float(len(bars)))
     _, width_before = _view_center_and_width(window)
 
@@ -733,9 +733,9 @@ def test_crypto_intraday_uses_utc_seven_day_dates(
     window = _window(qtbot, tmp_path / "test.db", monkeypatch, source)
     monkeypatch.setattr(_FixedDateTime, "frozen", datetime(2026, 10, 20, 23, 0, tzinfo=UTC))
 
-    window._state.symbol = "BTC-USD"
-    window._state.timeframe = Timeframe.MIN30
-    window._load()
+    window._single_pane._state.symbol = "BTC-USD"
+    window._single_pane._state.timeframe = Timeframe.MIN30
+    window._single_pane._load()
     bars = _settled(qtbot, window)
 
     sat_indices = [i for i, bar in enumerate(bars) if bar.timestamp.astimezone(UTC).date() == saturday]
@@ -760,7 +760,7 @@ def test_ctrl_g_shortcut_opens_dialog_with_center_date_and_cancel_changes_nothin
     qtbot.waitUntil(window.isActiveWindow)
 
     # Before any chart is loaded, Ctrl+G opens and defaults to today.
-    window._chart._master.setFocus()
+    window._single_pane._chart._master.setFocus()
     QApplication.processEvents()
     no_chart_info = _run_go_to_date(
         window, monkeypatch, date(2025, 1, 2), accepted=False, via_shortcut=True, qtbot=qtbot,
@@ -770,12 +770,12 @@ def test_ctrl_g_shortcut_opens_dialog_with_center_date_and_cancel_changes_nothin
     assert no_chart_info["initial_date"] == _FixedDateTime.now().date()
 
     bars = _show(qtbot, window, Timeframe.DAILY)
-    vb = window._chart.plot_manager.price_viewbox()
+    vb = window._single_pane._chart.plot_manager.price_viewbox()
     vb.update_y_zoom(300.0, 380.0)
     before_view = _view(window)
     expected_default = daily_bar_date(bars[340].timestamp, None)
 
-    window._chart._master.setFocus()
+    window._single_pane._chart._master.setFocus()
     cancel_info = _run_go_to_date(
         window, monkeypatch, date(2025, 1, 15), accepted=False, via_shortcut=True, qtbot=qtbot,
     )
@@ -821,7 +821,7 @@ def test_weekday_on_39m_centres_middle_of_session(
     window = _window(qtbot, tmp_path / "test.db", monkeypatch, _LiveSource())
     bars = _show(qtbot, window, Timeframe.MIN39)
 
-    vb = window._chart.plot_manager.price_viewbox()
+    vb = window._single_pane._chart.plot_manager.price_viewbox()
     vb.update_y_zoom(len(bars) - 60.0, float(len(bars)))
     _, width_before = _view_center_and_width(window)
 
@@ -909,11 +909,11 @@ def test_backfill_error_with_pending_go_to_date_goes_to_oldest_bar_and_shows_err
 
     monkeypatch.setattr(source, "fetch_bars", gated_fail_backfill)
     window = _alpaca_window(qtbot, tmp_path / "test.db", monkeypatch, source)
-    window._state.symbol = _SYMBOL
-    window._state.timeframe = Timeframe.MIN30
-    window._load()
+    window._single_pane._state.symbol = _SYMBOL
+    window._single_pane._state.timeframe = Timeframe.MIN30
+    window._single_pane._load()
     qtbot.waitUntil(
-        lambda: backfill_reached.is_set() and window._current_series is not None,
+        lambda: backfill_reached.is_set() and window._single_pane._current_series is not None,
         timeout=20_000,
     )
     _, width_before = _view_center_and_width(window)
@@ -939,7 +939,7 @@ def test_older_reset_keeps_pending_go_to_date_across_reload(
     source = _FlooredSource(_FLOOR, ex_before=_at(date(2025, 6, 2)))
     window = _alpaca_window(qtbot, db_path, monkeypatch, source)
     _show(qtbot, window, Timeframe.MIN30)
-    request_before = window._load_state.current_request
+    request_before = window._single_pane._load_state.current_request
     assert request_before is not None
 
     target = date(2024, 9, 16)
@@ -947,8 +947,8 @@ def test_older_reset_keeps_pending_go_to_date_across_reload(
     qtbot.waitUntil(lambda: _session_centered(window, target), timeout=30_000)
     bars = _settled(qtbot, window)
 
-    assert window._load_state.current_request is not None
-    assert window._load_state.current_request.generation > request_before.generation
+    assert window._single_pane._load_state.current_request is not None
+    assert window._single_pane._load_state.current_request.generation > request_before.generation
     session_indices = [
         i for i, bar in enumerate(bars) if bar.timestamp.astimezone(ET).date() == target
     ]
@@ -970,9 +970,9 @@ def test_backfill_does_not_centre_on_partially_loaded_intraday_day(
     partial_cutoff = _at(target, 13, 0)
     partial_bars = [bar for bar in full_bars if bar.timestamp >= partial_cutoff]
 
-    window._state.symbol = _SYMBOL
-    window._state.timeframe = Timeframe.MIN30
-    window._on_fetch_done(
+    window._single_pane._state.symbol = _SYMBOL
+    window._single_pane._state.timeframe = Timeframe.MIN30
+    window._single_pane._on_fetch_done(
         OHLCVSeries(_SYMBOL, Timeframe.MIN30, partial_bars),
         history_complete=False,
     )
@@ -981,7 +981,7 @@ def test_backfill_does_not_centre_on_partially_loaded_intraday_day(
     _run_go_to_date(window, monkeypatch, target)
     assert _view(window) == pytest.approx(before_view)
 
-    window._apply_history_merge(
+    window._single_pane._apply_history_merge(
         OHLCVSeries(_SYMBOL, Timeframe.MIN30, full_bars),
         history_complete=False,
     )
@@ -994,12 +994,12 @@ def test_backfill_does_not_centre_on_partially_loaded_intraday_day(
     )
 
     # Once history is complete, a partly available oldest day still centres.
-    window._on_fetch_done(
+    window._single_pane._on_fetch_done(
         OHLCVSeries(_SYMBOL, Timeframe.MIN30, partial_bars),
         history_complete=False,
     )
     _run_go_to_date(window, monkeypatch, target)
-    window._apply_history_merge(
+    window._single_pane._apply_history_merge(
         OHLCVSeries(_SYMBOL, Timeframe.MIN30, partial_bars),
         history_complete=True,
     )
@@ -1027,15 +1027,15 @@ def test_empty_series_clears_pending_go_to_date(
         lambda _parent, title, message: warnings.append((title, message)),
     )
 
-    window._state.symbol = _SYMBOL
-    window._state.timeframe = Timeframe.DAILY
-    window._load()
+    window._single_pane._state.symbol = _SYMBOL
+    window._single_pane._state.timeframe = Timeframe.DAILY
+    window._single_pane._load()
     _run_go_to_date(window, monkeypatch, date(2025, 6, 18))
     bars = _settled(qtbot, window)
 
     assert bars == []
     assert warnings and warnings[0][0] == "No Data"
-    assert window._load_state.go_to_date_target is None
+    assert window._single_pane._load_state.go_to_date_target is None
 
 
 _DEFAULT_VIEW_WIDTH = float(history_policy.INITIAL_VISIBLE_BARS) + 5.0
@@ -1057,7 +1057,7 @@ def test_timeframe_switch_from_daily_mid_history_to_5m_centres_session_at_defaul
     target_idx = next(
         i for i, bar in enumerate(daily_bars) if daily_bar_date(bar.timestamp, None) == target
     )
-    vb = window._chart.plot_manager.price_viewbox()
+    vb = window._single_pane._chart.plot_manager.price_viewbox()
     vb.update_y_zoom(target_idx - 15.0, target_idx + 15.0)
     _run_go_to_date(window, monkeypatch, target)
     _, width_before = _view_center_and_width(window)
@@ -1140,7 +1140,7 @@ def test_timeframe_switch_from_daily_zoomed_in_unpanned_opens_5m_at_newest_bars(
     daily_bars = _show(qtbot, window, Timeframe.DAILY)
 
     right_default = len(daily_bars) + 4.5
-    vb = window._chart.plot_manager.price_viewbox()
+    vb = window._single_pane._chart.plot_manager.price_viewbox()
     vb.update_y_zoom(right_default - 30.0, right_default)
     left_before, right_before = _view(window)
     assert right_before == pytest.approx(right_default)
@@ -1166,7 +1166,7 @@ def test_timeframe_switch_from_daily_newest_bar_just_off_screen_carries_center_d
 
     newest_x = float(len(daily_bars) - 1)
     right_panned = newest_x - 0.5
-    vb = window._chart.plot_manager.price_viewbox()
+    vb = window._single_pane._chart.plot_manager.price_viewbox()
     vb.update_y_zoom(right_panned - 30.0, right_panned)
     left_before, right_before = _view(window)
     assert right_before < newest_x
@@ -1197,7 +1197,7 @@ def test_timeframe_switch_from_daily_newest_bar_near_right_edge_after_small_scro
     width = right0 - left0
     newest_x = float(len(daily_bars) - 1)
     scrolled_left = newest_x - 0.905 * width
-    vb = window._chart.plot_manager.price_viewbox()
+    vb = window._single_pane._chart.plot_manager.price_viewbox()
     vb.update_y_zoom(scrolled_left, scrolled_left + width)
     left_before, right_before = _view(window)
     newest_fraction = (newest_x - left_before) / (right_before - left_before)
@@ -1220,7 +1220,7 @@ def test_timeframe_switch_from_5m_mid_history_to_daily_centres_that_day(
     window = _window(qtbot, tmp_path / "test.db", monkeypatch, _LiveSource())
     bars_5m = _show(qtbot, window, Timeframe.MIN5)
 
-    vb = window._chart.plot_manager.price_viewbox()
+    vb = window._single_pane._chart.plot_manager.price_viewbox()
     vb.update_y_zoom(len(bars_5m) - 60.0, float(len(bars_5m)))
     target = date(2026, 9, 15)
     _run_go_to_date(window, monkeypatch, target)
@@ -1295,7 +1295,7 @@ def test_two_quick_timeframe_switches_carry_first_view_date(
     first_idx = next(
         i for i, bar in enumerate(daily_bars) if daily_bar_date(bar.timestamp, None) == first_target
     )
-    vb = window._chart.plot_manager.price_viewbox()
+    vb = window._single_pane._chart.plot_manager.price_viewbox()
     vb.update_y_zoom(first_idx - 15.0, first_idx + 15.0)
     assert _view(window)[1] < len(daily_bars) - 1
 
@@ -1334,14 +1334,14 @@ def test_two_quick_timeframe_switches_carry_first_view_date(
     qtbot.waitUntil(alpaca_source.gated.is_set, timeout=20_000)
 
     second_target = date(2026, 9, 15)
-    min30_series = alpaca_window._current_series
+    min30_series = alpaca_window._single_pane._current_series
     assert min30_series is not None
     second_indices = [
         i for i, bar in enumerate(min30_series.bars)
         if bar.timestamp.astimezone(ET).date() == second_target
     ]
     assert second_indices
-    alpaca_window._chart.plot_manager.price_viewbox().center_on_bars(
+    alpaca_window._single_pane._chart.plot_manager.price_viewbox().center_on_bars(
         second_indices[0], second_indices[-1],
     )
     _switch_timeframe(alpaca_window, Timeframe.DAILY)
@@ -1380,12 +1380,12 @@ def test_timeframe_switch_while_paging_older_history_carries_date_to_next_timefr
         _switch_timeframe(window, Timeframe.MIN5)
         qtbot.waitUntil(source.gated.is_set, timeout=20_000)
 
-        series_5m = window._current_series
+        series_5m = window._single_pane._current_series
         assert series_5m is not None
         assert series_5m.timeframe == Timeframe.MIN5
-        assert window._chart.plot_manager.price_viewbox().bar_count == 0
-        assert window._chart.plot_manager._candle_plot is None
-        qtbot.waitUntil(lambda: not window._chart.activity_overlay.isHidden(), timeout=2_000)
+        assert window._single_pane._chart.plot_manager.price_viewbox().bar_count == 0
+        assert window._single_pane._chart.plot_manager._candle_plot is None
+        qtbot.waitUntil(lambda: not window._single_pane._chart.activity_overlay.isHidden(), timeout=2_000)
 
         source.gate = None
         _switch_timeframe(window, Timeframe.MIN15)
@@ -1395,16 +1395,16 @@ def test_timeframe_switch_while_paging_older_history_carries_date_to_next_timefr
 
     qtbot.waitUntil(
         lambda: (
-            window._current_series is not None
-            and window._current_series.timeframe == Timeframe.MIN15
+            window._single_pane._current_series is not None
+            and window._single_pane._current_series.timeframe == Timeframe.MIN15
             and _session_centered(window, old_target)
         ),
         timeout=30_000,
     )
     bars_15m = _settled(qtbot, window)
 
-    assert window._current_series is not None
-    assert window._current_series.timeframe == Timeframe.MIN15
+    assert window._single_pane._current_series is not None
+    assert window._single_pane._current_series.timeframe == Timeframe.MIN15
     session_indices = [
         i for i, bar in enumerate(bars_15m) if bar.timestamp.astimezone(ET).date() == old_target
     ]
@@ -1429,7 +1429,7 @@ def test_timeframe_switch_uncached_two_stage_merge_preserves_centred_view(
         Timeframe.MIN30,
         _ALPACA_FETCH_START,
         _NOW,
-        window._extensions.lookback_bars_for(_SYMBOL, Timeframe.MIN30),
+        window._single_pane._extensions.lookback_bars_for(_SYMBOL, Timeframe.MIN30),
         hours=US_EQUITY,
     )
 
@@ -1451,7 +1451,7 @@ def test_timeframe_switch_uncached_two_stage_merge_preserves_centred_view(
     target_idx = next(
         i for i, bar in enumerate(daily_bars) if daily_bar_date(bar.timestamp, None) == target
     )
-    vb = window._chart.plot_manager.price_viewbox()
+    vb = window._single_pane._chart.plot_manager.price_viewbox()
     vb.update_y_zoom(target_idx - 15.0, target_idx + 15.0)
     assert _view(window)[1] < len(daily_bars) - 1
 
@@ -1459,14 +1459,14 @@ def test_timeframe_switch_uncached_two_stage_merge_preserves_centred_view(
     qtbot.waitUntil(
         lambda: (
             backfill_reached.is_set()
-            and window._current_series is not None
-            and window._current_series.timeframe == Timeframe.MIN30
+            and window._single_pane._current_series is not None
+            and window._single_pane._current_series.timeframe == Timeframe.MIN30
             and _session_centered(window, target)
         ),
         timeout=20_000,
     )
 
-    recent_series = window._current_series
+    recent_series = window._single_pane._current_series
     assert recent_series is not None
     recent_bars = list(recent_series.bars)
     assert recent_bars[0].timestamp > _ALPACA_FETCH_START
@@ -1506,7 +1506,7 @@ def test_carried_5m_near_series_edge_counts_available_sessions_and_ctrl_g_keeps_
     first_idx = next(
         i for i, bar in enumerate(daily_bars) if daily_bar_date(bar.timestamp, None) == first_5m_day
     )
-    vb = window._chart.plot_manager.price_viewbox()
+    vb = window._single_pane._chart.plot_manager.price_viewbox()
     vb.update_y_zoom(first_idx - 15.0, first_idx + 15.0)
     assert _view(window)[1] < len(daily_bars) - 1
 
@@ -1572,18 +1572,18 @@ def _record_draw_handlers(
     records: list[tuple[str, tuple[float, float], bool, bool]] = []
 
     def wrap(name: str, attr: str) -> None:
-        original = getattr(window, attr)
+        original = getattr(window._single_pane, attr)
 
         def wrapped(*args: Any, **kwargs: Any) -> Any:
             result = original(*args, **kwargs)
-            series = window._current_series
+            series = window._single_pane._current_series
             if series is not None and series.bars:
                 left, right = _view(window)
                 newest_visible = left <= float(len(series.bars) - 1) <= right
                 records.append((name, (left, right), _session_centered(window, target), newest_visible))
             return result
 
-        setattr(window, attr, wrapped)
+        setattr(window._single_pane, attr, wrapped)
 
     wrap("cached_ready", "_on_chart_cached_ready")
     wrap("recent_ready", "_on_chart_recent_ready")
@@ -1742,10 +1742,10 @@ def test_load_without_carried_date_still_reads_from_600d_window(
 
 def _count_chart_draws(window: MainWindow) -> dict[str, int]:
     counts = {"candles": 0, "volume": 0, "extensions": 0}
-    pm = window._chart.plot_manager
+    pm = window._single_pane._chart.plot_manager
     real_candles = pm.draw_candles
     real_volume = pm.draw_volume
-    real_extensions = window._extensions.draw_all
+    real_extensions = window._single_pane._extensions.draw_all
 
     def count_candles(series: OHLCVSeries) -> None:
         counts["candles"] += 1
@@ -1761,7 +1761,7 @@ def _count_chart_draws(window: MainWindow) -> dict[str, int]:
 
     pm.draw_candles = count_candles  # type: ignore[method-assign]
     pm.draw_volume = count_volume  # type: ignore[method-assign]
-    window._extensions.draw_all = count_extensions  # type: ignore[method-assign]
+    window._single_pane._extensions.draw_all = count_extensions  # type: ignore[method-assign]
     return counts
 
 
@@ -1784,14 +1784,14 @@ def test_carried_date_older_than_5m_cache_holds_empty_with_overlay_then_draws_ce
 
     draws = _count_chart_draws(window)
     drawn_handlers: list[tuple[str, tuple[float, float], bool, bool]] = []
-    pm = window._chart.plot_manager
+    pm = window._single_pane._chart.plot_manager
 
     def wrap_handler(name: str, attr: str) -> None:
-        original = getattr(window, attr)
+        original = getattr(window._single_pane, attr)
 
         def wrapped(*args: Any, **kwargs: Any) -> Any:
             result = original(*args, **kwargs)
-            series = window._current_series
+            series = window._single_pane._current_series
             if series is not None and series.bars and pm.price_viewbox().bar_count > 0:
                 left, right = _view(window)
                 newest_visible = left <= float(len(series.bars) - 1) <= right
@@ -1800,7 +1800,7 @@ def test_carried_date_older_than_5m_cache_holds_empty_with_overlay_then_draws_ce
                 )
             return result
 
-        setattr(window, attr, wrapped)
+        setattr(window._single_pane, attr, wrapped)
 
     for label, attr in (
         ("cached_ready", "_on_chart_cached_ready"),
@@ -1822,7 +1822,7 @@ def test_carried_date_older_than_5m_cache_holds_empty_with_overlay_then_draws_ce
         assert draws == {"candles": 0, "volume": 0, "extensions": 0}
         assert drawn_handlers == []
 
-        overlay = window._chart.activity_overlay
+        overlay = window._single_pane._chart.activity_overlay
         qtbot.waitUntil(lambda: not overlay.isHidden(), timeout=2_000)
         assert overlay.text() == "Loading XBI 5m back to Sep 16, 2024\u2026"
     finally:
@@ -1836,7 +1836,7 @@ def test_carried_date_older_than_5m_cache_holds_empty_with_overlay_then_draws_ce
     assert drawn_handlers[0][0] == "older_done"
     assert drawn_handlers[0][2] is True
     assert drawn_handlers[0][3] is False
-    assert window._chart.activity_overlay.isHidden()
+    assert window._single_pane._chart.activity_overlay.isHidden()
     assert pm.price_viewbox().bar_count == len(bars_5m)
     assert pm._candle_plot is not None
     assert _session_centered(window, target)
@@ -1860,7 +1860,7 @@ def test_carried_date_older_paging_progress_increases_monotonically_toward_one(
     _run_go_to_date(window, monkeypatch, target)
     assert _view(window)[1] < len(daily_bars) - 1
 
-    overlay = window._chart.activity_overlay
+    overlay = window._single_pane._chart.activity_overlay
     progress_updates: list[float | None] = []
     real_set_progress = overlay.set_progress
 
@@ -1913,7 +1913,7 @@ def test_carried_date_in_cache_never_shows_activity_overlay(
     _run_go_to_date(window, monkeypatch, target)
     assert _view(window)[1] < len(daily_bars) - 1
 
-    overlay = window._chart.activity_overlay
+    overlay = window._single_pane._chart.activity_overlay
     shown: list[str | None] = []
     real_show = overlay.show_activity
 
@@ -1962,8 +1962,8 @@ def test_carried_date_unreachable_while_held_draws_oldest_bar_with_earliest_mess
     _run_go_to_date(window, monkeypatch, date(2023, 1, 9))
     assert _view(window)[1] < len(daily_bars) - 1
 
-    pm = window._chart.plot_manager
-    overlay = window._chart.activity_overlay
+    pm = window._single_pane._chart.plot_manager
+    overlay = window._single_pane._chart.activity_overlay
 
     try:
         _switch_timeframe(window, Timeframe.MIN5)
@@ -2019,8 +2019,8 @@ def test_carried_date_older_history_error_while_held_draws_oldest_bar_with_error
     _run_go_to_date(window, monkeypatch, date(2024, 9, 16))
     assert _view(window)[1] < len(daily_bars) - 1
 
-    pm = window._chart.plot_manager
-    overlay = window._chart.activity_overlay
+    pm = window._single_pane._chart.plot_manager
+    overlay = window._single_pane._chart.activity_overlay
 
     try:
         _switch_timeframe(window, Timeframe.MIN5)
@@ -2060,8 +2060,8 @@ def test_cancel_while_held_by_symbol_or_timeframe_switch_hides_overlay_and_loads
     _run_go_to_date(window, monkeypatch, target)
     assert _view(window)[1] < len(daily_bars) - 1
 
-    pm = window._chart.plot_manager
-    overlay = window._chart.activity_overlay
+    pm = window._single_pane._chart.plot_manager
+    overlay = window._single_pane._chart.activity_overlay
 
     # Cancel by switching symbol while held.
     try:
@@ -2078,8 +2078,8 @@ def test_cancel_while_held_by_symbol_or_timeframe_switch_hides_overlay_and_loads
         gate.set()
 
     msft_bars = _settled(qtbot, window)
-    assert window._current_series is not None
-    assert window._current_series.symbol == "MSFT"
+    assert window._single_pane._current_series is not None
+    assert window._single_pane._current_series.symbol == "MSFT"
     assert pm.price_viewbox().bar_count == len(msft_bars)
     left, right = _view(window)
     assert left <= len(msft_bars) - 1 <= right
@@ -2135,7 +2135,7 @@ def test_carried_date_older_than_39m_base_cache_holds_empty_with_overlay_then_dr
     assert _view(window)[1] < len(daily_bars) - 1
 
     draws = _count_chart_draws(window)
-    pm = window._chart.plot_manager
+    pm = window._single_pane._chart.plot_manager
 
     try:
         _switch_timeframe(window, Timeframe.MIN39)
@@ -2145,7 +2145,7 @@ def test_carried_date_older_than_39m_base_cache_holds_empty_with_overlay_then_dr
         assert pm._candle_plot is None
         assert draws == {"candles": 0, "volume": 0, "extensions": 0}
 
-        overlay = window._chart.activity_overlay
+        overlay = window._single_pane._chart.activity_overlay
         qtbot.waitUntil(lambda: not overlay.isHidden(), timeout=2_000)
         assert overlay.text() == "Loading XBI 39m back to Sep 16, 2024\u2026"
     finally:
@@ -2155,7 +2155,7 @@ def test_carried_date_older_than_39m_base_cache_holds_empty_with_overlay_then_dr
     bars_39m = _settled(qtbot, window)
     assert draws["candles"] == 1
     assert draws["volume"] == 1
-    assert window._chart.activity_overlay.isHidden()
+    assert window._single_pane._chart.activity_overlay.isHidden()
     assert pm.price_viewbox().bar_count == len(bars_39m)
     assert bars_39m[0].timestamp < _ALPACA_FETCH_START
     assert _session_centered(window, target)
@@ -2182,10 +2182,10 @@ def test_carried_date_exhausted_without_older_series_releases_held_draw_at_oldes
     assert _view(window)[1] < len(daily_bars) - 1
 
     draws = _count_chart_draws(window)
-    pm = window._chart.plot_manager
-    overlay = window._chart.activity_overlay
+    pm = window._single_pane._chart.plot_manager
+    overlay = window._single_pane._chart.activity_overlay
     older_done_calls: list[tuple[OHLCVSeries | None, str, bool, int]] = []
-    real_older_done = window._on_older_history_done
+    real_older_done = window._single_pane._on_older_history_done
 
     def record_older_done(
         request: ChartLoadRequest,
@@ -2193,11 +2193,11 @@ def test_carried_date_exhausted_without_older_series_releases_held_draw_at_oldes
         outcome: str,
     ) -> None:
         older_done_calls.append(
-            (series, outcome, window._load_state.draw_held, pm.price_viewbox().bar_count)
+            (series, outcome, window._single_pane._load_state.draw_held, pm.price_viewbox().bar_count)
         )
         real_older_done(request, series, outcome)
 
-    monkeypatch.setattr(window, "_on_older_history_done", record_older_done)
+    monkeypatch.setattr(window._single_pane, "_on_older_history_done", record_older_done)
 
     _switch_timeframe(window, Timeframe.MIN5)
     qtbot.waitUntil(
@@ -2216,7 +2216,7 @@ def test_carried_date_exhausted_without_older_series_releases_held_draw_at_oldes
     assert _view(window)[0] == pytest.approx(-0.5)
     assert window.statusBar().currentMessage() == "Earliest available: 2026-08-31"
     assert overlay.isHidden()
-    assert not window._carried_overlay_timer.isActive()
+    assert not window._single_pane._carried_overlay_timer.isActive()
 
 
 def test_carried_date_prompt_older_paging_never_shows_activity_overlay(
@@ -2241,7 +2241,7 @@ def test_carried_date_prompt_older_paging_never_shows_activity_overlay(
     assert _view(window)[1] < len(daily_bars) - 1
 
     draws = _count_chart_draws(window)
-    overlay = window._chart.activity_overlay
+    overlay = window._single_pane._chart.activity_overlay
     shown: list[str | None] = []
     real_show = overlay.show_activity
 
@@ -2252,17 +2252,17 @@ def test_carried_date_prompt_older_paging_never_shows_activity_overlay(
     monkeypatch.setattr(overlay, "show_activity", spy_show)
 
     older_done_held: list[bool] = []
-    real_older_done = window._on_older_history_done
+    real_older_done = window._single_pane._on_older_history_done
 
     def record_older_done(
         request: ChartLoadRequest,
         series: OHLCVSeries | None,
         outcome: str,
     ) -> None:
-        older_done_held.append(window._load_state.draw_held)
+        older_done_held.append(window._single_pane._load_state.draw_held)
         real_older_done(request, series, outcome)
 
-    monkeypatch.setattr(window, "_on_older_history_done", record_older_done)
+    monkeypatch.setattr(window._single_pane, "_on_older_history_done", record_older_done)
 
     _switch_timeframe(window, Timeframe.MIN5)
     qtbot.waitUntil(lambda: _session_centered(window, target), timeout=20_000)
@@ -2271,7 +2271,7 @@ def test_carried_date_prompt_older_paging_never_shows_activity_overlay(
     assert older_done_held == [True]
     assert shown == []
     assert overlay.isHidden()
-    assert not window._carried_overlay_timer.isActive()
+    assert not window._single_pane._carried_overlay_timer.isActive()
     assert draws["candles"] == 1
     assert bars_5m[0].timestamp < _ALPACA_FETCH_START
     assert _session_centered(window, target)
@@ -2294,31 +2294,31 @@ def test_ctrl_g_while_held_releases_hold_draws_centred_and_hides_overlay(
     _run_go_to_date(window, monkeypatch, date(2024, 9, 16))
     assert _view(window)[1] < len(daily_bars) - 1
 
-    pm = window._chart.plot_manager
-    overlay = window._chart.activity_overlay
+    pm = window._single_pane._chart.plot_manager
+    overlay = window._single_pane._chart.activity_overlay
     in_range = date(2026, 9, 15)
 
     try:
         _switch_timeframe(window, Timeframe.MIN5)
         qtbot.waitUntil(source.gated.is_set, timeout=20_000)
         qtbot.waitUntil(lambda: not overlay.isHidden(), timeout=2_000)
-        assert window._load_state.draw_held is True
+        assert window._single_pane._load_state.draw_held is True
         assert pm.price_viewbox().bar_count == 0
         assert pm._candle_plot is None
 
         _run_go_to_date(window, monkeypatch, in_range)
-        assert window._load_state.draw_held is False
+        assert window._single_pane._load_state.draw_held is False
         assert pm.price_viewbox().bar_count > 0
         assert pm._candle_plot is not None
         assert _session_centered(window, in_range)
         assert overlay.isHidden()
-        assert not window._carried_overlay_timer.isActive()
+        assert not window._single_pane._carried_overlay_timer.isActive()
     finally:
         source.gate = None
         gate.set()
 
     bars_5m = _settled(qtbot, window)
-    assert window._load_state.draw_held is False
+    assert window._single_pane._load_state.draw_held is False
     assert pm.price_viewbox().bar_count == len(bars_5m)
     assert _session_centered(window, in_range)
     assert overlay.isHidden()
@@ -2363,18 +2363,18 @@ def test_carried_date_cached_refresh_error_while_held_releases_hold_draws_and_sh
     _run_go_to_date(window, monkeypatch, date(2024, 9, 16))
     assert _view(window)[1] < len(daily_bars) - 1
 
-    pm = window._chart.plot_manager
-    overlay = window._chart.activity_overlay
+    pm = window._single_pane._chart.plot_manager
+    overlay = window._single_pane._chart.activity_overlay
 
     def current_phase() -> ChartLoadPhase:
-        return window._load_state.phase
+        return window._single_pane._load_state.phase
 
     try:
         _switch_timeframe(window, Timeframe.MIN5)
         qtbot.waitUntil(gated.is_set, timeout=20_000)
         qtbot.waitUntil(lambda: not overlay.isHidden(), timeout=2_000)
         assert current_phase() is ChartLoadPhase.CACHED
-        assert window._load_state.draw_held is True
+        assert window._single_pane._load_state.draw_held is True
         assert pm.price_viewbox().bar_count == 0
         assert pm._candle_plot is None
     finally:
@@ -2385,13 +2385,13 @@ def test_carried_date_cached_refresh_error_while_held_releases_hold_draws_and_sh
         and not window._chart_load_tasks,
         timeout=20_000,
     )
-    assert window._load_state.draw_held is False
-    assert window._current_series is not None
-    assert window._current_series.bars == cached_5m
+    assert window._single_pane._load_state.draw_held is False
+    assert window._single_pane._current_series is not None
+    assert window._single_pane._current_series.bars == cached_5m
     assert pm.price_viewbox().bar_count == len(cached_5m)
     assert pm._candle_plot is not None
     assert overlay.isHidden()
-    assert not window._carried_overlay_timer.isActive()
+    assert not window._single_pane._carried_overlay_timer.isActive()
     assert _view(window)[0] == pytest.approx(-0.5)
     assert window.statusBar().currentMessage() == (
         "XBI 5m: showing cached bars. The refresh failed: "

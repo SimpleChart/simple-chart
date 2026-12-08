@@ -83,7 +83,7 @@ from test_plugin_isolation_window import (
 def _add(scene: _Scene) -> None:
     _menu_picks(scene.monkeypatch, _FAULT_LABEL)
     _config_dialog_answers(scene.monkeypatch, ExtensionConfigDialog.DialogCode.Accepted)
-    scene.window._extensions.on_add_extension()
+    scene.window._single_pane._extensions.on_add_extension()
 
 
 def _toolbar(scene: _Scene) -> None:
@@ -93,8 +93,8 @@ def _toolbar(scene: _Scene) -> None:
 
 
 def _switch(scene: _Scene) -> None:
-    scene.window._state.symbol = "QQQ"
-    scene.window._on_fetch_done(_series("QQQ", 40))
+    scene.window._single_pane._state.symbol = "QQQ"
+    scene.window._single_pane._on_fetch_done(_series("QQQ", 40))
 
 
 class _LateRender(ChartExtensionRender):
@@ -250,36 +250,36 @@ def _session_scene(patch: MonkeyPatch, path: Path) -> _Scene:
         write_plugin(plugins, stem, fault_plugin_source(name=name, label=label, hits=True))
     load_plugin_directory(plugins)
     window = _window(startup_registry(), Mock(spec=QtBot), path, patch)
-    window._state.symbol = "XBI"
-    window._state.timeframe = Timeframe.MIN5
-    window._on_fetch_done(_series("XBI", 40))
+    window._single_pane._state.symbol = "XBI"
+    window._single_pane._state.timeframe = Timeframe.MIN5
+    window._single_pane._on_fetch_done(_series("XBI", 40))
     return _Scene(window, plugin_module("a_fault"), plugin_module("b_healthy"), patch)
 
 
 def _prepare(scene: _Scene, case: _ResultCase, patch: MonkeyPatch) -> None:
     window = scene.window
-    if window._state.symbol != "XBI":
-        window._state.symbol = "XBI"
-        window._on_fetch_done(_series("XBI", 40))
-    window._state.extensions = [
+    if window._single_pane._state.symbol != "XBI":
+        window._single_pane._state.symbol = "XBI"
+        window._single_pane._on_fetch_done(_series("XBI", 40))
+    window._single_pane._state.extensions = [
         ChartExtensionState(_FAULT, {"color": "#ff0000"}),
         ChartExtensionState(_HEALTHY, {"color": "#00ff00"}),
     ]
     _reload(scene)
-    assert _FAULT_KEY in window._chart.plot_manager.active_series_keys()
+    assert _FAULT_KEY in window._single_pane._chart.plot_manager.active_series_keys()
     if case.key in {"hit_handle", "hit_priority", "hit_unordered"}:
         patch.setattr(scene.fault, "ADD_MODE", "toolbar")
     if case.hook == "toolbar_icon" or case.trigger in {
         _draw_start, _draw_advance, _draw_preview, _draw_commit, _draw_cancel,
     }:
         patch.setattr(scene.fault, "ADD_MODE", "toolbar")
-    state = window._state.extensions[0]
+    state = window._single_pane._state.extensions[0]
     if case.key == "identity_comparison":
         state.params["color"] = np.array(["#ff0000", "#00ff00"])
     if case.key == "configure_merged":
         state.params["color"] = 10**1000
     if case.key.startswith("defaults_context"):
-        window._state.extensions.remove(state)
+        window._single_pane._state.extensions.remove(state)
 
     def return_result(_self: ChartExtension, *args: object, **kwargs: object) -> object:
         scene.fault.CALLS.append(case.hook)
@@ -305,7 +305,7 @@ def _verify_case(app: QApplication, scene: _Scene, case: _ResultCase, patch: Mon
     healthy_records = window._cache.get_extension_records(scene.healthy.FaultStore.store_key, "XBI")
     if case.key.startswith("foreign_"):
         assert healthy_records, case.key
-        stored_params = window._extension_store.params_for(_HEALTHY, {})
+        stored_params = window._single_pane._extension_store.params_for(_HEALTHY, {})
         records_key = scene.healthy.FaultStore.params_key
         healthy_drawings = [dict(record) for record in stored_params[records_key]]
         assert healthy_drawings, case.key
@@ -316,14 +316,14 @@ def _verify_case(app: QApplication, scene: _Scene, case: _ResultCase, patch: Mon
     assert scene.healthy.CALLS.count("apply_action") == healthy_actions, case.key
     assert window._cache.get_extension_records(scene.healthy.FaultStore.store_key, "XBI") == healthy_records, case.key
     if case.key.startswith("foreign_"):
-        assert window._extension_store.params_for(_HEALTHY, {})[records_key] == healthy_drawings, case.key
+        assert window._single_pane._extension_store.params_for(_HEALTHY, {})[records_key] == healthy_drawings, case.key
     assert is_disabled(_FAULT), case.key
     assert not is_disabled(_HEALTHY), case.key
     if case.key == "foreign_hit":
-        assert window._extension_runtime.drag_active, case.key
-    if window._extension_runtime.drag_active:
-        assert window._extension_runtime._drag_state is window._state.get_extension(_HEALTHY)
-        _drive(app, window._extensions.on_drag_cancel)
+        assert window._single_pane._extension_runtime.drag_active, case.key
+    if window._single_pane._extension_runtime.drag_active:
+        assert window._single_pane._extension_runtime._drag_state is window._single_pane._state.get_extension(_HEALTHY)
+        _drive(app, window._single_pane._extensions.on_drag_cancel)
     _assert_cleared(scene)
     if case.key in {
         "defaults_color", "defaults_float", "defaults_choice", "defaults_huge_int", "configure_color",
@@ -333,16 +333,16 @@ def _verify_case(app: QApplication, scene: _Scene, case: _ResultCase, patch: Mon
 
     calls_after = scene.fault.CALLS[:]
     store_calls_after = scene.fault.STORE_CALLS[:]
-    if window._state.get_extension(_HEALTHY) is None:
-        window._state.extensions.append(ChartExtensionState(_HEALTHY, {}))
+    if window._single_pane._state.get_extension(_HEALTHY) is None:
+        window._single_pane._state.extensions.append(ChartExtensionState(_HEALTHY, {}))
     _drive(app, lambda: case.trigger(scene))
-    if window._extension_runtime.drag_active:
-        assert window._extension_runtime._drag_state is window._state.get_extension(_HEALTHY)
-        _drive(app, window._extensions.on_drag_cancel)
+    if window._single_pane._extension_runtime.drag_active:
+        assert window._single_pane._extension_runtime._drag_state is window._single_pane._state.get_extension(_HEALTHY)
+        _drive(app, window._single_pane._extensions.on_drag_cancel)
     healthy_actions = scene.healthy.CALLS.count("apply_action")
     _drive(app, lambda: _healthy_context_action(scene))
     assert scene.healthy.CALLS.count("apply_action") == healthy_actions + 1, case.key
-    assert _HEALTHY_KEY in window._chart.plot_manager.active_series_keys(), case.key
+    assert _HEALTHY_KEY in window._single_pane._chart.plot_manager.active_series_keys(), case.key
     assert scene.fault.CALLS == calls_after, case.key
     assert scene.fault.STORE_CALLS == store_calls_after, case.key
     notices = _notice_dialogs(window)
@@ -353,7 +353,7 @@ def _verify_case(app: QApplication, scene: _Scene, case: _ResultCase, patch: Mon
 
 def _valid_results(app: QApplication, scene: _Scene, patch: MonkeyPatch) -> None:
     window = scene.window
-    window._state.extensions = [ChartExtensionState(_FAULT, {}), ChartExtensionState(_HEALTHY, {})]
+    window._single_pane._state.extensions = [ChartExtensionState(_FAULT, {}), ChartExtensionState(_HEALTHY, {})]
     _reload(scene)
 
     class _Names(StrEnum):
@@ -375,8 +375,8 @@ def _valid_results(app: QApplication, scene: _Scene, patch: MonkeyPatch) -> None
             _HEALTHY, _HEALTHY_KEY, priority=healthy_priority,
         ))
         _drive(app, lambda: _drag_start(scene))
-        assert window._extension_runtime._drag_state is window._state.get_extension(_FAULT)
-        _drive(app, window._extensions.on_drag_cancel)
+        assert window._single_pane._extension_runtime._drag_state is window._single_pane._state.get_extension(_FAULT)
+        _drive(app, window._single_pane._extensions.on_drag_cancel)
 
     patch.setattr(scene.fault.FaultExtension, "context_actions", lambda *args: iter([
         ChartExtensionAction(_Names.FAULT, "act", _FAULT_LABEL + " action"),
@@ -387,11 +387,11 @@ def _valid_results(app: QApplication, scene: _Scene, patch: MonkeyPatch) -> None
 
     patch.setattr(scene.fault.FaultExtension, "add_mode", lambda *args: "dialog")
     offered = _menu_picks(patch, None)
-    _drive(app, window._extensions.on_add_extension)
+    _drive(app, window._single_pane._extensions.on_add_extension)
     assert _FAULT_LABEL in offered
     patch.setattr(scene.fault.FaultExtension, "toggles_series_independently", lambda *args: np.bool_(True))
     _drive(app, lambda: _toggle(scene))
-    assert window._state.extensions[0].series_visibility == {_FAULT_KEY: False}
+    assert window._single_pane._state.extensions[0].series_visibility == {_FAULT_KEY: False}
 
     patch.setattr(scene.fault.FaultExtension, "add_mode", lambda *args: "toolbar")
     line = ToolIconLine(np.int64(2), 1, 3, 4)  # type: ignore[arg-type]
@@ -406,13 +406,13 @@ def _valid_results(app: QApplication, scene: _Scene, patch: MonkeyPatch) -> None
 
 def _foreign_results(app: QApplication, scene: _Scene, patch: MonkeyPatch, selected: str) -> None:
     window = scene.window
-    if window._state.symbol != "XBI":
-        window._state.symbol = "XBI"
-        window._on_fetch_done(_series("XBI", 40))
+    if window._single_pane._state.symbol != "XBI":
+        window._single_pane._state.symbol = "XBI"
+        window._single_pane._on_fetch_done(_series("XBI", 40))
     store = scene.healthy.FaultStore
     patch.setattr(store, "extension_name", _HEALTHY)
     patch.setattr(store, "session_axis", AxisPolicy.FIXED_ON)
-    window._extension_store.apply(ChartExtensionMutation(_HEALTHY, "add", {"record": {"price": 100}}))
+    window._single_pane._extension_store.apply(ChartExtensionMutation(_HEALTHY, "add", {"record": {"price": 100}}))
     record, = window._cache.get_extension_records(store.store_key, "XBI")
     delete = ChartExtensionMutation(_HEALTHY, "delete", {"record": dict(record.payload, id=record.record_id)})
     cases = (

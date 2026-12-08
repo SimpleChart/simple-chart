@@ -281,9 +281,9 @@ def test_a_redraw_before_any_series_is_shown_waits_for_the_load(
     db_path = tmp_path / "test.db"
     _seed_old_basis_5m(db_path)
     window = _window(qtbot, db_path, monkeypatch, _AdjustedSource(None))
-    window._state.symbol = _SYMBOL
-    window._state.timeframe = Timeframe.MIN5
-    window._state.extensions.append(
+    window._single_pane._state.symbol = _SYMBOL
+    window._single_pane._state.timeframe = Timeframe.MIN5
+    window._single_pane._state.extensions.append(
         ChartExtensionState(name="sma", params={"days": 5})
     )
     reads: list[object] = []
@@ -295,8 +295,8 @@ def test_a_redraw_before_any_series_is_shown_waits_for_the_load(
 
     monkeypatch.setattr(window._cache, "get_bars", get_bars)
 
-    window._reload_extensions(draw_bars=False)
+    window._single_pane._reload_extensions(draw_bars=False)
 
     assert reads == []
-    assert window._current_series is None
-    assert window._chart.plot_manager.active_series_keys() == []
+    assert window._single_pane._current_series is None
+    assert window._single_pane._chart.plot_manager.active_series_keys() == []

@@ -142,9 +142,8 @@ def _by_day(bars: list[Bar], day: date) -> Bar:
 def _load(
     qtbot: Any, window: MainWindow, symbol: str, timeframe: Timeframe,
 ) -> list[Bar]:
-    window._state.symbol = symbol
-    window._state.timeframe = timeframe
-    window._load()
+    window._single_pane._state.timeframe = timeframe
+    window._on_symbol_changed(symbol)
     return _settled(qtbot, window)
 
 
@@ -361,30 +360,30 @@ def test_temporary_to_provider_poll_redraws_with_identical_ohlcv(
     monkeypatch.setattr(_FixedDateTime, "frozen", now)
     candles = _load(qtbot, window, symbol, timeframe)
     pivot = PivotPointsIndicator()
-    window._state.extensions = [ChartExtensionState(pivot.name(), pivot.default_params())]
+    window._single_pane._state.extensions = [ChartExtensionState(pivot.name(), pivot.default_params())]
     if days_indicator:
         _configure(window, 3)
-    window._reload_extensions(draw_bars=False)
+    window._single_pane._reload_extensions(draw_bars=False)
     temporary = _by_day(
         window._cache.get_bars(_YAHOO, symbol, Timeframe.DAILY, 0, _ms(forming.timestamp)), _MONDAY,
     )
     provider = _independent_daily(_utc(_MONDAY) if days_indicator else _et(_MONDAY), monday)
     assert _ohlcv(temporary) == _ohlcv(provider)
     assert isinstance(temporary, TemporaryDailyBar)
-    displayed = window._current_series
+    displayed = window._single_pane._current_series
     assert displayed is not None
     _poll(qtbot, window)
-    assert window._current_series is displayed
+    assert window._single_pane._current_series is displayed
 
     source.daily = sorted([*source.daily, provider], key=lambda bar: bar.timestamp)
     _poll(qtbot, window)
-    assert window._current_series is not displayed
-    assert window._current_series is not None
+    assert window._single_pane._current_series is not displayed
+    assert window._single_pane._current_series is not None
     if timeframe == Timeframe.MIN30:
-        assert window._current_series.bars == candles
+        assert window._single_pane._current_series.bars == candles
     else:
-        assert _by_day(window._current_series.bars, _MONDAY) == provider
-        assert window._current_series.bars[-1] == forming
+        assert _by_day(window._single_pane._current_series.bars, _MONDAY) == provider
+        assert window._single_pane._current_series.bars[-1] == forming
     _poll(qtbot, window)
     assert len(source.temporary_requests(_et(_FRIDAY, 18))) == 1
     assert window._cache.deferred_temporary_daily_dates(_YAHOO, symbol, _ms(now)) == set()
@@ -402,11 +401,11 @@ def test_thanksgiving_gap_does_not_request_five_minute_data_on_each_poll(
     monkeypatch.setattr(_FixedDateTime, "frozen", now)
     assert _load(qtbot, window, symbol, Timeframe.DAILY) == source.daily
 
-    displayed = window._current_series
+    displayed = window._single_pane._current_series
     for interval in (15, 30):
         monkeypatch.setattr(_FixedDateTime, "frozen", now + timedelta(seconds=interval))
         _poll(qtbot, window)
-        assert displayed is window._current_series
+        assert displayed is window._single_pane._current_series
     assert [timeframe for timeframe, _, _ in source.calls] == [
         Timeframe.DAILY, Timeframe.MIN5, Timeframe.DAILY, Timeframe.DAILY,
     ]
@@ -434,26 +433,26 @@ def test_session_reference_and_values_survive_five_thirty_sixty_five_daily_and_w
 
     _configure(window, 3)
     pivot = PivotPointsIndicator()
-    window._state.extensions.append(ChartExtensionState(pivot.name(), pivot.default_params()))
+    window._single_pane._state.extensions.append(ChartExtensionState(pivot.name(), pivot.default_params()))
     plots = _capture_plots(window, monkeypatch)
-    window._reload_extensions()
-    assert window._current_series is not None and window._current_series.bars == daily
+    window._single_pane._reload_extensions()
+    assert window._single_pane._current_series is not None and window._single_pane._current_series.bars == daily
     daily_values = _indicator_values(plots, 3)[:, -2]
     assert daily_values[0] == pytest.approx((official[-2].close + official[-1].close + expected.close) / 3)
 
     for timeframe in (Timeframe.MIN5, Timeframe.MIN15, Timeframe.MIN30, Timeframe.WEEKLY):
         plots.clear()
         bars = _load(qtbot, window, symbol, timeframe)
-        series = window._current_series
+        series = window._single_pane._current_series
         assert series is not None and bars
-        references, _ = window._extension_runtime._daily_bars_for(series)
+        references, _ = window._single_pane._extension_runtime._daily_bars_for(series)
         assert references == daily
         if timeframe == Timeframe.WEEKLY:
             np.testing.assert_array_equal(_indicator_values(plots, 3)[:, -1], daily_values)
         else:
             last_value = _indicator_values(plots, 3)[0, -1]
             assert last_value == pytest.approx((official[-1].close + expected.close + bars[-1].close) / 3)
-            rendered = window._extension_runtime.render_all(series)
+            rendered = window._single_pane._extension_runtime.render_all(series)
             pivot_pass = next(item for item in rendered if item.state.name == pivot.name())
             monday_pivot = next(
                 segment for segment in pivot_pass.render.segments
@@ -463,7 +462,7 @@ def test_session_reference_and_values_survive_five_thirty_sixty_five_daily_and_w
             if timeframe == Timeframe.MIN30:
                 previous = _indicator_values(plots, 3)[:, -1]
                 older = _bar(_et(_FRIDAY - 8 * _DAY, 11), 75)
-                window._apply_history_merge(OHLCVSeries(symbol, timeframe, [older, *bars], hours=series.hours))
+                window._single_pane._apply_history_merge(OHLCVSeries(symbol, timeframe, [older, *bars], hours=series.hours))
                 np.testing.assert_array_equal(_indicator_values(plots, 3)[:, -1], previous)
     assert source.temporary_requests(_et(_FRIDAY - _DAY, 18)) == [
         (Timeframe.MIN5, _et(_FRIDAY - _DAY, 18), now),
@@ -801,20 +800,20 @@ def test_cancelled_chart_load_stops_temporary_daily_five_minute_fetch(
     )
     monkeypatch.setattr(_FixedDateTime, "frozen", now)
 
-    window._state.symbol = "XBI"
-    window._state.timeframe = Timeframe.DAILY
-    window._load()
+    window._single_pane._state.symbol = "XBI"
+    window._single_pane._state.timeframe = Timeframe.DAILY
+    window._single_pane._load()
     qtbot.waitUntil(first_page_sent.is_set, timeout=10_000)
     first_task = next(iter(window._chart_load_tasks.values()))
     namespace = first_task.request.cache_namespace
 
     # Switching symbols cancels the in-flight XBI chart load while page 1 is in flight.
-    window._state.symbol = "QQQ"
-    window._load()
+    window._single_pane._state.symbol = "QQQ"
+    window._single_pane._load()
     release_first_page.set()
 
     shown = _settled(qtbot, window)
-    assert window._current_series is not None and window._current_series.symbol == "QQQ"
+    assert window._single_pane._current_series is not None and window._single_pane._current_series.symbol == "QQQ"
     assert shown[-1].timestamp.date() == day
     assert len(five_minute_pages) == 1
     assert seen_priority == [(False, first_task.cancellation_event)]

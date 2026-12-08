@@ -25,7 +25,9 @@ def test_settings_button_is_aligned_with_timeframe_buttons(qtbot: Any) -> None:
     )
 
     assert settings is not None
-    assert abs(settings.geometry().center().y() - daily.geometry().center().y()) <= 1
+    settings_center = settings.mapTo(symbol_bar, settings.rect().center())
+    daily_center = daily.mapTo(symbol_bar, daily.rect().center())
+    assert abs(settings_center.y() - daily_center.y()) <= 1
     qtbot.mouseClick(settings, Qt.MouseButton.LeftButton)
     assert opened == [True]
 

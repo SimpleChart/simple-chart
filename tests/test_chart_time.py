@@ -178,7 +178,7 @@ def _set_chart_time_via_dialog(
 
 
 def _visible_bottom_axis(window: MainWindow) -> TimeAxisItem:
-    bottom = window._chart._volume_panel.ax.getAxis("bottom")
+    bottom = window._single_pane._chart._volume_panel.ax.getAxis("bottom")
     assert isinstance(bottom, TimeAxisItem)
     return bottom
 
@@ -187,7 +187,7 @@ def _first_bar_labels(window: MainWindow) -> tuple[str, str]:
     bottom = _visible_bottom_axis(window)
     bottom.tickValues(0.0, 5.0, 400.0)
     tick = bottom.tickStrings([0.0], 1.0, 1.0)[0]
-    crosshair = window._chart._price_panel.ax.crosshair
+    crosshair = window._single_pane._chart._price_panel.ax.crosshair
     crosshair_text = crosshair.xtext.toPlainText().strip()
     return tick, crosshair_text
 
@@ -215,11 +215,11 @@ def test_chart_time_dialog_and_symbol_switching_through_main_window(
     monkeypatch.setattr(_FixedDateTime, "frozen", _JULY_NOW)
 
     with _local_timezone("America/Chicago"):
-        window._state.timeframe = Timeframe.MIN15
+        window._single_pane._state.timeframe = Timeframe.MIN15
         window._on_symbol_changed("SPY")
         _settled(qtbot, window)
 
-        crosshair = window._chart._price_panel.ax.crosshair
+        crosshair = window._single_pane._chart._price_panel.ax.crosshair
         crosshair.update(QPointF(0.0, 100.5), show_hline=True)
         assert _first_bar_labels(window) == ("08:30", "2026-07-15 08:30")
 
@@ -263,9 +263,9 @@ def test_chart_time_dialog_and_symbol_switching_through_main_window(
     reopened = _window(qtbot, db_path, monkeypatch, _JulyIntradayProvider())
     monkeypatch.setattr(_FixedDateTime, "frozen", _JULY_NOW)
     with _local_timezone("America/Chicago"):
-        reopened._state.timeframe = Timeframe.MIN15
+        reopened._single_pane._state.timeframe = Timeframe.MIN15
         reopened._on_symbol_changed("SPY")
         _settled(qtbot, reopened)
-        reopened._chart._price_panel.ax.crosshair.update(QPointF(0.0, 100.5), show_hline=True)
+        reopened._single_pane._chart._price_panel.ax.crosshair.update(QPointF(0.0, 100.5), show_hline=True)
         assert _first_bar_labels(reopened) == ("09:30", "2026-07-15 09:30")
 

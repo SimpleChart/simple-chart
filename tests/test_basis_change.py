@@ -22,6 +22,7 @@ import app.controller as controller_module
 import app.extension_runtime as extension_runtime_module
 import app.provider_session as provider_session_module
 from app.chart_load_state import ChartLoadRequest
+from app.chart_pane import ChartPane
 from app.controller import MainWindow
 from chart.window import ChartWidget
 from app.application_settings import ApplicationSettingsDialog
@@ -465,23 +466,25 @@ def _window(
         "show_warning",
         lambda _parent, title, message: pytest.fail(f"{title}: {message}"),
     )
-    production_load = MainWindow._load
-    monkeypatch.setattr(MainWindow, "_load", lambda window, **_kwargs: None)
+    production_load = ChartPane._load
+    production_earnings = MainWindow._select_earnings_symbol
+    monkeypatch.setattr(ChartPane, "_load", lambda window, **_kwargs: None)
     monkeypatch.setattr(MainWindow, "_refresh_watchlist_snapshots", lambda window: None)
     monkeypatch.setattr(MainWindow, "_refresh_level1", lambda window: None)
+    monkeypatch.setattr(MainWindow, "_select_earnings_symbol", lambda window, _symbol: None)
     # Older history loads on its own when a short test chart's view is near
     # its oldest bar; tests/test_older_history.py covers that path.
     monkeypatch.setattr(ChartWidget, "older_history_bars_wanted", lambda _chart: 0)
     window = MainWindow(str(db_path), provider_registry=startup_registry())
     qtbot.addWidget(window)
-    monkeypatch.setattr(MainWindow, "_load", production_load)
+    monkeypatch.setattr(ChartPane, "_load", production_load)
+    monkeypatch.setattr(MainWindow, "_select_earnings_symbol", production_earnings)
     return window
 
 
 def _show(qtbot: Any, window: MainWindow, timeframe: Timeframe) -> list[Bar]:
-    window._state.symbol = _SYMBOL
-    window._state.timeframe = timeframe
-    window._load()
+    window._single_pane._state.timeframe = timeframe
+    window._on_symbol_changed(_SYMBOL)
     return _settled(qtbot, window)
 
 
@@ -489,16 +492,16 @@ def _settled(qtbot: Any, window: MainWindow) -> list[Bar]:
     """The displayed bars once no chart load is pending or running."""
 
     def idle() -> bool:
-        request = window._load_state.current_request
+        request = window._single_pane._load_state.current_request
         return (
             request is not None
-            and window._load_state.is_terminal(request)
-            and window._load_state.pending_request is None
+            and window._single_pane._load_state.is_terminal(request)
+            and window._single_pane._load_state.pending_request is None
             and not window._chart_load_tasks
         )
 
     qtbot.waitUntil(idle, timeout=30_000)
-    series = window._current_series
+    series = window._single_pane._current_series
     assert series is not None
     return series.bars
 
@@ -1325,7 +1328,7 @@ def test_a_resolve_during_the_open_question_does_not_ask_again(
     ) -> tuple[BasisChangeChoice, bool] | None:
         messages.append(message)
         if len(messages) == 1:
-            window._resolve_basis_changes(window._route_for_symbol(_SYMBOL), _SYMBOL)
+            window._single_pane._resolve_basis_changes(window._route_for_symbol(_SYMBOL), _SYMBOL)
         return (BasisChangeChoice.RESCALE, False)
 
     monkeypatch.setattr(controller_module, "ask_basis_change_choice", ask)

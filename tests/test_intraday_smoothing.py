@@ -128,16 +128,16 @@ def test_main_window_smoothing_reaches_daily_value_at_current_early_close(
     early_close = date(2026, 11, 27)
     monkeypatch.setattr(_FixedDateTime, "frozen", _at(early_close, 13))
     monkeypatch.setattr(_period, "datetime", _FixedDateTime)
-    window._state.extensions = [ChartExtensionState("sma", {"days": 2, "smooth_intraday": True})]
-    window._state.symbol = _SYMBOL
-    window._state.timeframe = Timeframe.MIN15
+    window._single_pane._state.extensions = [ChartExtensionState("sma", {"days": 2, "smooth_intraday": True})]
+    window._single_pane._state.symbol = _SYMBOL
+    window._single_pane._state.timeframe = Timeframe.MIN15
     daily = [_daily(date(2026, 11, 24), 10), _daily(date(2026, 11, 25), 14)]
     window._cache.put_bars(_YAHOO, _SYMBOL, Timeframe.DAILY, daily)
     series = OHLCVSeries(_SYMBOL, Timeframe.MIN15, [
         _price_bar(_at(early_close), 22), _price_bar(_at(early_close, 12, 45), 32),
     ])
     plots = _capture_plots(window, monkeypatch)
-    window._render(series)
+    window._single_pane._render(series)
 
     first, last = plots["sma_2"]
     assert first == pytest.approx(12 + 6 * 15 / 210)
@@ -152,20 +152,20 @@ def test_main_window_configures_smoothing_on_the_existing_sma_line(
 ) -> None:
     window = _window(qtbot, tmp_path / "chart.db", monkeypatch, _AdjustedSource(None))
     sma = ChartExtensionState("sma", {"days": 50, "color": "#123456", "smooth_intraday": False})
-    window._state.extensions = [sma]
-    window._state.symbol = _SYMBOL
-    window._state.timeframe = Timeframe.MIN30
+    window._single_pane._state.extensions = [sma]
+    window._single_pane._state.symbol = _SYMBOL
+    window._single_pane._state.timeframe = Timeframe.MIN30
     daily = [_daily(_FULL_DAY - timedelta(days=i), 10) for i in range(50, 0, -1)]
     window._cache.put_bars(_YAHOO, _SYMBOL, Timeframe.DAILY, daily)
     series = OHLCVSeries(_SYMBOL, Timeframe.MIN30, [
         _price_bar(_at(_FULL_DAY), 30), _price_bar(_at(_FULL_DAY, 15, 30), 20),
     ])
-    window._load_state.replace_displayed_series(series)
+    window._single_pane._load_state.replace_displayed_series(series)
     plotted = _capture_plots(window, monkeypatch)
-    window._render(series)
+    window._single_pane._render(series)
 
-    labels = window._chart.legend._labels
-    pm = window._chart.plot_manager
+    labels = window._single_pane._chart.legend._labels
+    pm = window._single_pane._chart.plot_manager
     regular_plot = pm._drawn["sma_50"][SeriesRender].item
     regular_label = labels["sma_50"]
     assert list(labels) == ["sma_50"] and regular_label.text() == "Daily SMA 50"
@@ -192,7 +192,7 @@ def test_main_window_configures_smoothing_on_the_existing_sma_line(
     monkeypatch.setattr(QMenu, "exec", select_action)
     monkeypatch.setattr(ExtensionConfigDialog, "exec", edit_config)
     qtbot.mouseClick(regular_label, Qt.MouseButton.RightButton)
-    assert window._state.extensions == [sma]
+    assert window._single_pane._state.extensions == [sma]
     assert sma.params["days"] == 50 and sma.params["smooth_intraday"] is True
     assert sma.params["color"] == "#123456"
     assert labels == {"sma_50": regular_label} and regular_label.text() == "Daily SMA 50"

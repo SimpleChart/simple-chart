@@ -8,6 +8,7 @@ import pytest
 from pytestqt.qtbot import QtBot
 
 import app.controller as controller_module
+from app.chart_pane import ChartPane
 from app.controller import MainWindow
 from app.extension_presenter import ExtensionPresenter
 from app.extension_runtime import ChartExtensionRenderPass
@@ -40,21 +41,22 @@ def test_main_window_renders_hollow_red_candle(
     provider_registry: ProviderRegistry,
     isolated_credentials: None,
 ) -> None:
-    def skip_startup_request(_window: MainWindow) -> None:
+    def skip_startup_request(_target: object, *args: object, **kwargs: object) -> None:
         pass
 
-    monkeypatch.setattr(MainWindow, "_load", skip_startup_request)
+    monkeypatch.setattr(ChartPane, "_load", skip_startup_request)
     monkeypatch.setattr(MainWindow, "_refresh_watchlist_snapshots", skip_startup_request)
+    monkeypatch.setattr(MainWindow, "_refresh_level1", skip_startup_request)
     window = MainWindow(str(tmp_path / "test.db"), provider_registry=provider_registry)
     qtbot.addWidget(window)
 
-    window._render(OHLCVSeries("TSLA", Timeframe.DAILY, [
+    window._single_pane._render(OHLCVSeries("TSLA", Timeframe.DAILY, [
         Bar(datetime(2026, 11, 24, tzinfo=timezone.utc), 380.0, 386.0, 378.0, 384.96, 1_000),
         Bar(datetime(2026, 11, 25, tzinfo=timezone.utc), 370.51, 382.0, 369.0, 380.20, 1_000),
         Bar(datetime(2026, 11, 27, tzinfo=timezone.utc), 386.0, 388.0, 381.0, 383.0, 1_000),
     ]))
 
-    manager = window._chart.plot_manager
+    manager = window._single_pane._chart.plot_manager
     item = manager._candle_plot
     assert isinstance(item, CandlestickItem)
     assert item.candle_group(1) == "weak_bear"
@@ -183,7 +185,7 @@ def render_window(
     provider_registry: ProviderRegistry,
     isolated_credentials: None,
 ) -> MainWindow:
-    def skip_request(_window: MainWindow) -> None:
+    def skip_request(_target: object, *args: object, **kwargs: object) -> None:
         pass
 
     def skip_earnings(_window: MainWindow, _symbol: str) -> None:
@@ -193,16 +195,16 @@ def render_window(
     monkeypatch.setattr(MainWindow, "_refresh_level1", skip_request)
     monkeypatch.setattr(MainWindow, "_select_earnings_symbol", skip_earnings)
     with monkeypatch.context() as startup:
-        startup.setattr(MainWindow, "_load", skip_request)
+        startup.setattr(ChartPane, "_load", skip_request)
         window = MainWindow(str(tmp_path / "render.db"), provider_registry=provider_registry)
     qtbot.addWidget(window)
     series = OHLCVSeries("SPY", Timeframe.DAILY, [
         Bar(datetime(2026, 11, 24, tzinfo=timezone.utc), 100.0, 102.0, 98.0, 101.0, 1_000),
         Bar(datetime(2026, 11, 25, tzinfo=timezone.utc), 101.0, 103.0, 99.0, 102.0, 1_000),
     ])
-    window._state.extensions.clear()
-    window._load_state.replace_displayed_series(series)
-    window._render(series)
+    window._single_pane._state.extensions.clear()
+    window._single_pane._load_state.replace_displayed_series(series)
+    window._single_pane._render(series)
     return window
 
 
@@ -217,7 +219,7 @@ def _render_pass(
 def test_stale_render_drops_tag_and_marker_and_keeps_the_shared_line(
     render_window: MainWindow,
 ) -> None:
-    pm = render_window._chart.plot_manager
+    pm = render_window._single_pane._chart.plot_manager
     ax = pm._price_panel.ax
     line = SeriesRender("shared", np.array([101.0, 102.0]), "Line", "#ff0000", 1.0)
     marker = MarkerRender("shared", 1.0, 102.0, "M", "#ff0000")
@@ -226,7 +228,7 @@ def test_stale_render_drops_tag_and_marker_and_keeps_the_shared_line(
         ChartExtensionRender(series=[line], axis_price_labels=[tag], markers=[marker]),
         "shared", "shared",
     )
-    render_window._extensions.draw_extension_render(full)
+    render_window._single_pane._extensions.draw_extension_render(full)
     drawn = pm._drawn["shared"]
     line_item = drawn[SeriesRender].item
     marker_item = drawn[MarkerRender].item
@@ -235,34 +237,34 @@ def test_stale_render_drops_tag_and_marker_and_keeps_the_shared_line(
     assert line_item in ax.items and marker_item in ax.items and tag_item.scene() is scene
 
     remaining = _render_pass(ChartExtensionRender(series=[line]), "shared")
-    render_window._extensions.draw_extension_render(remaining)
-    render_window._extensions.remove_stale_renders([remaining])
+    render_window._single_pane._extensions.draw_extension_render(remaining)
+    render_window._single_pane._extensions.remove_stale_renders([remaining])
 
     assert line_item in ax.items
     assert marker_item not in ax.items and marker_item.scene() is None
     assert tag_item.scene() is None
     assert pm.active_series_keys() == ["shared"]
-    assert "shared" in render_window._chart.legend._labels
+    assert "shared" in render_window._single_pane._chart.legend._labels
 
     markers_only = _render_pass(ChartExtensionRender(markers=[marker]))
-    render_window._extensions.draw_extension_render(markers_only)
+    render_window._single_pane._extensions.draw_extension_render(markers_only)
     new_marker = drawn[MarkerRender].item
     assert new_marker in ax.items
-    render_window._extensions.remove_stale_renders([markers_only])
+    render_window._single_pane._extensions.remove_stale_renders([markers_only])
 
     assert line_item not in ax.items and line_item.scene() is None
     assert new_marker in ax.items and new_marker.scene() is scene
-    assert "shared" not in render_window._chart.legend._labels
+    assert "shared" not in render_window._single_pane._chart.legend._labels
 
 
 def test_hide_and_show_keep_the_drawn_handles(render_window: MainWindow) -> None:
-    pm = render_window._chart.plot_manager
+    pm = render_window._single_pane._chart.plot_manager
     ax = pm._price_panel.ax
     render = ChartExtensionRender(
         series=[SeriesRender("shared", np.array([101.0, 102.0]), "Line", "#ff0000", 1.0)],
         markers=[MarkerRender("shared", 1.0, 102.0, "M", "#ff0000")],
     )
-    render_window._extensions.draw_extension_render(_render_pass(render, "shared"))
+    render_window._single_pane._extensions.draw_extension_render(_render_pass(render, "shared"))
     line = pm._drawn["shared"][SeriesRender].item
     marker = pm._drawn["shared"][MarkerRender].item
     pm.set_visible("shared", False)
@@ -271,7 +273,7 @@ def test_hide_and_show_keep_the_drawn_handles(render_window: MainWindow) -> None
 
     pm.set_visible("shared", True)
     assert line.isVisible() and marker.isVisible()
-    render_window._extensions.draw_extension_render(_render_pass(render, "shared"))
+    render_window._single_pane._extensions.draw_extension_render(_render_pass(render, "shared"))
     assert pm._drawn["shared"][SeriesRender].item is line
     assert pm._drawn["shared"][MarkerRender].item is marker
     assert line.isVisible() and marker.isVisible()
@@ -280,14 +282,14 @@ def test_hide_and_show_keep_the_drawn_handles(render_window: MainWindow) -> None
 def test_preview_staleness_and_cancel_remove_items_from_the_scene(
     render_window: MainWindow,
 ) -> None:
-    pm = render_window._chart.plot_manager
+    pm = render_window._single_pane._chart.plot_manager
     ax = pm._price_panel.ax
     line = VerticalLineRender("old", 0.0, "Line", "#ff0000", 1.0)
     marker = MarkerRender("old", 0.0, 101.0, "M", "#ff0000")
     next_line = PolylineRender("new", ((0.0, 100.0), (1.0, 102.0)), "Path", "#ff0000", 1.0)
-    render_window._extensions.drawing_session = DrawingSession("vertical_line", "preview", {}, {})
+    render_window._single_pane._extensions.drawing_session = DrawingSession("vertical_line", "preview", {}, {})
     before = list(ax.items)
-    render_window._extensions.draw_preview_render(
+    render_window._single_pane._extensions.draw_preview_render(
         _render_pass(ChartExtensionRender(vertical_lines=[line], markers=[marker])),
     )
     old_items = [item for item in ax.items if item not in before]
@@ -295,25 +297,25 @@ def test_preview_staleness_and_cancel_remove_items_from_the_scene(
     assert all(item.scene() is ax.scene() for item in old_items)
     marker_item = pm._drawn["old"][MarkerRender].item
 
-    render_window._extensions.draw_preview_render(_render_pass(ChartExtensionRender(vertical_lines=[line])))
+    render_window._single_pane._extensions.draw_preview_render(_render_pass(ChartExtensionRender(vertical_lines=[line])))
     assert marker_item not in ax.items and marker_item.scene() is None
     old_items = [item for item in ax.items if item not in before]
     assert len(old_items) == 1
-    render_window._extensions.draw_preview_render(_render_pass(ChartExtensionRender(polylines=[next_line])))
+    render_window._single_pane._extensions.draw_preview_render(_render_pass(ChartExtensionRender(polylines=[next_line])))
     assert all(item not in ax.items and item.scene() is None for item in old_items)
     remaining = [item for item in ax.items if item not in before]
     assert len(remaining) == 1
 
-    render_window._extensions.on_cancel_shortcut()
-    assert render_window._extensions.drawing_session is None
+    render_window._single_pane._extensions.on_cancel_shortcut()
+    assert render_window._single_pane._extensions.drawing_session is None
     assert remaining[0].scene() is None
     assert ax.items == before
 
 
 def test_symbol_change_clears_all_drawn_items(render_window: MainWindow) -> None:
-    pm = render_window._chart.plot_manager
+    pm = render_window._single_pane._chart.plot_manager
     ax = pm._price_panel.ax
-    render_window._extensions.draw_extension_render(_render_pass(
+    render_window._single_pane._extensions.draw_extension_render(_render_pass(
         ChartExtensionRender(
             series=[SeriesRender("series", np.array([101.0, 102.0]), "Line", "#ff0000", 1.0)],
             segments=[HorizontalSegmentRender("segment", 0.0, 1.0, 101.0, "Segment", "#ff0000", 1.0)],
@@ -327,7 +329,7 @@ def test_symbol_change_clears_all_drawn_items(render_window: MainWindow) -> None
         ),
         "series", "segment", "vertical", "horizontal", "path", "horizontal", target="panel",
     ))
-    panel_ax = render_window._chart.ensure_extension_panel("panel").ax
+    panel_ax = render_window._single_pane._chart.ensure_extension_panel("panel").ax
     assert pm.active_series_keys() == ["series", "segment", "vertical", "horizontal", "path", "horizontal"]
     assert pm.active_marker_keys() == ["series"]
     price_items: list[Any] = [pm._candle_plot, pm._last_price_line]
@@ -346,7 +348,7 @@ def test_symbol_change_clears_all_drawn_items(render_window: MainWindow) -> None
     assert last_price_tag is not None
 
     render_window._on_symbol_changed("QQQ")
-    render_window._chart_load_timer.stop()
+    render_window._single_pane._chart_load_timer.stop()
 
     assert pm.active_series_keys() == [] and pm.active_marker_keys() == []
     assert [item for item in price_items if item in ax.items or item.scene() is not None] == []
@@ -356,7 +358,7 @@ def test_symbol_change_clears_all_drawn_items(render_window: MainWindow) -> None
     assert cast(Any, last_price_tag.text_item).scene() is None
     assert pm._candle_plot is None and pm._volume_plot is None
     assert pm._last_price_line is None and pm._last_price_label is None
-    assert render_window._chart.legend._labels == {}
+    assert render_window._single_pane._chart.legend._labels == {}
 
 
 class _SizedSymbolProvider(DataProvider):
@@ -413,12 +415,12 @@ def test_symbol_switch_from_long_to_short_with_rsi_panel_resets_view_and_bar_cou
     window = _window(qtbot, tmp_path / "switch.db", monkeypatch, provider)
     monkeypatch.setattr(controller_module, "INITIAL_EXTENSIONS", [("rsi", {})])
 
-    window._state.timeframe = Timeframe.MIN5
+    window._single_pane._state.timeframe = Timeframe.MIN5
     window._on_symbol_changed("LONG")
     long_bars = _settled(qtbot, window)
     assert len(long_bars) == 3000
 
-    rsi_slots = [slot for slot in window._chart._extension_slots if slot.name == "rsi"]
+    rsi_slots = [slot for slot in window._single_pane._chart._extension_slots if slot.name == "rsi"]
     assert len(rsi_slots) == 1
     assert rsi_slots[0].panel.ax.vb.bar_count == 3000
 
@@ -426,13 +428,13 @@ def test_symbol_switch_from_long_to_short_with_rsi_panel_resets_view_and_bar_cou
     short_bars = _settled(qtbot, window)
     assert len(short_bars) == 500
 
-    rsi_slots = [slot for slot in window._chart._extension_slots if slot.name == "rsi"]
+    rsi_slots = [slot for slot in window._single_pane._chart._extension_slots if slot.name == "rsi"]
     assert len(rsi_slots) == 1
     rsi_ax = rsi_slots[0].panel.ax
     assert rsi_ax.isVisible()
     assert rsi_ax.vb.bar_count == len(short_bars)
 
-    price_rect = window._chart.plot_manager.price_viewbox().viewRect()
+    price_rect = window._single_pane._chart.plot_manager.price_viewbox().viewRect()
     assert price_rect.left() < len(short_bars)
     assert price_rect.right() > 0.0
     assert price_rect.right() <= len(short_bars) + 10.0
@@ -473,22 +475,22 @@ def test_main_window_switching_from_long_series_to_short_series_refits_viewport(
         ],
     )
 
-    render_window._state.symbol = long_series.symbol
-    render_window._state.timeframe = long_series.timeframe
-    render_window._load_state.replace_displayed_series(long_series)
-    render_window._draw_initial_series(
+    render_window._single_pane._state.symbol = long_series.symbol
+    render_window._single_pane._state.timeframe = long_series.timeframe
+    render_window._single_pane._load_state.replace_displayed_series(long_series)
+    render_window._single_pane._draw_initial_series(
         long_series, history_complete=True, source_status="connected",
     )
 
-    vb = render_window._chart.plot_manager.price_viewbox()
+    vb = render_window._single_pane._chart.plot_manager.price_viewbox()
     long_rect = vb.viewRect()
     assert float(long_rect.top()) > 6_000.0
 
-    render_window._chart.clear_all()
-    render_window._state.symbol = short_series.symbol
-    render_window._state.timeframe = short_series.timeframe
-    render_window._load_state.replace_displayed_series(short_series)
-    render_window._draw_initial_series(
+    render_window._single_pane._chart.clear_all()
+    render_window._single_pane._state.symbol = short_series.symbol
+    render_window._single_pane._state.timeframe = short_series.timeframe
+    render_window._single_pane._load_state.replace_displayed_series(short_series)
+    render_window._single_pane._draw_initial_series(
         short_series, history_complete=True, source_status="connected",
     )
 

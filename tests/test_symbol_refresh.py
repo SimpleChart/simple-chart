@@ -41,6 +41,7 @@ import app.provider_session as provider_session_module
 import app.quotes as quotes_module
 import app.symbol_details as symbol_details_module
 from app.application_settings import ApplicationSettingsDialog
+from app.chart_pane import ChartPane
 from app.controller import MainWindow
 from app.watchlist import SymbolListWidget
 from chart.window import ChartWidget
@@ -557,34 +558,36 @@ def _window(
         "show_warning",
         lambda _parent, title, message: warnings.append(f"{title}: {message}"),
     )
-    production_load = MainWindow._load
-    monkeypatch.setattr(MainWindow, "_load", lambda window, **_kwargs: None)
+    production_load = ChartPane._load
+    production_earnings = MainWindow._select_earnings_symbol
+    monkeypatch.setattr(ChartPane, "_load", lambda window, **_kwargs: None)
     monkeypatch.setattr(MainWindow, "_refresh_watchlist_snapshots", lambda window: None)
     monkeypatch.setattr(MainWindow, "_refresh_level1", lambda window: None)
+    monkeypatch.setattr(MainWindow, "_select_earnings_symbol", lambda window, _symbol: None)
     # Older history loads on its own when a short test chart's view is near
     # its oldest bar; tests/test_older_history.py covers that path.
     monkeypatch.setattr(ChartWidget, "older_history_bars_wanted", lambda _chart: 0)
     window = MainWindow(str(db_path), provider_registry=provider_registry)
     qtbot.addWidget(window)
-    monkeypatch.setattr(MainWindow, "_load", production_load)
+    monkeypatch.setattr(ChartPane, "_load", production_load)
+    monkeypatch.setattr(MainWindow, "_select_earnings_symbol", production_earnings)
     return window, warnings
 
 
 def _wait_terminal(qtbot: Any, window: MainWindow) -> None:
-    request = window._load_state.current_request
+    request = window._single_pane._load_state.current_request
     assert request is not None
     qtbot.waitUntil(
-        lambda: window._load_state.is_terminal(request)
-        and window._load_state.pending_request is None
+        lambda: window._single_pane._load_state.is_terminal(request)
+        and window._single_pane._load_state.pending_request is None
         and not window._chart_load_tasks,
         timeout=30_000,
     )
 
 
 def _show(qtbot: Any, window: MainWindow, timeframe: Timeframe) -> None:
-    window._state.symbol = _SYMBOL
-    window._state.timeframe = timeframe
-    window._load()
+    window._single_pane._state.timeframe = timeframe
+    window._on_symbol_changed(_SYMBOL)
     _wait_terminal(qtbot, window)
 
 
@@ -600,9 +603,9 @@ def _refresh(
 
 
 def _refresh_and_reload(qtbot: Any, window: MainWindow) -> None:
-    before = window._load_state.current_request
+    before = window._single_pane._load_state.current_request
     _refresh(window)
-    assert window._load_state.current_request is not before
+    assert window._single_pane._load_state.current_request is not before
     _wait_terminal(qtbot, window)
 
 
@@ -653,7 +656,7 @@ def test_rewind_boundaries_are_the_history_starts_and_remove_all_coverage(
     _show(qtbot, window, Timeframe.MIN39)
     rewinds = _record_rewinds(window, monkeypatch)
     coverage_at_refill: list[dict[Timeframe, tuple[int, int] | None]] = []
-    production_start = window._start_chart_load
+    production_start = window._single_pane._start_chart_load
 
     def start(request: Any) -> None:
         coverage_at_refill.append(
@@ -661,7 +664,7 @@ def test_rewind_boundaries_are_the_history_starts_and_remove_all_coverage(
         )
         production_start(request)
 
-    monkeypatch.setattr(window, "_start_chart_load", start)
+    monkeypatch.setattr(window._single_pane, "_start_chart_load", start)
 
     _refresh_and_reload(qtbot, window)
 
@@ -691,7 +694,7 @@ def test_rewind_boundaries_are_the_history_starts_and_remove_all_coverage(
     # Every rewound timeframe's coverage, native and synthesized, is gone
     # before the refill starts.
     assert coverage_at_refill == [{timeframe: None for timeframe in Timeframe}]
-    request = window._load_state.current_request
+    request = window._single_pane._load_state.current_request
     assert request is not None and request.history_start == _HISTORY_START
 
 
@@ -741,14 +744,14 @@ def test_refill_keeps_one_complete_bar_per_period(
     _refresh_and_reload(qtbot, window)
 
     assert warnings == []
-    assert window._load_state.displayed_history_complete
+    assert window._single_pane._load_state.displayed_history_complete
     _assert_whole_cache_synthesized(db_path, base, target)
     # Coverage describes only what the refill fetched and materialized.
     assert _coverage(db_path, base) == (_ms(_BOUNDARY), _ms(_NOW))
     assert _coverage(db_path, target) == (_ms(_BOUNDARY), _ms(_NOW))
     _assert_truthful_coverage(db_path, base, target)
     assert _covers(provider.calls, base, _BOUNDARY, _NOW)
-    displayed = window._current_series
+    displayed = window._single_pane._current_series
     assert displayed is not None
     assert _rows(displayed.bars) == [
         row
@@ -799,8 +802,8 @@ def test_refill_that_fails_partway_leaves_a_gap_the_next_load_fills(
     # describes only bars that are present: the recent window for the
     # target, the committed run of pages for the base.
     assert failed and warnings == []
-    assert window._history_status_message is not None
-    assert window._history_status_message == (
+    assert window._single_pane._history_status_message is not None
+    assert window._single_pane._history_status_message == (
         f"Older history could not be loaded: Loading XBI {target.value} history "
         "failed. Details were logged. It will be retried on the next load."
     )
@@ -825,7 +828,7 @@ def test_refill_that_fails_partway_leaves_a_gap_the_next_load_fills(
 
     assert warnings == []
     assert _covers(provider.calls, base, _BOUNDARY, gap_end)
-    assert window._load_state.displayed_history_complete
+    assert window._single_pane._load_state.displayed_history_complete
     _assert_whole_cache_synthesized(db_path, base, target)
     assert _coverage(db_path, target) == (_ms(_BOUNDARY), _ms(_NOW))
     _assert_truthful_coverage(db_path, base, target)
@@ -894,8 +897,8 @@ def test_refresh_with_absent_or_stale_target_coverage_keeps_one_bar_per_period(
     kept = [row for row in _cached_rows(db_path, target) if row[0] < _BOUNDARY]
     provider = _SourceProvider(Timeframe.MIN5, paged)
     window, warnings = _window(provider_registry, qtbot, db_path, monkeypatch, provider)
-    window._state.symbol = _SYMBOL
-    window._state.timeframe = target
+    window._single_pane._state.symbol = _SYMBOL
+    window._single_pane._state.timeframe = target
     rebuilt = [
         row
         for row in _expected_synthesized(Timeframe.MIN5, target)
@@ -987,15 +990,15 @@ def test_paged_refill_renders_the_recent_window_before_older_history(
 
     provider.before_fetch = hold_older_history
     _refresh(window)
-    request = window._load_state.current_request
+    request = window._single_pane._load_state.current_request
     assert request is not None
 
-    qtbot.waitUntil(lambda: window._load_state.is_partial_request(request), timeout=20_000)
+    qtbot.waitUntil(lambda: window._single_pane._load_state.is_partial_request(request), timeout=20_000)
 
-    displayed = window._current_series
+    displayed = window._single_pane._current_series
     assert displayed is not None and displayed.bars
     assert displayed.bars[0].timestamp >= recent_start
-    assert not window._load_state.displayed_history_complete
+    assert not window._single_pane._load_state.displayed_history_complete
     qtbot.waitUntil(lambda: bool(held), timeout=10_000)
     assert returned == []
     # During the recent-first phase coverage claims the recent window only.
@@ -1008,8 +1011,8 @@ def test_paged_refill_renders_the_recent_window_before_older_history(
     _wait_terminal(qtbot, window)
 
     assert warnings == []
-    assert window._load_state.displayed_history_complete
-    full = window._current_series
+    assert window._single_pane._load_state.displayed_history_complete
+    full = window._single_pane._current_series
     assert full is not None and full.bars[0].timestamp == _HISTORY_START
     assert _coverage(db_path, Timeframe.MIN5) == (_ms(_BOUNDARY), _ms(_NOW))
     _assert_truthful_coverage(db_path, Timeframe.MIN5, Timeframe.MIN39)
@@ -1086,7 +1089,7 @@ def test_refresh_of_data_not_on_screen_rewinds_without_reloading(
     provider = _SourceProvider(Timeframe.MIN5, paged=True)
     window, warnings = _window(provider_registry, qtbot, db_path, monkeypatch, provider, active)
     _show(qtbot, window, Timeframe.MIN5)
-    shown = window._load_state.current_request
+    shown = window._single_pane._load_state.current_request
     on_screen_namespace = window._route_for_symbol(_SYMBOL).cache_namespace
     on_screen_before = _cached_rows(db_path, Timeframe.MIN5, on_screen_namespace)
     provider.calls.clear()
@@ -1097,8 +1100,8 @@ def test_refresh_of_data_not_on_screen_rewinds_without_reloading(
     qtbot.wait(controller_module._CHART_LOAD_DEBOUNCE_MS * 3)
 
     assert warnings == []
-    assert window._load_state.current_request is shown
-    assert window._load_state.pending_request is None and not window._chart_load_tasks
+    assert window._single_pane._load_state.current_request is shown
+    assert window._single_pane._load_state.pending_request is None and not window._chart_load_tasks
     assert provider.calls == []
     assert not [
         row
@@ -1128,7 +1131,7 @@ def _instrument_rewind_and_starts(
     rewinds: list[str] = []
     starts: list[tuple[str, bool]] = []
     production_rewind = window._cache.rewind_symbol_history
-    production_start = window._start_chart_load
+    production_start = window._single_pane._start_chart_load
 
     def rewind(*args: Any, **kwargs: Any) -> None:
         running = [
@@ -1144,7 +1147,7 @@ def _instrument_rewind_and_starts(
         production_start(request)
 
     monkeypatch.setattr(window._cache, "rewind_symbol_history", rewind)
-    monkeypatch.setattr(window, "_start_chart_load", start)
+    monkeypatch.setattr(window._single_pane, "_start_chart_load", start)
     return rewinds, starts
 
 
@@ -1184,20 +1187,20 @@ def test_running_load_drains_before_rewind_and_pending_load_waits(
     rewinds, starts = _instrument_rewind_and_starts(window, monkeypatch)
     gate = _Gate()
     _hold_tail_requests(provider, {Timeframe.MIN5: gate})
-    window._state.symbol = _SYMBOL
-    window._state.timeframe = Timeframe.MIN5
-    window._load()
+    window._single_pane._state.symbol = _SYMBOL
+    window._single_pane._state.timeframe = Timeframe.MIN5
+    window._single_pane._load()
     qtbot.waitUntil(gate.entered.is_set, timeout=10_000)
 
     _refresh(window)
     # A load queued during the drain stays pending through its debounce.
-    window._state.timeframe = Timeframe.MIN15
-    window._load()
-    pending = window._load_state.pending_request
+    window._single_pane._state.timeframe = Timeframe.MIN15
+    window._single_pane._load()
+    pending = window._single_pane._load_state.pending_request
     qtbot.wait(controller_module._CHART_LOAD_DEBOUNCE_MS * 3)
 
     assert rewinds == []
-    assert window._load_state.pending_request is pending
+    assert window._single_pane._load_state.pending_request is pending
     assert [task.request.timeframe for task in window._chart_load_tasks.values()] == [
         Timeframe.MIN5,
     ]
@@ -1233,25 +1236,25 @@ def test_pending_load_waits_when_one_of_two_draining_loads_finishes(
     rewinds, starts = _instrument_rewind_and_starts(window, monkeypatch)
     gates = {Timeframe.MIN5: _Gate(), Timeframe.MIN15: _Gate()}
     _hold_tail_requests(provider, gates)
-    window._state.symbol = _SYMBOL
-    window._state.timeframe = Timeframe.MIN5
-    window._load()
+    window._single_pane._state.symbol = _SYMBOL
+    window._single_pane._state.timeframe = Timeframe.MIN5
+    window._single_pane._load()
     qtbot.waitUntil(gates[Timeframe.MIN5].entered.is_set, timeout=10_000)
-    window._state.timeframe = Timeframe.MIN15
-    window._load()
+    window._single_pane._state.timeframe = Timeframe.MIN15
+    window._single_pane._load()
     qtbot.waitUntil(gates[Timeframe.MIN15].entered.is_set, timeout=10_000)
 
     _refresh(window)
-    window._state.timeframe = Timeframe.MIN30
-    window._load()
-    pending = window._load_state.pending_request
+    window._single_pane._state.timeframe = Timeframe.MIN30
+    window._single_pane._load()
+    pending = window._single_pane._load_state.pending_request
     gates[Timeframe.MIN5].release.set()
     qtbot.waitUntil(lambda: len(window._chart_load_tasks) == 1, timeout=10_000)
     qtbot.wait(controller_module._CHART_LOAD_DEBOUNCE_MS * 3)
 
     # The finished thread's dispatch is held by the barrier.
     assert rewinds == []
-    assert window._load_state.pending_request is pending
+    assert window._single_pane._load_state.pending_request is pending
     assert starts == [("5m", False), ("15m", False)]
 
     gates[Timeframe.MIN15].release.set()
@@ -1327,9 +1330,9 @@ def test_confirm_before_cutoff_then_rewind_and_reload_after_it(
     _hold_tail_requests(provider, {Timeframe.MIN5: gate})
     # The refill below serves the source as is.
     provider.extra_bars.clear()
-    window._state.symbol = _SYMBOL
-    window._state.timeframe = timeframe
-    window._load()
+    window._single_pane._state.symbol = _SYMBOL
+    window._single_pane._state.timeframe = timeframe
+    window._single_pane._load()
     qtbot.waitUntil(gate.entered.is_set, timeout=10_000)
     plan = window.plan_symbol_refresh(_YAHOO, _SYMBOL)
     assert plan is not None
@@ -1534,7 +1537,7 @@ def test_cancelled_confirmation_shows_computed_ranges_and_changes_nothing(
     provider = _SourceProvider(Timeframe.MIN5, paged=False, intraday_limit=limit)
     window, warnings = _window(provider_registry, qtbot, db_path, monkeypatch, provider, active)
     _show(qtbot, window, Timeframe.MIN5)
-    shown = window._load_state.current_request
+    shown = window._single_pane._load_state.current_request
     provider.calls.clear()
     before = _all_rows(db_path)
 
@@ -1553,7 +1556,7 @@ def test_cancelled_confirmation_shows_computed_ranges_and_changes_nothing(
     assert [button.isDefault() for button in buttons] == [False, True]
     # No changes nothing and loads nothing.
     assert _all_rows(db_path) == before
-    assert window._load_state.current_request is shown
+    assert window._single_pane._load_state.current_request is shown
     assert provider.calls == []
 
 
@@ -1578,7 +1581,7 @@ def test_confirmed_refresh_runs_while_settings_is_open_and_keeps_corrections(
     provider = _SourceProvider(Timeframe.MIN5, paged=False)
     window, warnings = _window(provider_registry, qtbot, db_path, monkeypatch, provider)
     _show(qtbot, window, Timeframe.MIN5)
-    shown = window._load_state.current_request
+    shown = window._single_pane._load_state.current_request
     corrections_before = _all_rows(db_path)["bar_corrections"]
     rewound_during_settings: list[bool] = []
 
@@ -1589,7 +1592,7 @@ def test_confirmed_refresh_runs_while_settings_is_open_and_keeps_corrections(
     def check_rewound(tab: DataQualityTab) -> None:
         rewound_during_settings.append(
             _coverage(db_path, Timeframe.MIN5) is None
-            and window._load_state.current_request is not shown
+            and window._single_pane._load_state.current_request is not shown
             and _result_rows(tab) == 0
         )
 
@@ -1611,7 +1614,7 @@ def test_confirmed_refresh_runs_while_settings_is_open_and_keeps_corrections(
     assert _cached_rows(db_path, Timeframe.MIN5) == _expected_native(
         Timeframe.MIN5, _SEED_START, _LAST_SESSION,
     )
-    displayed = window._current_series
+    displayed = window._single_pane._current_series
     assert displayed is not None
     corrected = datetime(2026, 9, 1, 11, 0, tzinfo=ET).astimezone(UTC)
     assert [bar.volume for bar in displayed.bars if bar.timestamp == corrected] == [
@@ -1636,9 +1639,9 @@ def test_settings_reopened_before_the_rewind_drops_its_pre_refresh_rows(
     window, warnings = _window(provider_registry, qtbot, db_path, monkeypatch, provider)
     gate = _Gate()
     _hold_tail_requests(provider, {Timeframe.MIN5: gate})
-    window._state.symbol = _SYMBOL
-    window._state.timeframe = Timeframe.MIN5
-    window._load()
+    window._single_pane._state.symbol = _SYMBOL
+    window._single_pane._state.timeframe = Timeframe.MIN5
+    window._single_pane._load()
     qtbot.waitUntil(gate.entered.is_set, timeout=10_000)
     # Confirm the refresh and close Settings while the load drains.
     _settings_refresh(window, monkeypatch, _YAHOO, confirm=True)
@@ -1818,12 +1821,12 @@ def test_status_shows_refreshing_until_the_on_screen_reload_completes(
     release = _hold_older_history(provider)
 
     _click_refresh(tab, monkeypatch)
-    request = window._load_state.current_request
+    request = window._single_pane._load_state.current_request
 
     # No load was running, so the rewind ran at once: no waiting state.
     assert seen == [_REFRESHING]
     assert _banner_state(tab) == "running"
-    qtbot.waitUntil(lambda: window._load_state.is_partial_request(request), timeout=20_000)
+    qtbot.waitUntil(lambda: window._single_pane._load_state.is_partial_request(request), timeout=20_000)
     # The recent window on screen does not end the refresh.
     assert seen == [_REFRESHING]
 
@@ -1847,9 +1850,9 @@ def test_status_waits_for_the_drain_and_a_tab_opened_meanwhile_shows_it(
     window, warnings = _window(provider_registry, qtbot, db_path, monkeypatch, provider)
     gate = _Gate()
     _hold_tail_requests(provider, {Timeframe.MIN5: gate})
-    window._state.symbol = _SYMBOL
-    window._state.timeframe = Timeframe.MIN5
-    window._load()
+    window._single_pane._state.symbol = _SYMBOL
+    window._single_pane._state.timeframe = Timeframe.MIN5
+    window._single_pane._load()
     qtbot.waitUntil(gate.entered.is_set, timeout=10_000)
     tab = _status_tab(qtbot, window)
     seen = _record_status(window, tab)
@@ -1888,7 +1891,7 @@ def test_status_of_a_symbol_not_on_screen_is_refreshed_right_after_the_rewind(
     provider = _SourceProvider(Timeframe.MIN5, paged=True)
     window, warnings = _window(provider_registry, qtbot, db_path, monkeypatch, provider)
     _show(qtbot, window, Timeframe.MIN5)
-    shown = window._load_state.current_request
+    shown = window._single_pane._load_state.current_request
     tab = _status_tab(qtbot, window, _OTHER_SYMBOL)
     on_screen = _status_tab(qtbot, window)
     seen = _record_status(window, tab)
@@ -1898,7 +1901,7 @@ def test_status_of_a_symbol_not_on_screen_is_refreshed_right_after_the_rewind(
     assert warnings == []
     assert seen == [_refreshed_off_screen(_OTHER_SYMBOL)]
     assert _banner_state(tab) == "done"
-    assert window._load_state.current_request is shown
+    assert window._single_pane._load_state.current_request is shown
     # Another symbol's refresh leaves this tab's status alone.
     assert _status(on_screen) == ("", True)
 
@@ -1964,12 +1967,12 @@ def test_status_of_a_superseded_reload_says_it_downloads_when_opened(
     seen = _record_status(window, tab)
     release = _hold_older_history(provider)
     _click_refresh(tab, monkeypatch)
-    request = window._load_state.current_request
-    qtbot.waitUntil(lambda: window._load_state.is_partial_request(request), timeout=20_000)
+    request = window._single_pane._load_state.current_request
+    qtbot.waitUntil(lambda: window._single_pane._load_state.is_partial_request(request), timeout=20_000)
 
     # The user switches timeframe before the reload completes.
-    window._state.timeframe = Timeframe.MIN15
-    window._load()
+    window._single_pane._state.timeframe = Timeframe.MIN15
+    window._single_pane._load()
 
     assert seen == [_REFRESHING, _refreshed_off_screen()]
     release.set()
@@ -2003,9 +2006,9 @@ def test_shutdown_leaves_no_refresh_running(
     release = threading.Event()
     if stage == "during-drain":
         _hold_tail_requests(provider, {Timeframe.MIN5: gate})
-        window._state.symbol = _SYMBOL
-        window._state.timeframe = Timeframe.MIN5
-        window._load()
+        window._single_pane._state.symbol = _SYMBOL
+        window._single_pane._state.timeframe = Timeframe.MIN5
+        window._single_pane._load()
         qtbot.waitUntil(gate.entered.is_set, timeout=10_000)
     else:
         _show(qtbot, window, Timeframe.MIN5)
@@ -2014,11 +2017,11 @@ def test_shutdown_leaves_no_refresh_running(
 
     _click_refresh(tab, monkeypatch)
     if stage == "before-dispatch":
-        assert window._load_state.pending_request is not None
+        assert window._single_pane._load_state.pending_request is not None
     elif stage == "during-refill":
-        request = window._load_state.current_request
+        request = window._single_pane._load_state.current_request
         qtbot.waitUntil(
-            lambda: window._load_state.is_partial_request(request), timeout=20_000,
+            lambda: window._single_pane._load_state.is_partial_request(request), timeout=20_000,
         )
     else:
         assert _status(tab) == (_WAITING, False)
@@ -2052,13 +2055,13 @@ def test_rewind_error_stops_the_refresh_and_lifts_the_barrier(
     gate = _Gate()
     if path == "after-drain":
         _hold_tail_requests(provider, {Timeframe.MIN5: gate})
-        window._state.symbol = _SYMBOL
-        window._state.timeframe = Timeframe.MIN5
-        window._load()
+        window._single_pane._state.symbol = _SYMBOL
+        window._single_pane._state.timeframe = Timeframe.MIN5
+        window._single_pane._load()
         qtbot.waitUntil(gate.entered.is_set, timeout=10_000)
     else:
         _show(qtbot, window, Timeframe.MIN5)
-    shown = window._load_state.current_request
+    shown = window._single_pane._load_state.current_request
     tab = _status_tab(qtbot, window)
     seen = _record_status(window, tab)
     rewinds: list[str] = []
@@ -2073,8 +2076,8 @@ def test_rewind_error_stops_the_refresh_and_lifts_the_barrier(
     if path == "after-drain":
         assert seen == [(_WAITING, False)]
         # A load queued during the drain waits behind the barrier.
-        window._state.timeframe = Timeframe.MIN15
-        window._load()
+        window._single_pane._state.timeframe = Timeframe.MIN15
+        window._single_pane._load()
         gate.release.set()
         qtbot.waitUntil(lambda: len(seen) == 2, timeout=10_000)
 
@@ -2088,12 +2091,12 @@ def test_rewind_error_stops_the_refresh_and_lifts_the_barrier(
     assert not window._symbol_refreshes
     assert window._refresh_reload is None
     if path == "immediate":
-        assert window._load_state.current_request is shown
-        window._state.timeframe = Timeframe.MIN15
-        window._load()
+        assert window._single_pane._load_state.current_request is shown
+        window._single_pane._state.timeframe = Timeframe.MIN15
+        window._single_pane._load()
     # Normal loads continue.
     _wait_terminal(qtbot, window)
-    request = window._load_state.current_request
+    request = window._single_pane._load_state.current_request
     assert request is not None and request.timeframe == Timeframe.MIN15
     assert warnings == []
     assert _status(tab) == stopped
@@ -2130,7 +2133,7 @@ def test_symbol_box_search_selects_a_listing_and_keeps_direct_ticker_entry(
     assert field.placeholderText() == "Symbol or company name"
     popup = bar._completer.popup()
     assert popup is not None
-    generation = window._load_state.generation
+    generation = window._single_pane._load_state.generation
     field.setFocus()
     qtbot.waitUntil(field.hasSelectedText)
     try:
@@ -2145,20 +2148,20 @@ def test_symbol_box_search_selects_a_listing_and_keeps_direct_ticker_entry(
         assert model.rowCount() == 2
         assert "Alibaba Group" in model.index(0, 0).data()
         assert "Hong Kong" in model.index(1, 0).data()
-        assert window._load_state.generation == generation
+        assert window._single_pane._load_state.generation == generation
         qtbot.keyClick(popup, Qt.Key.Key_Down)
         qtbot.keyClick(popup, Qt.Key.Key_Down)
         qtbot.keyClick(popup, Qt.Key.Key_Return)
         _wait_terminal(qtbot, window)
-        assert window._extensions.loaded_symbol == "9988.HK"
-        assert window._load_state.generation == generation + 1
+        assert window._single_pane._extensions.loaded_symbol == "9988.HK"
+        assert window._single_pane._load_state.generation == generation + 1
         field.setFocus()
         field.selectAll()
         qtbot.keyClicks(field, "BABA")
         qtbot.keyClick(field, Qt.Key.Key_Return)
         _wait_terminal(qtbot, window)
-        assert window._extensions.loaded_symbol == "BABA"
-        assert window._load_state.generation == generation + 2
+        assert window._single_pane._extensions.loaded_symbol == "BABA"
+        assert window._single_pane._load_state.generation == generation + 2
         assert queries == ["Ali", "Alibaba"]
         field.setFocus()
         field.selectAll()
@@ -2167,8 +2170,8 @@ def test_symbol_box_search_selects_a_listing_and_keeps_direct_ticker_entry(
         result_rect = popup.visualRect(model.index(0, 0))
         qtbot.mouseClick(popup.viewport(), Qt.MouseButton.LeftButton, pos=result_rect.center())
         _wait_terminal(qtbot, window)
-        assert window._extensions.loaded_symbol == "BABA"
-        assert window._load_state.generation == generation + 3
+        assert window._single_pane._extensions.loaded_symbol == "BABA"
+        assert window._single_pane._load_state.generation == generation + 3
         field.setFocus()
         field.selectAll()
         qtbot.keyClicks(field, "BABA")
@@ -2177,16 +2180,16 @@ def test_symbol_box_search_selects_a_listing_and_keeps_direct_ticker_entry(
         qtbot.keyClick(popup, Qt.Key.Key_Down)
         qtbot.keyClick(popup, Qt.Key.Key_Return)
         _wait_terminal(qtbot, window)
-        assert window._extensions.loaded_symbol == "9988.HK"
-        assert window._load_state.generation == generation + 4
+        assert window._single_pane._extensions.loaded_symbol == "9988.HK"
+        assert window._single_pane._load_state.generation == generation + 4
         field.setFocus()
         field.selectAll()
         qtbot.keyClicks(field, "IBM")
         qtbot.waitUntil(popup.isVisible)
         qtbot.keyClick(popup, Qt.Key.Key_Return)
         _wait_terminal(qtbot, window)
-        assert window._extensions.loaded_symbol == "IBM"
-        assert window._load_state.generation == generation + 5
+        assert window._single_pane._extensions.loaded_symbol == "IBM"
+        assert window._single_pane._load_state.generation == generation + 5
         first_started.clear()
         release_first.clear()
         field.selectAll()
@@ -2259,16 +2262,16 @@ def test_typing_on_plot_reuses_symbol_field_and_loads_once(
     window, _ = _window(provider_registry, qtbot, tmp_path / "chart-typing.db", monkeypatch, provider)
     window.show()
     _show(qtbot, window, Timeframe.DAILY)
-    plot = window._chart._master
+    plot = window._single_pane._chart._master
     symbol_input = window._symbol_bar.findChild(QLineEdit, "symbolInput")
     assert symbol_input is not None
     qtbot.mouseClick(plot.viewport(), Qt.MouseButton.LeftButton)
     assert plot.hasFocus()
     window._on_timeframe_changed(Timeframe.WEEKLY)
-    generation = window._load_state.generation
+    generation = window._single_pane._load_state.generation
 
     with monkeypatch.context() as patch:
-        patch.setattr(type(window._extension_runtime), "drag_active", property(lambda _runtime: True))
+        patch.setattr(type(window._single_pane._extension_runtime), "drag_active", property(lambda _runtime: True))
         qtbot.keyClick(plot, Qt.Key.Key_Z)
         assert plot.hasFocus()
         assert symbol_input.text() == _SYMBOL
@@ -2282,11 +2285,11 @@ def test_typing_on_plot_reuses_symbol_field_and_loads_once(
     assert symbol_input.text().upper() == "G"
     qtbot.keyClicks(symbol_input, "OOG")
     assert symbol_input.text().upper() == "GOOG"
-    assert window._load_state.generation == generation
+    assert window._single_pane._load_state.generation == generation
     qtbot.keyClick(symbol_input, Qt.Key.Key_Return)
     _wait_terminal(qtbot, window)
-    assert window._extensions.loaded_symbol == "GOOG"
-    assert window._load_state.generation == generation + 1
+    assert window._single_pane._extensions.loaded_symbol == "GOOG"
+    assert window._single_pane._load_state.generation == generation + 1
 
 
 def test_watchlist_arrow_keys_load_the_selected_chart(
@@ -2304,15 +2307,15 @@ def test_watchlist_arrow_keys_load_the_selected_chart(
     symbols.setFocus()
 
     window._watchlist.set_active_symbol(_OTHER_SYMBOL)
-    assert window._extensions.loaded_symbol == _SYMBOL
-    assert window._load_state.pending_request is None
+    assert window._single_pane._extensions.loaded_symbol == _SYMBOL
+    assert window._single_pane._load_state.pending_request is None
     window._watchlist.set_active_symbol(_SYMBOL)
     qtbot.keyClick(symbols, Qt.Key.Key_Down)
     _wait_terminal(qtbot, window)
-    assert window._extensions.loaded_symbol == _OTHER_SYMBOL
+    assert window._single_pane._extensions.loaded_symbol == _OTHER_SYMBOL
     qtbot.keyClick(symbols, Qt.Key.Key_Up)
     _wait_terminal(qtbot, window)
-    assert window._extensions.loaded_symbol == _SYMBOL
+    assert window._single_pane._extensions.loaded_symbol == _SYMBOL
 
 
 def test_symbol_details_retargets_without_showing_late_news(
@@ -2496,7 +2499,7 @@ def test_chart_event_settings_persist_and_update_markers_independently(
     window, _ = _window(provider_registry, qtbot, tmp_path / "events.db", monkeypatch, provider)
     window.show()
     _show(qtbot, window, Timeframe.DAILY)
-    series = window._current_series
+    series = window._single_pane._current_series
     assert series is not None
     event_day = series.bars[-2].timestamp.date()
     monkeypatch.setattr(
@@ -2505,7 +2508,7 @@ def test_chart_event_settings_persist_and_update_markers_independently(
     monkeypatch.setattr(
         provider, "fetch_dividend_dates", lambda _symbol: (event_day,), raising=False,
     )
-    plot = window._chart.plot_manager
+    plot = window._single_pane._chart.plot_manager
 
     def set_options(earnings: bool, dividends: bool) -> None:
         def use_settings(dialog: ApplicationSettingsDialog) -> int:
@@ -2529,7 +2532,7 @@ def test_chart_event_settings_persist_and_update_markers_independently(
     assert len(plot.active_marker_keys()) == 1
     key = plot.active_marker_keys()[0]
     assert plot._drawn[key][MarkerRender].item.toPlainText() == "E D"
-    window._reload_extensions(draw_bars=False)
+    window._single_pane._reload_extensions(draw_bars=False)
     assert plot.active_marker_keys() == [key]
     window._on_timeframe_changed(Timeframe.WEEKLY)
     _wait_terminal(qtbot, window)
@@ -2553,7 +2556,7 @@ def test_late_historical_event_lookup_cannot_mark_new_symbol(
     window, _ = _window(provider_registry, qtbot, tmp_path / "event-switch.db", monkeypatch, provider)
     window.show()
     _show(qtbot, window, Timeframe.DAILY)
-    series = window._current_series
+    series = window._single_pane._current_series
     assert series is not None
     event_day = series.bars[-2].timestamp.date()
     started = threading.Event()
@@ -2575,8 +2578,8 @@ def test_late_historical_event_lookup_cannot_mark_new_symbol(
         _wait_terminal(qtbot, window)
         release.set()
         qtbot.waitUntil(lambda: not window._earnings.busy)
-        assert window._extensions.loaded_symbol == _OTHER_SYMBOL
-        assert window._chart.plot_manager.active_marker_keys() == []
+        assert window._single_pane._extensions.loaded_symbol == _OTHER_SYMBOL
+        assert window._single_pane._chart.plot_manager.active_marker_keys() == []
     finally:
         release.set()
 
@@ -2766,7 +2769,7 @@ def test_earnings_fetch_failure_keeps_main_window_running(
             qtbot.waitUntil(lambda: window._close_finalized, timeout=5_000)
 
     assert escaped == []
-    assert window._chart.plot_manager.active_marker_keys() == []
+    assert window._single_pane._chart.plot_manager.active_marker_keys() == []
     expected = "Jan 2" if history_enabled else "—"
     assert label.text().endswith(f">{expected}</span>")
     _assert_fetch_failure_logged(caplog)
@@ -2796,7 +2799,7 @@ def test_blocked_earnings_history_does_not_delay_new_symbols_upcoming_date(
     window._cache.set_chart_event_visibility(True, False)
     label = window._app_header.findChild(QLabel, "level1Quote")
     assert label is not None
-    plot = window._chart.plot_manager
+    plot = window._single_pane._chart.plot_manager
     window.show()
     try:
         _show(qtbot, window, Timeframe.DAILY)
@@ -2804,7 +2807,7 @@ def test_blocked_earnings_history_does_not_delay_new_symbols_upcoming_date(
         qtbot.waitUntil(lambda: label.text().endswith(">Jan 2</span>"))
         window._on_symbol_changed(_OTHER_SYMBOL)
         _wait_terminal(qtbot, window)
-        assert window._extensions.loaded_symbol == _OTHER_SYMBOL
+        assert window._single_pane._extensions.loaded_symbol == _OTHER_SYMBOL
         qtbot.waitUntil(lambda: label.text().endswith(">Jan 3</span>"))
         assert not new_history.entered.is_set()
         assert plot.active_marker_keys() == []
@@ -2851,7 +2854,7 @@ def test_chart_event_settings_make_no_upcoming_earnings_requests(
     window.show()
     label = window._app_header.findChild(QLabel, "level1Quote")
     assert label is not None
-    plot = window._chart.plot_manager
+    plot = window._single_pane._chart.plot_manager
 
     def has_marker(text: str) -> bool:
         return [

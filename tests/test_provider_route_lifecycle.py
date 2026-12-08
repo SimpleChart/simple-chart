@@ -17,6 +17,7 @@ from requests.adapters import HTTPAdapter  # type: ignore[import-untyped]
 
 import app.controller as controller_module
 import app.provider_session as provider_session_module
+from app.chart_pane import ChartPane
 from app.controller import MainWindow
 from app.dialogs import ApplicationMessageDialog
 from chart.window import ChartWidget
@@ -109,10 +110,10 @@ def quote_window(
     provider_registry: ProviderRegistry,
     qtbot: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> Iterator[tuple[MainWindow, _QuoteProvider, _QuoteProvider]]:
-    real_load = MainWindow._load
+    real_load = ChartPane._load
     real_snapshots = MainWindow._refresh_watchlist_snapshots
     real_level1 = MainWindow._refresh_level1
-    monkeypatch.setattr(MainWindow, "_load", lambda window: None)
+    monkeypatch.setattr(ChartPane, "_load", lambda pane, *args, **kwargs: None)
     monkeypatch.setattr(MainWindow, "_refresh_watchlist_snapshots", lambda window: None)
     monkeypatch.setattr(MainWindow, "_refresh_level1", lambda window: None)
     window = MainWindow(str(tmp_path / "test.db"), provider_registry=provider_registry)
@@ -127,11 +128,11 @@ def quote_window(
         window._watchlist.remove_symbol(symbol)
     window._cache.add_to_watchlist("SPY")
     window._watchlist.add_symbol("SPY")
-    window._state.symbol = "SPY"
-    monkeypatch.setattr(MainWindow, "_load", real_load)
+    window._single_pane._state.symbol = "SPY"
+    monkeypatch.setattr(ChartPane, "_load", real_load)
     monkeypatch.setattr(MainWindow, "_refresh_watchlist_snapshots", real_snapshots)
     monkeypatch.setattr(MainWindow, "_refresh_level1", real_level1)
-    monkeypatch.setattr(window, "_start_chart_load", lambda request: None)
+    monkeypatch.setattr(window._single_pane, "_start_chart_load", lambda request: None)
     try:
         yield window, market, yahoo
     finally:
@@ -506,9 +507,9 @@ def test_close_drains_chart_quotes_and_validation_while_gui_stays_responsive(
         lambda _parent, _title, message: warnings.append(message),
     )
     monkeypatch.setattr(
-        window,
+        window._single_pane,
         "_start_chart_load",
-        MainWindow._start_chart_load.__get__(window, MainWindow),
+        ChartPane._start_chart_load.__get__(window._single_pane, ChartPane),
     )
     window._provider_availability["alpaca"] = ProviderAvailability(True, None)
     connection = next(
@@ -520,16 +521,16 @@ def test_close_drains_chart_quotes_and_validation_while_gui_stays_responsive(
 
     window._refresh_watchlist_snapshots()
     window._refresh_level1()
-    chart_request = window._make_chart_load_request(
+    chart_request = window._single_pane._make_chart_load_request(
         "NVDA",
         Timeframe.DAILY,
         window._selected_route.connection,
     )
-    window._load_state.requested(chart_request)
-    window._load_state.dispatched()
-    window._state.symbol = chart_request.symbol
-    window._state.timeframe = chart_request.timeframe
-    window._start_chart_load(chart_request)
+    window._single_pane._load_state.requested(chart_request)
+    window._single_pane._load_state.dispatched()
+    window._single_pane._state.symbol = chart_request.symbol
+    window._single_pane._state.timeframe = chart_request.timeframe
+    window._single_pane._start_chart_load(chart_request)
     window._request_provider_activation(connection.connection_id)
     qtbot.waitUntil(validation_started.is_set, timeout=1000)
     pending_validation_route = window._provider_session._pending_route
@@ -575,7 +576,7 @@ def test_close_drains_chart_quotes_and_validation_while_gui_stays_responsive(
         assert not window._app_header.isEnabled()
         assert not window._watchlist.isEnabled()
         assert not window._symbol_bar.isEnabled()
-        assert not window._chart.isEnabled()
+        assert not window._single_pane._chart.isEnabled()
         assert cache_closes == []
         window._request_provider_activation(connection.connection_id)
         assert provider_factory_calls == [connection.connection_id]
@@ -1028,7 +1029,7 @@ def test_level1_futures_identity_stays_valid_when_selected_equity_route_changes(
     qtbot: Any, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     window, _, yahoo = quote_window
-    window._state.symbol = "ES=F"
+    window._single_pane._state.symbol = "ES=F"
     received: list[Level1Quote] = []
     monkeypatch.setattr(window._app_header, "set_quote", received.append)
     yahoo.release_quotes.clear()
@@ -1148,15 +1149,15 @@ def _setup_reuse_window(
         lambda _parent, title, message: pytest.fail(f"{title}: {message}"),
     )
     monkeypatch.setattr(ChartWidget, "older_history_bars_wanted", lambda _chart: 0)
-    production_load = MainWindow._load
-    monkeypatch.setattr(MainWindow, "_load", lambda window, **_kwargs: None)
+    production_load = ChartPane._load
+    monkeypatch.setattr(ChartPane, "_load", lambda window, **_kwargs: None)
     monkeypatch.setattr(MainWindow, "_refresh_watchlist_snapshots", lambda window: None)
     monkeypatch.setattr(MainWindow, "_refresh_level1", lambda window: None)
     window = MainWindow(str(tmp_path / "reuse.db"), provider_registry=provider_registry)
     qtbot.addWidget(window)
     window._quotes._timer.stop()
     window._live_refresh_timer.stop()
-    monkeypatch.setattr(MainWindow, "_load", production_load)
+    monkeypatch.setattr(ChartPane, "_load", production_load)
     return window, factory_calls, created_providers
 
 
@@ -1179,7 +1180,7 @@ def test_route_provider_reused_across_loads_live_refresh_and_older_history(
             window._selected_route.connection.connection_id == ALPACA_PAPER_CONNECTION_ID
             and not window._provider_session.busy
             and not window._chart_load_tasks
-            and not window._chart_load_timer.isActive()
+            and not window._single_pane._chart_load_timer.isActive()
         ),
         timeout=5000,
     )
@@ -1188,17 +1189,17 @@ def test_route_provider_reused_across_loads_live_refresh_and_older_history(
 
     # Two chart loads on the active route.
     for symbol in ("XBI", "NVDA"):
-        window._state.symbol = symbol
-        window._state.timeframe = Timeframe.MIN5
-        window._load()
+        window._single_pane._state.symbol = symbol
+        window._single_pane._state.timeframe = Timeframe.MIN5
+        window._single_pane._load()
         qtbot.waitUntil(
             lambda sym=symbol: (
-                window._current_series is not None
-                and window._current_series.symbol == sym
-                and window._load_state.displayed_history_complete
+                window._single_pane._current_series is not None
+                and window._single_pane._current_series.symbol == sym
+                and window._single_pane._load_state.displayed_history_complete
                 and not window._chart_load_tasks
-                and window._load_state.pending_request is None
-                and not window._chart_load_timer.isActive()
+                and window._single_pane._load_state.pending_request is None
+                and not window._single_pane._chart_load_timer.isActive()
             ),
             timeout=5000,
         )
@@ -1208,7 +1209,7 @@ def test_route_provider_reused_across_loads_live_refresh_and_older_history(
     assert any(symbol == "NVDA" for symbol, *_ in active_provider.calls)
 
     # Live refresh on the active route.
-    assert window._settled_chart() is not None
+    assert window._single_pane._settled_chart() is not None
     calls_before_live = len(active_provider.calls)
     frozen_now[0] = datetime(2026, 10, 26, 15, 5, tzinfo=UTC)
     window._refresh_live_bars()
@@ -1220,15 +1221,15 @@ def test_route_provider_reused_across_loads_live_refresh_and_older_history(
     assert factory_calls == []
 
     # Older-history page on the active route.
-    assert window._current_series is not None
-    oldest_before = window._current_series.bars[0].timestamp
+    assert window._single_pane._current_series is not None
+    oldest_before = window._single_pane._current_series.bars[0].timestamp
     calls_before_older = len(active_provider.calls)
-    window._on_older_history_wanted(50)
+    window._single_pane._on_older_history_wanted(50)
     qtbot.waitUntil(
         lambda: len(active_provider.calls) > calls_before_older and not window._chart_load_tasks,
         timeout=5000,
     )
-    assert window._current_series.bars[0].timestamp < oldest_before
+    assert window._single_pane._current_series.bars[0].timestamp < oldest_before
     assert factory_calls == []
 
 
@@ -1249,21 +1250,21 @@ def test_reactivating_connection_uses_new_routes_provider_for_next_load(
             window._selected_route.connection.connection_id == ALPACA_PAPER_CONNECTION_ID
             and not window._provider_session.busy
             and not window._chart_load_tasks
-            and not window._chart_load_timer.isActive()
+            and not window._single_pane._chart_load_timer.isActive()
         ),
         timeout=5000,
     )
     first_provider = created_providers[-1]
 
-    window._state.symbol = "XBI"
-    window._state.timeframe = Timeframe.DAILY
-    window._load()
+    window._single_pane._state.symbol = "XBI"
+    window._single_pane._state.timeframe = Timeframe.DAILY
+    window._single_pane._load()
     qtbot.waitUntil(
         lambda: (
-            window._current_series is not None
-            and window._current_series.symbol == "XBI"
+            window._single_pane._current_series is not None
+            and window._single_pane._current_series.symbol == "XBI"
             and not window._chart_load_tasks
-            and not window._chart_load_timer.isActive()
+            and not window._single_pane._chart_load_timer.isActive()
         ),
         timeout=5000,
     )
@@ -1280,22 +1281,22 @@ def test_reactivating_connection_uses_new_routes_provider_for_next_load(
             and window._selected_route.aggregator._provider is created_providers[-1]
             and not window._provider_session.busy
             and not window._chart_load_tasks
-            and not window._chart_load_timer.isActive()
+            and not window._single_pane._chart_load_timer.isActive()
         ),
         timeout=5000,
     )
     second_provider = created_providers[-1]
     assert factory_calls == [ALPACA_PAPER_CONNECTION_ID]
 
-    window._state.symbol = "NVDA"
-    window._state.timeframe = Timeframe.DAILY
-    window._load()
+    window._single_pane._state.symbol = "NVDA"
+    window._single_pane._state.timeframe = Timeframe.DAILY
+    window._single_pane._load()
     qtbot.waitUntil(
         lambda: (
-            window._current_series is not None
-            and window._current_series.symbol == "NVDA"
+            window._single_pane._current_series is not None
+            and window._single_pane._current_series.symbol == "NVDA"
             and not window._chart_load_tasks
-            and not window._chart_load_timer.isActive()
+            and not window._single_pane._chart_load_timer.isActive()
         ),
         timeout=5000,
     )

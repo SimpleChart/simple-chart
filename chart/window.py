@@ -213,6 +213,8 @@ class ChartWidget(QWidget):
         drawing_tools: list[tuple[str, str, ToolIconSpec | None]],
         parent: QWidget | None = None,
         colors: ChartColors = ChartColors(),
+        *,
+        install_window_shortcuts: bool = True,
     ) -> None:
         super().__init__(parent)
         self._colors = colors
@@ -228,7 +230,7 @@ class ChartWidget(QWidget):
             legend_hidden_color=colors.legend_hidden,
         )
         self._build_layout()
-        self._install_shortcuts()
+        self._install_shortcuts(install_window_shortcuts=install_window_shortcuts)
 
     def _setup_plots(self) -> None:
         """
@@ -325,18 +327,19 @@ class ChartWidget(QWidget):
             reposition=self._position_activity_overlay,
         )
 
-    def _install_shortcuts(self) -> None:
-        reset_shortcut = QShortcut(QKeySequence("Ctrl+R"), self)
-        reset_shortcut.activated.connect(self.reset_viewport)
-        self._reset_shortcut = reset_shortcut
+    def _install_shortcuts(self, *, install_window_shortcuts: bool = True) -> None:
+        if install_window_shortcuts:
+            reset_shortcut = QShortcut(QKeySequence("Ctrl+R"), self)
+            reset_shortcut.activated.connect(self.reset_viewport)
+            self._reset_shortcut = reset_shortcut
 
-        go_to_date_shortcut = QShortcut(QKeySequence("Ctrl+G"), self)
-        go_to_date_shortcut.activated.connect(self.go_to_date_requested.emit)
-        self._go_to_date_shortcut = go_to_date_shortcut
+            go_to_date_shortcut = QShortcut(QKeySequence("Ctrl+G"), self)
+            go_to_date_shortcut.activated.connect(self.go_to_date_requested.emit)
+            self._go_to_date_shortcut = go_to_date_shortcut
 
-        cancel_drag_shortcut = QShortcut(QKeySequence("Esc"), self)
-        cancel_drag_shortcut.activated.connect(self._cancel_drag)
-        self._cancel_drag_shortcut = cancel_drag_shortcut
+            cancel_drag_shortcut = QShortcut(QKeySequence("Esc"), self)
+            cancel_drag_shortcut.activated.connect(self.cancel_interaction)
+            self._cancel_drag_shortcut = cancel_drag_shortcut
 
         self._commit_shortcuts = [
             QShortcut(QKeySequence(key), self) for key in ("Return", "Enter")
@@ -433,11 +436,14 @@ class ChartWidget(QWidget):
             return True
         return False
 
-    def _cancel_drag(self) -> None:
+    def cancel_interaction(self) -> None:
         if self._interactions.cancel_drag():
             return
         if self._cancel_cb is not None:
             self._cancel_cb()
+
+    def _cancel_drag(self) -> None:
+        self.cancel_interaction()
 
     def _all_axes(self) -> list[object]:
         return [self._price_panel.ax, self._volume_panel.ax] + [

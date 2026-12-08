@@ -9,9 +9,10 @@ from __future__ import annotations
 
 import logging
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from typing import overload
 
 from PyQt6.QtCore import QObject, QThread, pyqtSignal
 
@@ -43,12 +44,59 @@ class SymbolRefresh:
     aggregator: Aggregator
 
 
-@dataclass(frozen=True)
 class RefreshReload:
-    """The on-screen reload of a refreshed symbol, until it ends."""
+    """The on-screen reload(s) of a refreshed symbol, until all of them end."""
 
-    request: ChartLoadRequest
-    rewound_at: datetime
+    @overload
+    def __init__(
+        self,
+        request: ChartLoadRequest,
+        rewound_at: datetime,
+        /,
+    ) -> None: ...
+
+    @overload
+    def __init__(
+        self,
+        cache_namespace: str,
+        symbol: str,
+        pending_generations: Iterable[int],
+        rewound_at: datetime,
+        /,
+        *,
+        any_succeeded: bool = False,
+        any_failed: bool = False,
+    ) -> None: ...
+
+    def __init__(
+        self,
+        first: ChartLoadRequest | str,
+        second: datetime | str,
+        pending_generations: Iterable[int] | None = None,
+        rewound_at: datetime | None = None,
+        /,
+        *,
+        any_succeeded: bool = False,
+        any_failed: bool = False,
+    ) -> None:
+        if isinstance(first, ChartLoadRequest):
+            assert isinstance(second, datetime)
+            self.cache_namespace = first.cache_namespace
+            self.symbol = first.symbol
+            self.pending_generations: set[int] = {first.generation}
+            self.rewound_at = second
+            self.any_succeeded = any_succeeded
+            self.any_failed = any_failed
+            return
+        assert isinstance(second, str)
+        assert pending_generations is not None
+        assert rewound_at is not None
+        self.cache_namespace = first
+        self.symbol = second
+        self.pending_generations = set(pending_generations)
+        self.rewound_at = rewound_at
+        self.any_succeeded = any_succeeded
+        self.any_failed = any_failed
 
 
 @dataclass
@@ -57,6 +105,7 @@ class ChartLoadTask:
     thread: QThread
     worker: "FetchWorker | OlderHistoryWorker | LiveRefreshWorker"
     cancellation_event: threading.Event
+    owner: object
     # An older-history load for the displayed request, not a chart load.
     older: bool = False
 

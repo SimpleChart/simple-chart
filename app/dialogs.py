@@ -324,9 +324,14 @@ def ask_basis_change_choice(
 
 
 class GoToDateDialog(QDialog):
-    def __init__(self, initial_date: date, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        initial_date: date,
+        parent: QWidget | None = None,
+        *,
+        title: str = "Go to Date",
+    ) -> None:
         super().__init__(parent)
-        title = "Go to Date"
         self.setWindowTitle(title)
         self.setModal(True)
         layout = build_dialog_content(self, "goToDateDialog", title)
@@ -361,8 +366,10 @@ class GoToDateDialog(QDialog):
 def ask_go_to_date(
     parent: QWidget | None,
     initial_date: date,
+    *,
+    title: str = "Go to Date",
 ) -> date | None:
-    dialog = GoToDateDialog(initial_date, parent)
+    dialog = GoToDateDialog(initial_date, parent, title=title)
     if dialog.exec() != QDialog.DialogCode.Accepted:
         return None
     return dialog.selected_date()

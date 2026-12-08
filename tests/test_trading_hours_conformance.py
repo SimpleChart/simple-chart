@@ -606,7 +606,7 @@ def test_sixday_provider_works_through_mainwindow(
     window._live_refresh_timer.stop()
 
     def idle() -> bool:
-        return window._load_state.pending_request is None and not window._data_workers_busy()
+        return window._single_pane._load_state.pending_request is None and not window._data_workers_busy()
 
     try:
         qtbot.waitUntil(idle, timeout=5000)
@@ -614,7 +614,7 @@ def test_sixday_provider_works_through_mainwindow(
         assert btn39.isEnabled() and btn65.isEnabled()
         btn39.click()
         qtbot.waitUntil(idle, timeout=5000)
-        assert window._state.timeframe == Timeframe.MIN39
+        assert window._single_pane._state.timeframe == Timeframe.MIN39
 
         window._request_provider_activation("sixday")
         qtbot.waitUntil(
@@ -624,17 +624,17 @@ def test_sixday_provider_works_through_mainwindow(
             timeout=5000,
         )
         assert window._cache.get_active_provider_connection_id() == "sixday"
-        assert not btn39.isEnabled() and not btn65.isEnabled() and window._state.timeframe == Timeframe.MIN30  # type: ignore[comparison-overlap]
-        assert window._current_series is not None and window._current_series.hours == SIX_DAY_HOURS
+        assert not btn39.isEnabled() and not btn65.isEnabled() and window._single_pane._state.timeframe == Timeframe.MIN30  # type: ignore[comparison-overlap]
+        assert window._single_pane._current_series is not None and window._single_pane._current_series.hours == SIX_DAY_HOURS
 
         values = _capture_plots(window, monkeypatch)
         daily = _load(qtbot, window, "SIX1", Timeframe.DAILY)
         _configure(window, 3)
         pivot, marker = PivotPointsIndicator(), FiveDayMarkerIndicator()
         for ext, params in ((pivot, pivot.default_params() | {"periods": 6}), (marker, marker.default_params())):
-            if not any(e.name == ext.name() for e in window._state.extensions):
-                window._state.extensions.append(ChartExtensionState(ext.name(), params))
-        window._reload_extensions(draw_bars=False)
+            if not any(e.name == ext.name() for e in window._single_pane._state.extensions):
+                window._single_pane._state.extensions.append(ChartExtensionState(ext.name(), params))
+        window._single_pane._reload_extensions(draw_bars=False)
 
         sat_temp = daily[-1]
         assert isinstance(sat_temp, TemporaryDailyBar)
@@ -645,13 +645,13 @@ def test_sixday_provider_works_through_mainwindow(
         )
         daily_closes = [bar.close for bar in daily]
         np.testing.assert_allclose(_indicator_values(values, 3)[:, -1], _independent_values(daily_closes, 3))
-        assert window._current_series is not None
-        daily_renders = {i.state.name: i.render for i in window._extension_runtime.render_all(window._current_series)}
+        assert window._single_pane._current_series is not None
+        daily_renders = {i.state.name: i.render for i in window._single_pane._extension_runtime.render_all(window._single_pane._current_series)}
         assert [line.x_index for line in daily_renders[marker.name()].vertical_lines] == [float(len(daily) - 5)]
 
         monkeypatch.setattr(SixDaySource, "published_through", date(2026, 11, 28))
         _poll(qtbot, window)
-        replaced = window._current_series
+        replaced = window._single_pane._current_series
         assert replaced is not None and len(replaced.bars) == len(daily)
         assert not isinstance(replaced.bars[-1], TemporaryDailyBar)
         assert replaced.bars[-1] == Bar(_t("2026-11-27T20:00"), 92.625, 96.175, 92.125, 95.675, 32760)
@@ -662,8 +662,8 @@ def test_sixday_provider_works_through_mainwindow(
         assert [daily_bar_date(b.timestamp, SIX_DAY_HOURS) for b in weekly] == list(_d("2026-11-02", "2026-11-09", "2026-11-16", "2026-11-23"))
         expected_weekly = np.array([_independent_values(daily_closes[: 6 * (i + 1)], 3) for i in range(4)]).T
         np.testing.assert_allclose(_indicator_values(values, 3), expected_weekly)
-        assert window._current_series is not None
-        weekly_renders = {i.state.name: i.render for i in window._extension_runtime.render_all(window._current_series)}
+        assert window._single_pane._current_series is not None
+        weekly_renders = {i.state.name: i.render for i in window._single_pane._extension_runtime.render_all(window._single_pane._current_series)}
         assert weekly_renders[marker.name()].vertical_lines == []
 
         values.clear()
@@ -684,8 +684,8 @@ def test_sixday_provider_works_through_mainwindow(
         ]
         np.testing.assert_allclose(_indicator_values(values, 3), np.array(expected_intraday).T)
 
-        assert window._current_series is not None
-        renders = {i.state.name: i.render for i in window._extension_runtime.render_all(window._current_series)}
+        assert window._single_pane._current_series is not None
+        renders = {i.state.name: i.render for i in window._single_pane._extension_runtime.render_all(window._single_pane._current_series)}
         assert [line.x_index for line in renders[marker.name()].vertical_lines] == [float(len(intraday) - 5 * 42)]
         pivots = renders[pivot.name()]
         for suffix, idx, prior_day in (("_2026-11-23_p", mon_idx, date(2026, 11, 21)), ("_2026-11-28_p", sat_idx, date(2026, 11, 27))):

@@ -62,7 +62,7 @@ def source() -> _EmptyableSource:
 
 
 def _pm(window: MainWindow) -> PlotManager:
-    return window._chart.plot_manager
+    return window._single_pane._chart.plot_manager
 
 
 def _view(window: MainWindow) -> Any:
@@ -286,10 +286,10 @@ def test_extension_renders_do_not_prune_the_marker(
     monkeypatch.setattr(controller_module, "INITIAL_EXTENSIONS", _DEFAULT_EXTENSIONS)
     _clock(monkeypatch, _at(10, 30))
     shown = _show(qtbot, window, Timeframe.MIN5)
-    assert [state.name for state in window._state.extensions][:3] == ["sma", "sma", "sma"]
+    assert [state.name for state in window._single_pane._state.extensions][:3] == ["sma", "sma", "sma"]
 
     _assert_marker_at(window, shown)
-    window._reload_extensions()
+    window._single_pane._reload_extensions()
     _assert_marker_at(window, shown)
 
 
@@ -302,8 +302,8 @@ def test_a_timeframe_switch_leaves_one_tag_at_the_new_close(
     window, _shown = _live_window(qtbot, tmp_path, monkeypatch, source)
     old_tag = _tag(window)
 
-    window._state.timeframe = Timeframe.MIN15
-    window._load()
+    window._single_pane._state.timeframe = Timeframe.MIN15
+    window._single_pane._load()
     bars = _settled(qtbot, window)
 
     assert old_tag.scene() is None
@@ -336,7 +336,7 @@ def test_older_history_moves_the_line_to_the_newest_bars_new_index(
     _clock(monkeypatch, _at(10, 30))
     shown = _show(qtbot, window, Timeframe.MIN30)
 
-    window._on_older_history_wanted(2000)
+    window._single_pane._on_older_history_wanted(2000)
     bars = _settled(qtbot, window)
 
     assert len(bars) > len(shown)
@@ -376,9 +376,9 @@ def test_off_survives_polls_reloads_and_loads(
 
     _poll(qtbot, window, _at(10, 41), monkeypatch)
     _assert_no_marker(window)
-    window._reload_extensions()
+    window._single_pane._reload_extensions()
     _assert_no_marker(window)
-    window._load()
+    window._single_pane._load()
     _settled(qtbot, window)
     _assert_no_marker(window)
 
@@ -499,8 +499,8 @@ def test_no_marker_after_a_load_without_bars(
     )
     source.empty = True
 
-    window._state.symbol = "ZZZZ"
-    window._load()
+    window._single_pane._state.symbol = "ZZZZ"
+    window._single_pane._load()
     _settled(qtbot, window)
 
     assert warnings == ["No Data"]

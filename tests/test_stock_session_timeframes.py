@@ -267,13 +267,13 @@ def test_switching_from_39m_or_65m_to_futures_loads_30m_once_and_stays_when_retu
     window = _window(qtbot, tmp_path / "chart.db", monkeypatch, provider)
     window._symbol_bar._tf_buttons[start_tf].click()
     _settled(qtbot, window)
-    assert window._current_series is not None
-    assert window._current_series.timeframe == start_tf
+    assert window._single_pane._current_series is not None
+    assert window._single_pane._current_series.timeframe == start_tf
 
     provider.calls.clear()
     window._symbol_bar.symbol_changed.emit("GC=F")
     # Before the load finishes, state and buttons already agree on 30m.
-    assert window._state.timeframe == Timeframe.MIN30
+    assert window._single_pane._state.timeframe == Timeframe.MIN30
     assert window._symbol_bar._tf_buttons[Timeframe.MIN30].isChecked()
     assert not window._symbol_bar._tf_buttons[Timeframe.MIN39].isChecked()
     assert not window._symbol_bar._tf_buttons[Timeframe.MIN65].isChecked()
@@ -281,10 +281,10 @@ def test_switching_from_39m_or_65m_to_futures_loads_30m_once_and_stays_when_retu
     assert not window._symbol_bar._tf_buttons[Timeframe.MIN65].isEnabled()
 
     _settled(qtbot, window)
-    assert window._state.timeframe == Timeframe.MIN30
-    assert window._current_series is not None
-    assert window._current_series.symbol == "GC=F"
-    assert window._current_series.timeframe == Timeframe.MIN30
+    assert window._single_pane._state.timeframe == Timeframe.MIN30
+    assert window._single_pane._current_series is not None
+    assert window._single_pane._current_series.symbol == "GC=F"
+    assert window._single_pane._current_series.timeframe == Timeframe.MIN30
     intraday_calls = [
         tf for sym, tf, _, _ in provider.calls if sym == "GC=F" and tf.is_intraday
     ]
@@ -293,15 +293,15 @@ def test_switching_from_39m_or_65m_to_futures_loads_30m_once_and_stays_when_retu
     # Going back to a stock re-enables 39m/65m and stays on 30m.
     provider.calls.clear()
     window._symbol_bar.symbol_changed.emit("AAPL")
-    assert window._state.timeframe == Timeframe.MIN30
+    assert window._single_pane._state.timeframe == Timeframe.MIN30
     assert window._symbol_bar._tf_buttons[Timeframe.MIN30].isChecked()
     assert window._symbol_bar._tf_buttons[Timeframe.MIN39].isEnabled()
     assert window._symbol_bar._tf_buttons[Timeframe.MIN65].isEnabled()
     _settled(qtbot, window)
-    assert window._state.timeframe == Timeframe.MIN30
-    assert window._current_series is not None
-    assert window._current_series.symbol == "AAPL"
-    assert window._current_series.timeframe == Timeframe.MIN30
+    assert window._single_pane._state.timeframe == Timeframe.MIN30
+    assert window._single_pane._current_series is not None
+    assert window._single_pane._current_series.symbol == "AAPL"
+    assert window._single_pane._current_series.timeframe == Timeframe.MIN30
 
 
 def test_pending_and_superseded_loads_keep_buttons_matching_current_symbol(
@@ -324,7 +324,7 @@ def test_pending_and_superseded_loads_keep_buttons_matching_current_symbol(
     provider.gate.set()
     _settled(qtbot, window)
 
-    assert window._current_series is not None and window._current_series.symbol == "AAPL"
+    assert window._single_pane._current_series is not None and window._single_pane._current_series.symbol == "AAPL"
     assert window._symbol_bar._tf_buttons[Timeframe.MIN39].isEnabled()
     assert window._symbol_bar._tf_buttons[Timeframe.MIN65].isEnabled()
 
@@ -335,7 +335,7 @@ def test_pending_and_superseded_loads_keep_buttons_matching_current_symbol(
     assert not window._symbol_bar._tf_buttons[Timeframe.MIN39].isEnabled()
     assert not window._symbol_bar._tf_buttons[Timeframe.MIN65].isEnabled()
     _settled(qtbot, window)
-    assert window._current_series is not None and window._current_series.symbol == "BTC-USD"
+    assert window._single_pane._current_series is not None and window._single_pane._current_series.symbol == "BTC-USD"
     assert not window._symbol_bar._tf_buttons[Timeframe.MIN39].isEnabled()
     assert not window._symbol_bar._tf_buttons[Timeframe.MIN65].isEnabled()
 
@@ -373,7 +373,7 @@ def test_startup_with_futures_watchlist_disables_stock_timeframes(
 
     window = MainWindow(str(db_path), provider_registry=registry)
     qtbot.addWidget(window)
-    assert window._state.symbol == "GC=F"
+    assert window._single_pane._state.symbol == "GC=F"
     assert not window._symbol_bar._tf_buttons[Timeframe.MIN39].isEnabled()
     assert not window._symbol_bar._tf_buttons[Timeframe.MIN65].isEnabled()
     _settled(qtbot, window)
@@ -390,26 +390,26 @@ def test_switching_source_updates_timeframe_buttons_when_hours_differ(
     btn65 = window._symbol_bar._tf_buttons[Timeframe.MIN65]
 
     window._symbol_bar.symbol_changed.emit("GC=F")
-    qtbot.waitUntil(lambda: window._load_state.pending_request is None and not window._data_workers_busy())
+    qtbot.waitUntil(lambda: window._single_pane._load_state.pending_request is None and not window._data_workers_busy())
     assert not btn39.isEnabled() and not btn65.isEnabled()
 
     # FakeSource declares US_EQUITY (stock_session=True) for all symbols.
     _save_and_activate(window, TEST_TOKEN, qtbot)
-    qtbot.waitUntil(lambda: window._load_state.pending_request is None and not window._data_workers_busy())
+    qtbot.waitUntil(lambda: window._single_pane._load_state.pending_request is None and not window._data_workers_busy())
     assert btn39.isEnabled() and btn65.isEnabled()
 
     btn39.click()
-    qtbot.waitUntil(lambda: window._load_state.pending_request is None and not window._data_workers_busy())
-    assert window._state.timeframe == Timeframe.MIN39
+    qtbot.waitUntil(lambda: window._single_pane._load_state.pending_request is None and not window._data_workers_busy())
+    assert window._single_pane._state.timeframe == Timeframe.MIN39
 
     # Switching back to Yahoo disables 39m/65m and moves the chart to 30m.
     window._commit_provider_route(window._router.fallback_route)
-    assert window._state.timeframe == Timeframe.MIN30  # type: ignore[comparison-overlap]
+    assert window._single_pane._state.timeframe == Timeframe.MIN30  # type: ignore[comparison-overlap]
     assert btn30.isChecked()
     assert not btn39.isEnabled() and not btn65.isEnabled()
-    qtbot.waitUntil(lambda: window._load_state.pending_request is None and not window._data_workers_busy())
-    assert window._current_series is not None
-    assert window._current_series.timeframe == Timeframe.MIN30
+    qtbot.waitUntil(lambda: window._single_pane._load_state.pending_request is None and not window._data_workers_busy())
+    assert window._single_pane._current_series is not None
+    assert window._single_pane._current_series.timeframe == Timeframe.MIN30
 
 
 def test_disabled_timeframe_buttons_have_disabled_style_in_light_and_dark() -> None:
@@ -528,7 +528,7 @@ def test_foreign_live_refresh_keeps_local_grid_with_no_eastern_stub(
     window._symbol_bar._tf_buttons[timeframe].click()
     _settled(qtbot, window)
 
-    first_series = window._current_series
+    first_series = window._single_pane._current_series
     assert first_series is not None
     if symbol == "7203.T":
         assert all(bar.timestamp != eastern_boundary for bar in first_series.bars)
@@ -537,7 +537,7 @@ def test_foreign_live_refresh_keeps_local_grid_with_no_eastern_stub(
     window._refresh_live_bars()
     _settled(qtbot, window)
 
-    second_series = window._current_series
+    second_series = window._single_pane._current_series
     assert second_series is not None
     assert second_series.bars == expected_full
     if symbol == "7203.T":
@@ -580,19 +580,19 @@ def test_foreign_two_phase_backfill_matches_independent_grid(
     window = _window(qtbot, tmp_path / "chart.db", monkeypatch, provider)
     monkeypatch.setattr(_FixedDateTime, "frozen", now)
     recent_series: list[Any] = []
-    original_recent = window._on_chart_recent_ready
+    original_recent = window._single_pane._on_chart_recent_ready
 
     def capture_recent(request: Any, series: Any) -> None:
         recent_series.append(series)
         original_recent(request, series)
 
-    monkeypatch.setattr(window, "_on_chart_recent_ready", capture_recent)
+    monkeypatch.setattr(window._single_pane, "_on_chart_recent_ready", capture_recent)
     window._symbol_bar.symbol_changed.emit(symbol)
     _settled(qtbot, window)
     window._symbol_bar._tf_buttons[timeframe].click()
     _settled(qtbot, window)
 
-    finished = window._current_series
+    finished = window._single_pane._current_series
     assert finished is not None
     assert recent_series, "expected two-phase recent render before backfill"
     history_start = history_policy.history_start(
@@ -817,7 +817,7 @@ def test_loading_futures_chart_leaves_saved_39m_65m_rows_untouched(
     window._symbol_bar.symbol_changed.emit("GC=F")
     _settled(qtbot, window)
 
-    assert window._current_series is not None
-    assert window._current_series.timeframe == Timeframe.MIN30
+    assert window._single_pane._current_series is not None
+    assert window._single_pane._current_series.timeframe == Timeframe.MIN30
     assert window._cache.get_raw_bars(_YAHOO_NS, "GC=F", Timeframe.MIN39, 0, 2**62) == saved_39
     assert window._cache.get_raw_bars(_YAHOO_NS, "GC=F", Timeframe.MIN65, 0, 2**62) == saved_65
