@@ -1,4 +1,5 @@
 from abc import abstractmethod
+from collections.abc import Sequence
 from dataclasses import replace
 from typing import Any
 
@@ -137,13 +138,19 @@ class PolylineTool(DrawingTool):
         placed = self._placed_layout(session, timestamps)
         path = placed + [(event.x, event.y)]
         defaults: dict[str, Any] = session.working_params["defaults"]
+        key = f"{self.key_prefix()}_preview"
         self._append_path(
             render,
-            f"{self.key_prefix()}_preview",
+            key,
             _DrawingStyle(defaults),
             path,
             placed,
         )
+        cursor = self._event_timestamp(event, timestamps)
+        if cursor is not None:
+            # A fresh sequence: the cursor point never enters the session.
+            vertices = [*session.working_params["vertices"], (cursor, event.y)]
+            self._append_measurement(render, series, timestamps, key, vertices, event)
         return render
 
     def advance_drawing(
@@ -265,6 +272,9 @@ class PolylineTool(DrawingTool):
         render = ChartExtensionRender()
         layout = self._layout(updated, timestamps)
         self._append_path(render, session.handle_key, updated, layout, layout)
+        self._append_measurement(
+            render, series, timestamps, session.handle_key, updated.vertices, event,
+        )
         return render
 
     def finish_drag(
@@ -475,6 +485,31 @@ class PolylineTool(DrawingTool):
                     anchor=(0.5, 0.5),
                 )
             )
+
+    def _measurement_marker(
+        self,
+        series: OHLCVSeries,
+        timestamps: np.ndarray,
+        key: str,
+        vertices: Sequence[tuple[int, float]],
+        event: ChartEvent,
+    ) -> MarkerRender | None:
+        # Optional readout shown only while drawing or dragging; tools that
+        # want one override this.
+        return None
+
+    def _append_measurement(
+        self,
+        render: ChartExtensionRender,
+        series: OHLCVSeries,
+        timestamps: np.ndarray,
+        key: str,
+        vertices: Sequence[tuple[int, float]],
+        event: ChartEvent,
+    ) -> None:
+        marker = self._measurement_marker(series, timestamps, key, vertices, event)
+        if marker is not None:
+            render.markers.append(marker)
 
     def _drawing_defaults(self, params: dict[str, Any]) -> dict[str, Any]:
         return {

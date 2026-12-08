@@ -1205,3 +1205,21 @@ def test_clear_go_to_date_keeps_draw_hold_for_explicit_release() -> None:
     assert state.release_draw_hold() is True
     assert state.draw_held is False
     assert state.interactive_series is series
+
+
+def test_held_extension_reload_is_taken_once_and_cleared_by_a_new_load_or_stop() -> None:
+    state = ChartLoadState()
+    state.requested(_request(state))
+    state.hold_extension_reload()
+    assert state.take_held_extension_reload() is True
+    assert state.take_held_extension_reload() is False
+
+    state.hold_extension_reload()
+    state.requested(_request(state, "SPY"))
+    assert state.take_held_extension_reload() is False
+
+    state.hold_extension_reload()
+    state.stop()
+    assert state.take_held_extension_reload() is False
+    state.hold_extension_reload()
+    assert state.take_held_extension_reload() is False

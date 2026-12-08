@@ -187,7 +187,7 @@ EXPORTS
   AxisPriceLabelRender         Render description for a price label on the price axis
   ToolIconLine                 One line segment in a toolbar icon
   ToolIconSpec                 Declarative spec for a tool's toolbar icon
-  MarkerRender                 Render description for a price-chart marker
+  MarkerRender                 Render description for a price-chart text marker, optionally boxed
   FillBetweenRender            Legend-free shading between two bar-aligned arrays
   ChartExtensionRender         Render output produced by an extension
   ChartEvent                   Generic chart interaction event

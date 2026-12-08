@@ -198,6 +198,37 @@ def test_clear_all_removes_untracked_marker_items_from_price_axis(qtbot: object)
     assert marker_items == []
 
 
+def test_marker_fill_is_drawn_updated_and_cleared(qtbot: object) -> None:
+    widget = ChartWidget(
+        on_toggle=lambda _key: None,
+        on_configure=lambda _key: None,
+        on_remove=lambda _key: None,
+        on_add=lambda: None,
+        on_drawing_tool=lambda _name: None,
+        drawing_tools=[],
+    )
+    qtbot.addWidget(widget)  # type: ignore[attr-defined]
+    plot_manager = widget.plot_manager
+    plain = MarkerRender(key="box", x_index=1.0, y_value=100.0, text="A", color="#000000")
+
+    plot_manager.update_marker(plain)
+    item = plot_manager._drawn["box"][MarkerRender].item
+    assert item.fill.style() == Qt.BrushStyle.NoBrush
+
+    plot_manager.update_marker(replace(plain, fill_color="#3b3e45"))
+    assert plot_manager._drawn["box"][MarkerRender].item is item
+    assert item.fill.style() == Qt.BrushStyle.SolidPattern
+    assert item.fill.color().name() == "#3b3e45"
+
+    plot_manager.update_marker(plain)
+    assert item.fill.style() == Qt.BrushStyle.NoBrush
+
+    plot_manager.remove_marker("box")
+    plot_manager.update_marker(replace(plain, fill_color="#3b3e45"))
+    created = plot_manager._drawn["box"][MarkerRender].item
+    assert created.fill.color().name() == "#3b3e45"
+
+
 def test_update_marker_removes_same_key_orphan_items(qtbot: object) -> None:
     widget = ChartWidget(
         on_toggle=lambda _key: None,

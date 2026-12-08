@@ -1392,6 +1392,8 @@ class MainWindow(QMainWindow):
     def _flush_held_history_merge(self) -> None:
         if self._extensions.interacting:
             return
+        if self._load_state.take_held_extension_reload():
+            self._reload_extensions(draw_bars=False)
         if self._load_state.take_deferred_history_refresh():
             self._schedule_history_refresh()
         held_older = self._load_state.pop_held_older_merge()
@@ -1967,7 +1969,12 @@ class MainWindow(QMainWindow):
             self._extension_runtime.set_older_history_may_arrive(False)
             if action is OlderDoneAction.NO_SERIES:
                 if not self._release_held_draw(source_status="connected"):
-                    self._reload_extensions(draw_bars=False)
+                    if self._extensions.interacting:
+                        # A reload now would wipe the drawing or drag preview;
+                        # it runs when the interaction ends.
+                        self._load_state.hold_extension_reload()
+                    else:
+                        self._reload_extensions(draw_bars=False)
         if action is OlderDoneAction.NO_SERIES:
             self._resolve_pending_go_to_date()
             return

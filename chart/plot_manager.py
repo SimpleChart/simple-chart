@@ -889,6 +889,8 @@ class PlotManager:
             drawn.extension_name = None
             item = drawn.item
             item.setText(marker.text, color=marker.color)
+            item.fill = pg.mkBrush(marker.fill_color)
+            item.update()
             if item.textItem.font().pointSize() != marker.font_size:
                 font = QFont()
                 font.setPointSize(marker.font_size)
@@ -906,6 +908,7 @@ class PlotManager:
             text=marker.text,
             color=marker.color,
             anchor=marker.anchor,
+            fill=marker.fill_color,
         )
         font = QFont()
         font.setPointSize(marker.font_size)

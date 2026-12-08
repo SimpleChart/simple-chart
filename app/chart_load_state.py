@@ -102,6 +102,7 @@ class ChartLoadState:
         self._stopping = False
         self._history_progress_ms: int | None = None
         self._history_refresh_deferred = False
+        self._extension_reload_held = False
         self._held_history_merge: HeldMerge | None = None
         self._held_older_merge: HeldMerge | None = None
         self._older_history_stopped: ChartLoadRequest | None = None
@@ -447,6 +448,7 @@ class ChartLoadState:
         self._draw_held = False
         self._history_progress_ms = None
         self._history_refresh_deferred = False
+        self._extension_reload_held = False
         self._older_history_stopped = None
         self._older_history_exhausted = None
         return True
@@ -541,6 +543,15 @@ class ChartLoadState:
             return False
         self._history_refresh_deferred = False
         return True
+
+    def hold_extension_reload(self) -> None:
+        if not self._stopping:
+            self._extension_reload_held = True
+
+    def take_held_extension_reload(self) -> bool:
+        held = self._extension_reload_held
+        self._extension_reload_held = False
+        return held
 
     def finished(
         self,
@@ -828,3 +839,4 @@ class ChartLoadState:
         self._draw_held = False
         self._history_progress_ms = None
         self._history_refresh_deferred = False
+        self._extension_reload_held = False

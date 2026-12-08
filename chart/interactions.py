@@ -105,12 +105,12 @@ class ChartInteractions:
                 self._gesture_cancelled = False
             return False
 
-        if (
-            event.button() != Qt.MouseButton.LeftButton
-            or event.modifiers() != Qt.KeyboardModifier.NoModifier
-        ):
+        if event.button() != Qt.MouseButton.LeftButton:
             return False
 
+        # An active drag owns every move and its release, whatever modifier
+        # the user presses mid-gesture; the modifier gate applies only to
+        # starting a drag.
         if self._drag_active:
             if event.isFinish():
                 if self._scene_pos_in_price_panel(event) and self._drag_finish_cb is not None:
@@ -129,6 +129,9 @@ class ChartInteractions:
                 self.cancel_drag()
             event.accept()
             return True
+
+        if event.modifiers() != Qt.KeyboardModifier.NoModifier:
+            return False
 
         if event.isFinish():
             return False

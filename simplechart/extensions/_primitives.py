@@ -132,6 +132,8 @@ class MarkerRender:
     # (0.5, 0.5) centers the glyph on the point; the default sits it just above,
     # which suits labels that annotate a bar from overhead.
     anchor: tuple[float, float] = (0.5, 0.72)
+    # Background drawn behind the text; None leaves the text unboxed.
+    fill_color: str | None = None
 
 
 @dataclass

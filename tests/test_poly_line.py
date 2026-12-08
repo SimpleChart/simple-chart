@@ -9,7 +9,7 @@ from data.models import Bar, OHLCVSeries, Timeframe
 import tools.poly_line  # noqa: F401
 from tools.poly_line import PolyLineTool
 from tools.poly_line.session_store import PolyLineStore
-from simplechart.api import ChartExtensionAddMode
+from simplechart.api import ChartEvent, ChartExtensionAddMode
 from provider_support import startup_registry
 
 
@@ -18,6 +18,20 @@ def test_poly_line_declares_toolbar_and_icon() -> None:
     assert tool.add_mode() == ChartExtensionAddMode.TOOLBAR
     assert tool.max_vertices() == 15
     assert tool.toolbar_icon() is not None
+
+
+def test_preview_has_no_measurement_box() -> None:
+    tool = PolyLineTool()
+    series = _series()
+    first = ChartEvent(1.0, 100.0, 1, _ts(1), pixel_size_x=0.1, pixel_size_y=0.5)
+    start = tool.start_drawing(series, tool.default_params(), first)
+    assert start.session is not None
+
+    cursor = ChartEvent(3.0, 111.0, 3, _ts(3), pixel_size_x=0.1, pixel_size_y=0.5)
+    render = tool.preview_drawing(series, start.session, cursor)
+
+    assert render is not None
+    assert [m.key for m in render.markers] == ["poly_line_preview__vtx0"]
 
 
 def test_clicks_add_vertices_until_enter_commits(tmp_path: Path) -> None:
@@ -99,3 +113,7 @@ def _runtime(state: State, cache: Cache, store: PolyLineStore) -> ChartExtension
         ChartExtensionStore(state, cache, [store]),
         lookback_days=600,
     )
+
+
+def _ts(index: int) -> int:
+    return int((datetime(2026, 1, 2, tzinfo=timezone.utc) + timedelta(days=index)).timestamp() * 1000)

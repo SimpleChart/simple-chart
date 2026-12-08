@@ -335,6 +335,7 @@ _BAD_FIELDS = [
     ("markers", "y_value", "high"),
     ("markers", "text", 100),
     ("markers", "anchor", (0.5,)),
+    ("markers", "fill_color", _BAD_COLOR),
     ("markers", "font_size", 1 << 32),
     ("markers", "z", "front"),
     ("fills", "first", np.ones(1)),
