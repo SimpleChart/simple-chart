@@ -286,7 +286,9 @@ def test_extension_renders_do_not_prune_the_marker(
     monkeypatch.setattr(controller_module, "INITIAL_EXTENSIONS", _DEFAULT_EXTENSIONS)
     _clock(monkeypatch, _at(10, 30))
     shown = _show(qtbot, window, Timeframe.MIN5)
-    assert [state.name for state in window._single_pane._state.extensions][:3] == ["sma", "sma", "sma"]
+    assert [state.name for state in window._single_pane._state.extensions][:3] == [
+        "five_day_moving_average", "sma", "sma",
+    ]
 
     _assert_marker_at(window, shown)
     window._single_pane._reload_extensions()

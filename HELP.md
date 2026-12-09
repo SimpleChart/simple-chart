@@ -83,7 +83,7 @@ you inspect lower-timeframe detail. An indicator's period counts one of two
 things:
 
 - **Days** counts trading days, so it means the same thing on every timeframe.
-  A 5-day moving average is always 5 days, even on an intraday chart. These
+  Daily SMA 5 uses five trading days, even on an intraday chart. These
   indicators have "Daily" in their names. A futures day starts at 6 p.m.
   Eastern. Crypto pairs quoted in USD, EUR, GBP, JPY, CAD or AUD use UTC days,
   including weekends. Supported foreign stocks and indexes use exchange-local
@@ -138,6 +138,21 @@ displayed on the active chart. The levels stay the same when you switch between
 daily and intraday timeframes. They are not drawn on weekly charts.
 
 Available methods include standard, Fibonacci, and Camarilla pivots.
+
+### 5-Day Moving Average
+
+The chart opens with this line on intraday and daily timeframes. On intraday
+charts, it averages five trading sessions' worth of bar closes. The window
+counts bars, so a half day can make it reach back further. On the daily chart,
+it averages the last five daily closes.
+
+Shading is off by default. Turn on Show Shading in Configure to shade the
+area between the close and the line. Shading is green when the close is above
+a rising line and red when it is below a falling line. Yellow covers the other
+cases, including a flat line or a close on the line.
+
+In Configure, you can also change the line color, width, and style, change the
+up, mixed, and down colors, and set Shading Opacity as a percentage.
 
 ### Anchored VWAP
 

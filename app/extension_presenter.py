@@ -37,6 +37,7 @@ from app.state import ChartExtensionState, State
 from chart.plot_manager import RenderAddress
 from chart.window import ChartWidget
 from data.models import OHLCVSeries, Timeframe
+from data.trading_hours import TradingHours
 from simplechart.api import (
     ChartEvent,
     ChartExtension,
@@ -64,7 +65,8 @@ _LOGGER = logging.getLogger(__name__)
 _DRAWING_PREVIEW_FRAME_MS = 16
 
 DEFAULT_INITIAL_EXTENSIONS: list[tuple[str, dict[str, Any]]] = [
-    ("sma", {"days": 5, "color": "#FFA500", "line_width": 1.0, "line_style": ChoiceParam("solid", LINE_STYLE_OPTIONS)}),  # amber
+    ("five_day_moving_average", {}),
+    # ("sma", {"days": 5, "color": "#FFA500", "line_width": 1.0, "line_style": ChoiceParam("solid", LINE_STYLE_OPTIONS)}),  # replaced by 5-Day Moving Average (user, 2026-12-09)
     ("sma", {"days": 20, "color": "#00CED1", "line_width": 1.0, "line_style": ChoiceParam("solid", LINE_STYLE_OPTIONS)}),  # teal
     ("sma", {"days": 50, "color": "#1E90FF", "line_width": 1.0, "line_style": ChoiceParam("solid", LINE_STYLE_OPTIONS)}),  # blue
 ]
@@ -218,7 +220,9 @@ class ExtensionPresenter(QObject):
     # Per-symbol state & lookback
     # ------------------------------------------------------------------
 
-    def lookback_bars_for(self, symbol: str, timeframe: Timeframe) -> int:
+    def lookback_bars_for(
+        self, symbol: str, timeframe: Timeframe, hours: TradingHours | None,
+    ) -> int:
         """
         Longest history lookback among the extensions the symbol's chart will
         show, mirroring the extension set switch_symbol_state restores for it.
@@ -235,7 +239,7 @@ class ExtensionPresenter(QObject):
             name = state.name
             if name in declared:
                 extension, unit = declared[name]
-                bars = _extension_lookback_bars(name, extension, state.params, timeframe, unit)
+                bars = _extension_lookback_bars(name, extension, state.params, timeframe, unit, hours)
                 if bars is not None:
                     lookbacks.append((name, bars))
         return max(

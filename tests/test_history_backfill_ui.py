@@ -1,13 +1,15 @@
 import threading
 import time
 from datetime import UTC, datetime, timedelta, tzinfo
+from pathlib import Path
 from typing import Any, Self
 from types import SimpleNamespace
 
 import pytest
+from pytestqt.qtbot import QtBot
 
 import app.controller as controller_module
-from app.chart_load_state import ChartLoadPhase
+from app.chart_load_state import ChartLoadPhase, ChartLoadRequest
 from app.chart_pane import ChartPane
 from app.controller import MainWindow
 from data.history_policy import recent_history_start as _recent_history_start
@@ -35,6 +37,7 @@ from simplechart.api import (
     PolylineRender,
     register_extension,
 )
+from test_basis_change import _source_bars
 
 _FIRST = datetime(2026, 6, 1, 13, 30, tzinfo=UTC)
 
@@ -86,13 +89,13 @@ def _series(count: int, first: datetime = _FIRST) -> OHLCVSeries:
     )
 
 
-def _current_request(window: MainWindow) -> Any:
+def _current_request(window: MainWindow, timeframe: Timeframe = Timeframe.MIN5) -> ChartLoadRequest:
     request = window._single_pane._make_chart_load_request(
-        "XBI", Timeframe.MIN5, window._selected_route.connection,
+        "XBI", timeframe, window._selected_route.connection,
     )
     window._single_pane._load_state.requested(request)
     window._single_pane._state.symbol = "XBI"
-    window._single_pane._state.timeframe = Timeframe.MIN5
+    window._single_pane._state.timeframe = timeframe
     return request
 
 
@@ -104,8 +107,11 @@ def _view(window: MainWindow) -> list[tuple[float, float]]:
     ]
 
 
-def _sma_keys(window: MainWindow) -> list[str]:
-    return [key for key in window._single_pane._chart.plot_manager.active_series_keys() if key.startswith("sma_")]
+def _moving_average_keys(window: MainWindow) -> list[str]:
+    return [
+        key for key in window._single_pane._chart.plot_manager.active_series_keys()
+        if key == "five_day_moving_average" or key.startswith("sma_")
+    ]
 
 
 def _phase(window: MainWindow) -> ChartLoadPhase:
@@ -127,7 +133,7 @@ def test_recent_render_then_history_merge_keeps_view_and_indicators(
 
     assert window._single_pane._current_series is recent
     assert not window._single_pane._load_state.is_terminal(request)
-    assert sorted(_sma_keys(window)) == ["sma_20", "sma_5", "sma_50"]
+    assert sorted(_moving_average_keys(window)) == ["sma_20", "sma_50"]
     assert window._data_source_status._source_dot.toolTip().endswith(": Loading older history...")
     status_bar = window.statusBar()
     assert status_bar is not None
@@ -141,9 +147,31 @@ def test_recent_render_then_history_merge_keeps_view_and_indicators(
     assert window._single_pane._current_series is full
     assert window._single_pane._load_state.is_terminal(request)
     assert _view(window) == [(left + 200.0, right + 200.0) for left, right in before]
-    assert sorted(_sma_keys(window)) == ["sma_20", "sma_5", "sma_50"]
+    assert sorted(_moving_average_keys(window)) == ["five_day_moving_average", "sma_20", "sma_50"]
     assert "succeeded" in window._data_source_status._source_dot.toolTip()
     assert warnings == []
+
+
+def test_partial_daily_history_draws_five_day_average_at_205_bars(
+    provider_registry: ProviderRegistry,
+    qtbot: QtBot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    window = _window(provider_registry, qtbot, tmp_path, monkeypatch)
+    pane = window._single_pane
+    request = _current_request(window, Timeframe.DAILY)
+    bars = _source_bars(
+        Timeframe.DAILY, _FIRST - timedelta(days=300), _FIRST - timedelta(days=4),
+    )[-205:]
+    recent = OHLCVSeries("XBI", Timeframe.DAILY, bars[1:])
+    pane._on_chart_recent_ready(request, recent)
+    key = "five_day_moving_average"
+    assert pane._current_series is recent and key not in _moving_average_keys(window)
+
+    window._cache.put_bars(request.cache_namespace, "XBI", Timeframe.DAILY, bars)
+    pane._on_chart_history_progress(request, _ms(bars[0]))
+    qtbot.waitUntil(lambda: key in _moving_average_keys(window))
+    assert pane._current_series is not None and len(pane._current_series.bars) == 205
+    assert _phase(window) is ChartLoadPhase.PARTIAL
 
 
 def test_stale_recent_and_history_results_are_ignored(
@@ -180,7 +208,7 @@ def test_backfill_error_after_recent_render_shows_status_not_dialog(
     status_bar = window.statusBar()
     assert status_bar is not None
     assert "older history" in status_bar.currentMessage().lower()
-    assert sorted(_sma_keys(window)) == ["sma_20", "sma_5", "sma_50"]
+    assert sorted(_moving_average_keys(window)) == ["sma_20", "sma_50"]
 
 
 _FINISHED_DRAG_TIMESTAMPS: list[int | None] = []
@@ -312,15 +340,16 @@ def test_interim_reload_does_not_prepend_partially_backfilled_bars(
 
     assert window._single_pane._current_series is not None
     assert window._single_pane._current_series.bars[0].timestamp == recent.bars[0].timestamp
-    assert sorted(_sma_keys(window)) == ["sma_20", "sma_5", "sma_50"]
+    assert sorted(_moving_average_keys(window)) == ["sma_20", "sma_50"]
 
 
 def _production_recent_start(window: MainWindow, now: datetime) -> datetime:
+    hours = window._route_for_symbol("XBI").aggregator.trading_hours("XBI")
     return _recent_history_start(
         Timeframe.MIN5,
         now - timedelta(days=600),
         now,
-        window._single_pane._extensions.lookback_bars_for("XBI", Timeframe.MIN5),
+        window._single_pane._extensions.lookback_bars_for("XBI", Timeframe.MIN5, hours),
         hours=US_EQUITY,
     )
 
@@ -390,13 +419,13 @@ def test_production_load_renders_recent_window_before_backfill_completes(
         assert recent.bars[0].timestamp >= recent_start
         assert _phase(window) is ChartLoadPhase.PARTIAL
         # The default SMAs render on the recent window.
-        assert sorted(_sma_keys(window)) == ["sma_20", "sma_5", "sma_50"]
+        assert sorted(_moving_average_keys(window)) == ["five_day_moving_average", "sma_20", "sma_50"]
     finally:
         provider.gate.set()
     qtbot.waitUntil(lambda: _phase(window) is ChartLoadPhase.SETTLED, timeout=10_000)
     final = window._single_pane._current_series
     assert final is not None and final.bars[0].timestamp < recent_start
-    assert sorted(_sma_keys(window)) == ["sma_20", "sma_5", "sma_50"]
+    assert sorted(_moving_average_keys(window)) == ["five_day_moving_average", "sma_20", "sma_50"]
     qtbot.waitUntil(lambda: not window._chart_load_tasks, timeout=10_000)
     with Cache(window._db_path, registry=provider_registry) as cache:
         coverage = cache.get_bar_fetch_coverage(
@@ -430,7 +459,7 @@ def test_replacement_load_does_not_reveal_partial_cache_as_complete(
 
     assert window._single_pane._current_series is not None
     assert window._single_pane._current_series.bars[0].timestamp == recent.bars[0].timestamp
-    assert sorted(_sma_keys(window)) == ["sma_20", "sma_5", "sma_50"]
+    assert sorted(_moving_average_keys(window)) == ["sma_20", "sma_50"]
 
 
 def test_failed_load_preserves_settled_daily_trend_line_and_smas_on_reload(
@@ -473,7 +502,7 @@ def test_failed_load_preserves_settled_daily_trend_line_and_smas_on_reload(
         ]
 
     assert len(trend_line_keys()) == 1
-    assert sorted(_sma_keys(window)) == ["sma_20", "sma_5", "sma_50"]
+    assert sorted(_moving_average_keys(window)) == ["five_day_moving_average", "sma_20", "sma_50"]
 
     # Next load fails while LOADING; displayed series is still the settled Daily chart.
     window._single_pane._load()
@@ -486,7 +515,7 @@ def test_failed_load_preserves_settled_daily_trend_line_and_smas_on_reload(
     window._single_pane._reload_extensions()
 
     assert len(trend_line_keys()) == 1
-    assert sorted(_sma_keys(window)) == ["sma_20", "sma_5", "sma_50"]
+    assert sorted(_moving_average_keys(window)) == ["five_day_moving_average", "sma_20", "sma_50"]
 
 
 class _InertTimer:
@@ -795,7 +824,7 @@ def test_history_progress_fills_exposed_left_gap_without_pending_anchor(
     qtbot: Any, tmp_path: Any, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     window = _window(provider_registry, qtbot, tmp_path, monkeypatch)
-    full = _series(500)
+    full = _series(790)
     request = _current_request(window)
     namespace = window._selected_route.cache_namespace
     window._cache.put_bars(namespace, "XBI", Timeframe.MIN5, full.bars)

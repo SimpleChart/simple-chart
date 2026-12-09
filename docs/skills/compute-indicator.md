@@ -4,17 +4,14 @@ Use this when creating or refactoring a compute-style SimpleChart indicator: an
 ordinary chart overlay or panel indicator that primarily converts OHLCV data into
 one or more aligned numpy arrays.
 
-Do not use this as the main guide for drawing tools or indicators that need chart
-context actions, drag handles, persistent drawing state, per-series
-configuration/removal, or custom render primitives. Use
-`docs/skills/interactive-indicator.md` for those.
+Use `docs/skills/drawing-tool.md` for drawing tools and
+`docs/skills/interactive-indicator.md` for indicators that need chart context
+actions, drag handles, persistent state, or per-series configuration/removal.
 
 Read this entire file before writing any code.
 
-**Core rule — extensions are stateless.** Never store mutable state on `self`;
-all state flows through `params` and method arguments. The framework constructs,
-discards, and may share instances freely, so `self`-held state would bleed across
-symbols and timeframes.
+**Core rule — extensions are stateless.** Pass state through `params` and method
+arguments and keep it off `self` (checked by C7).
 
 ---
 
@@ -22,8 +19,7 @@ symbols and timeframes.
 
 Read these files before classifying the work:
 
-- `simplechart/api.py` — the public API surface; every import in a new indicator
-  comes from here
+- `simplechart/api.py` — import extension APIs from here
 - `simplechart/extensions/_base.py` — the ChartExtension ABC, compute() and
   render() contracts, interaction hooks, and default legacy render behavior
 - `simplechart/extensions/_primitives.py` — render primitives
@@ -36,9 +32,8 @@ the capability you are about to build:
 - `indicators/sma.py` — canonical example of a simple vectorized chart
   indicator that calculates from trading-day closes and projects daily values
   onto intraday and weekly charts
-- `indicators/ema/__init__.py` — same pattern as SMA but uses a recurrence-relation
-  kernel (EMA cannot be vectorized); the clearest model for indicators that
-  require a loop where each value depends on the previous one
+- `indicators/ema/__init__.py` — a recurrence kernel where each value depends on
+  the previous one
 - `indicators/avwap/__init__.py` — canonical example of a multi-output indicator
   with anchor-based series keys, custom render output, interaction hooks, and
   `series_arrays` with NumPy cumulative sums (no kernel). Read it here for stable key/render examples; use
@@ -58,7 +53,7 @@ required files for the relevant capability.
 
 ## Step 2 — Clarify requirements
 
-Before writing any code, confirm these with the user:
+Include these questions with the research summary:
 
 1. **What does the indicator compute?** Get a clear description of the math/logic.
 2. **Chart indicator or panel indicator?** Does it plot on the price chart (sharing
@@ -74,8 +69,8 @@ Before writing any code, confirm these with the user:
    - Project plugins may be `.py` files or packages with `__init__.py`.
    - User plugins are currently loaded as `.py` files only.
 6. **Does it need interactivity or persistence?** If it needs context actions,
-   drag handles, persistent drawing state, per-series config/removal, or custom
-   render primitives, switch to `docs/skills/interactive-indicator.md`.
+   drag handles, persistent state, or per-series config/removal, switch to
+   `docs/skills/interactive-indicator.md`.
 
 ---
 
@@ -98,17 +93,13 @@ understanding before implementation. Include:
   code, or proposed dependencies
 - Ambiguities or choices the user must resolve
 
-Prefer external libraries for formulas and validation. Do not add a dependency
-or copy/adapt implementation code without explicit user approval.
-
-Wait for user approval of the research summary before finalizing the spec.
+Prefer external libraries for formulas and validation.
 
 ---
 
 ## Step 4 — Produce the indicator spec
 
-Produce this spec and wait for user approval before reading conditional
-reference files or editing code:
+Put these decisions in one spec for approval before editing code.
 
 ```text
 Indicator type:
@@ -122,6 +113,7 @@ Kernel decision:
 Plugin location:
 Persistence:
 Default indicator:
+File plan:
 Test plan:
 ```
 
@@ -143,32 +135,31 @@ Use this decision table:
 | Long per-bar loop that cannot be expressed clearly with numpy | Yes | Use `_kernel.py` and keep all I/O and object work outside it. |
 | Interaction, persistence, key construction, labels, or small render-array assembly | No | Kernels are only for numeric hot paths. |
 
-State your decision and reasoning to the user before writing any code.
+Include the decision and its reasoning in the spec.
 
 ---
 
 ## Step 6 — Phase gates
 
-Proceed through these gates in order. Stop after each gate, explain what changed
-or what decision was made, and wait for explicit user approval before continuing.
+1. Share the questions and research summary. Wait for the user's answers.
+2. Submit one spec for approval covering the formula, settings, keys, kernel
+   decision, file plan, and test plan.
+3. Build to the end without stopping, including tests and the indicator check.
+4. The user tries the indicator in the app and accepts it.
 
-1. Requirements clarified
-2. Domain research completed and summarized
-3. Requirements spec approved
-4. Conditional reference files read
-5. Kernel decision approved
-6. File plan approved
-7. Kernel implemented, if needed
-8. Indicator implemented
-9. Default registration added, if requested
-10. Tests and verification completed
+If an extension requires changes outside its own package or module, stop and
+treat each app, chart, runtime, data, or public API change as a separate
+boundary-specific side task. The same rule applies to new dependencies,
+copied or adapted code, and changes to approved behavior. Before editing,
+produce a short plan that names the boundary, explains why the extension-only
+change is insufficient, lists the proposed files, identifies behavioral risk,
+and defines focused tests. Wait for approval.
+
+If building needs a workaround, stop and report the cause.
 
 ---
 
 ## Step 7 — Implement
-
-Work in this order, stopping after each piece to explain what you wrote and why.
-Wait for the user to approve before moving to the next step.
 
 ### 7a. The kernel (if needed)
 
@@ -196,7 +187,8 @@ Rules — required for mypyc compilation:
 - No `ABCMeta`, no `getattr`/`setattr`, no `**kwargs`
 - No default mutable arguments
 
-After writing the kernel, add the module path to `pyproject.toml`:
+Include the `pyproject.toml` change in the spec's file plan. Add the kernel module
+path to the compile targets.
 ```toml
 [tool.simplechart.compile]
 targets = [
@@ -231,8 +223,7 @@ from simplechart.api import (
 ```
 
 Required methods:
-- `name(self) -> str` — unique machine-readable key used as registry key and
-  series key prefix (e.g. `"sma"`, `"avwap"`)
+- `name(self) -> str` — unique registry key (e.g. `"sma"`, `"avwap"`)
 - `label(self) -> str` — human-readable name for the Add menu and config dialog
 - `default_params(self) -> dict[str, Any]` — parameter defaults; the config
   dialog infers input widget types automatically:
@@ -242,6 +233,9 @@ Required methods:
   - `ChoiceParam` → dropdown
   - Parameter names should be `snake_case`
 
+  Use `FloatParam` for decimal settings with bounds, a step, or a fixed decimal
+  precision. See `BoundedIndicator` in `tests/test_duplicate_line_guard.py`.
+
   Standard visual params — include these for every indicator that draws lines:
   ```python
   "color":       "#RRGGBB",
@@ -250,19 +244,23 @@ Required methods:
   ```
 
 - `compute(self, series, params) -> dict[str, np.ndarray]` — returns named
-  arrays aligned to `series.bars` (same length); use `np.nan` for invalid bars
+  arrays with `np.nan` for unavailable values
 
-By default, only one dialog-added instance per registered name is allowed.
-Override `identity_params(self) -> tuple[str, ...]` to name the settings that
-distinguish instances, such as `("days",)`. `ChoiceParam` and `FloatParam`
-compare by value. Add and Configure check identity before rendering. Extensions
-with different registry names have separate identities.
+Use `identity_params()` to return the names of settings that distinguish
+instances, as `indicators/sma.py` does with `("days",)` and `("bars",)`. Add and
+Configure use these settings to detect duplicates. With no identity settings,
+only one dialog-added instance per registered name is allowed.
+
+Return one value per bar in compute arrays, line values, fill endpoints, and
+per-bar fill colors (checked by C4).
+
+Treat bars, arrays, daily references, and settings as read-only (checked by C8).
 
 Key rules for `compute()`:
-- Render keys must start with the extension's name. Series keys must be stable
-  and unique across calls — if a key changes between calls, the chart creates
-  a new plot line instead of updating the existing one
-- Use the pattern `f"{name}_{param}"` for keys (e.g. `"sma_50"`)
+- Prefix render keys with `name()`, keep them unique within each primitive kind,
+  keep line keys stable across timeframes and calendars where lines are drawn,
+  and keep all keys and kinds stable when only the forming bar changes
+  (checked by C5).
 - Override `legend_label(series_key, params)` to label lines from the default
   render method. It uses the series key by default. Custom render output sets
   its own labels.
@@ -273,8 +271,8 @@ Key rules for `compute()`:
   declaration rolls at 18:00 ET, and the crypto declaration uses UTC dates
   and a seven-day week. The Daily chart calculates from daily bars.
   Each intraday bar shows the daily value as of that bar, using
-  its close as the session's close so far. When that close equals the daily
-  close, the two values match. Each weekly bar shows the daily value as of
+  its close as the session's close so far. The closing bar matches Daily when
+  their closes agree. Each weekly bar shows the daily value as of
   that week's latest daily row, including today's forming row when available.
   For declarations that allow it, dates without a daily row roll into the
   next available row and keep their own date after the newest row. A missing futures row
@@ -284,13 +282,17 @@ Key rules for `compute()`:
   `intraday_session_dates(timestamps_ms, series.hours, daily_bars)` from
   `simplechart.api`. Use `bars_for_n_days(days, series.timeframe, series.hours)`
   for nominal bar counts.
-- Override `period_unit()` with `PeriodUnit.DAYS` for trading-day periods.
-  The default `PeriodUnit.BARS` counts bars on the current chart. Call
-  `self.period_view(series, params)` for either unit. It supplies the history
-  and current close for each bar, and `PeriodView.rolling` runs window formulas.
-  A weekly bar with no daily row that week yields `np.nan` for Days.
 - Delegate heavy numeric work to the kernel; `compute()` is called on every
   symbol load and timeframe switch
+
+`period_unit()` defaults to `PeriodUnit.BARS` for chart bars. Return
+`PeriodUnit.DAYS` for trading days. In either unit, `period_view(series, params)`
+supplies the history and current close for each bar. See
+`tests/fixtures/shaded_bollinger.py` for `PeriodView.rolling()` in both units.
+In Days mode, a weekly bar with no daily row has `np.nan` as its current close.
+
+To shade between two lines, override `render()` and return a `ChartExtensionRender`
+with a `FillBetweenRender` in `fills`, as `tests/fixtures/shaded_bollinger.py` does.
 
 **For panel indicators only** — override `render_target()`:
 ```python
@@ -300,21 +302,27 @@ def render_target(self) -> str:
 
 Chart indicators do not override this method.
 
-**History while a chart loads** — a first load renders recent bars first and
-adds older history in the background. Override
-`lookback_periods(params) -> int | None` for a lookback in the extension's own
-unit. `history_lookback_days(params)` is the trading-day fallback when
-`lookback_periods` returns `None`. The first fetch is sized to the
-longest lookback on the chart (up to a cap), and the indicator renders as soon
-as the loaded bars cover its lookback. A window average returns its window
-(Days or Bars). Recursive smoothing never fully forgets its seed, so return enough
-periods for the seed's weight to fall below display precision and verify it
-against full history: EMA uses `days * 4` (weight about e**-8); Wilder
-smoothing (RSI) decays half as fast and uses `days * 8`. Return `0` when values
-on a truncated chart series are exact. For Days extensions on intraday and
-weekly charts, the host supplies daily reference history through the period
-view and uses a chart-bar lookback of `0`. With no declared lookback, other
-extensions wait for the full history window.
+**History while a chart loads**
+
+| Method | What to return |
+|--------|----------------|
+| `lookback_periods(params)` | For a window of `N` periods, return `N` in the indicator's own unit, Bars or Days, from `period_unit()`. |
+| `history_lookback_days(params)` | Used only when `lookback_periods()` returns `None`. Return trading days on any timeframe, for example five days of bars. |
+
+A bar window declared with `history_lookback_days()` is sized as days. For
+example, declaring a 20-bar Bollinger window this way gives it four weekly bars
+of lookback on a five-day calendar.
+
+Recursive smoothing needs time for its seed to decay. EMA uses `days * 4` and
+Wilder smoothing (RSI) uses `days * 8`. When an indicator draws with partial
+history, C9 holds it to 0.1% of each output's scale on the first visible bars
+compared with full history. The scale is the largest absolute finite value
+across the compared bars.
+
+Return `0` when values on a truncated chart series are exact. Days indicators
+on intraday and weekly charts use daily reference history and a chart-bar
+lookback of `0`. In other cases, if both methods return `None`, the indicator
+waits for the full history window.
 
 End the file with: `register_extension(YourIndicator)`
 
@@ -326,11 +334,12 @@ Project plugins load first. A module can register its own name again. If
 another module already owns the name, the loader rolls back and skips the file
 and shows a notice with the file name and the registered label.
 
-### 7c. Add to INITIAL_EXTENSIONS (optional)
+### 7c. Add to DEFAULT_INITIAL_EXTENSIONS (optional)
 
-File: `app/controller.py`
+File: `app/extension_presenter.py`
 
-Only if the indicator should appear on every chart automatically:
+Include this change in the spec's file plan if the indicator should appear on
+every chart automatically.
 ```python
 ("your_indicator", {"days": 14, "color": "#DA70D6", "line_width": 1.0}),
 ```
@@ -341,20 +350,37 @@ Params not listed here fall back to `default_params()`. `line_style` is a
 
 ## Step 8 — Verify
 
-After all steps are complete:
+Run the automated checks yourself before installing the indicator or handing
+it to the user. They need no window or network.
+
+1. Run these checks:
+   `python -m compileall main.py app chart data indicators providers simplechart tools tests`
+   `python -m pytest`
+2. For a focused mypy check in the approved test plan, run
+   `python -m mypy --follow-imports=skip path/to/touched_file.py`
+3. Run the indicator check on the project module or the user plugin file.
+   Check a user plugin while it is still a draft outside
+   `~/.simplechart/plugins/`, because the app loads plugins from that folder
+   at launch. Copy it there only after the check reports no `FAIL`.
+
+   ```sh
+   python -m simplechart.check_indicator indicators.sma
+   python -m simplechart.check_indicator path/to/draft/my_indicator.py
+   ```
+
+   The check uses bars, daily references, and settings to verify dialog-added
+   indicators. It prints `NOT COVERED` if the module registers a store handler,
+   the indicator overrides a chart interaction hook, or it uses another add
+   mode. A failing check leaves the indicator unfinished.
+4. If a kernel was added, optionally compile it: `python scripts/build_compiled.py`
+
+Then the user tries the indicator in the app:
 
 1. Launch the app: `simplechart`
 2. Load any symbol
 3. Confirm the indicator appears (if default) or can be added via the UI
 4. For panel indicators: confirm it appears in a dedicated panel below volume
 5. Switch timeframes and confirm the values remain correct
-6. If a kernel was added, optionally compile it: `python scripts/build_compiled.py`
-7. Run these checks:
-   `python -m compileall main.py app chart data indicators providers simplechart tools tests`
-   `python -m pytest`
-8. If you need a focused mypy check, ask the user before choosing the target,
-   then run:
-   `python -m mypy --follow-imports=skip path/to/touched_file.py`
 
 ---
 

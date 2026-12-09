@@ -16,7 +16,7 @@ from data.history_policy import INITIAL_VISIBLE_BARS, session_days_to_calendar_d
 from data.models import Bar, OHLCVSeries, Timeframe
 from data.session import daily_bar_date, daily_read_end
 from data.timestamps import datetime_to_ms
-from data.trading_hours import US_EQUITY
+from data.trading_hours import US_EQUITY, TradingHours
 from simplechart.extensions._base import _resolve_period_unit
 from simplechart.extensions._guard import call_extension, is_disabled
 from simplechart.extensions._returns import (
@@ -77,8 +77,9 @@ def _extension_lookback_bars(
     params: dict[str, Any],
     timeframe: Timeframe,
     unit: PeriodUnit,
+    hours: TradingHours | None,
 ) -> int | None:
-    return call_extension(name, _resolve_lookback_bars, extension, params, timeframe, unit)
+    return call_extension(name, _resolve_lookback_bars, extension, params, timeframe, unit, hours)
 
 
 def _resolve_lookback_bars(
@@ -86,6 +87,7 @@ def _resolve_lookback_bars(
     params: dict[str, Any],
     timeframe: Timeframe,
     unit: PeriodUnit,
+    hours: TradingHours | None,
 ) -> int | None:
     periods = _checked_lookback(extension.lookback_periods(params))
     if periods is None:
@@ -102,7 +104,7 @@ def _resolve_lookback_bars(
     if unit == PeriodUnit.DAYS and timeframe != Timeframe.DAILY:
         return 0
     if periods is None and lookback:
-        return bars_for_n_days(lookback, timeframe)
+        return bars_for_n_days(lookback, timeframe, hours)
     return lookback
 
 
@@ -223,7 +225,7 @@ class ChartExtensionRuntime:
             extension, unit = declared[name]
             ext_state.params = self._params_for_state(ext_state)
             lookback_bars = _extension_lookback_bars(
-                name, extension, ext_state.params, series.timeframe, unit,
+                name, extension, ext_state.params, series.timeframe, unit, series.hours,
             )
             if is_disabled(name):
                 continue
@@ -257,8 +259,9 @@ class ChartExtensionRuntime:
         daily_bars: list[Bar],
         daily_reference_start: date | None = None,
     ) -> ChartExtensionRenderPass | None:
-        params = self._params_for_render(
+        params = _params_for_render(
             ext_state.params, daily_bars, daily_reference_start,
+            history_complete=self._history_complete and not self._older_history_may_arrive,
         )
         render = call_extension(ext_state.name, extension.render, series, params, check=checked_render)
         if render is None:
@@ -663,63 +666,15 @@ class ChartExtensionRuntime:
         *,
         editing: ChartExtensionState | None = None,
     ) -> ChartExtensionState | None:
-        return call_extension(proposed.name, self._find_duplicate, extension, proposed, editing)
-
-    def _find_duplicate(
-        self,
-        extension: ChartExtension,
-        proposed: ChartExtensionState,
-        editing: ChartExtensionState | None,
-    ) -> ChartExtensionState | None:
-        keys = checked_identity(extension.identity_params(), checked_params(extension.default_params()))
-
-        def identity(params: dict[str, Any]) -> tuple[Any, ...]:
-            values = (params.get(key) for key in keys)
-            return tuple(
-                value.value if isinstance(value, (ChoiceParam, FloatParam)) else value
-                for value in values
-            )
-
-        proposed_identity = identity(proposed.params)
-        for existing in self._state.extensions:
-            if existing is not editing and existing.name == proposed.name:
-                if identity(existing.params) == proposed_identity:
-                    return existing
-        return None
+        return call_extension(
+            proposed.name, _find_duplicate, extension, proposed, editing, self._state.extensions,
+        )
 
     def config_request(self, series_key: str) -> ChartExtensionConfig | None:
         ext_state = self._state.get_extension_by_series_key(series_key)
         if ext_state is None:
             return None
-        extension = guarded_extension(ext_state.name)
-        if extension is None:
-            return None
-        params = self._params_for_state(ext_state)
-        request = call_extension(
-            ext_state.name,
-            extension.config_for_series,
-            series_key,
-            params,
-            check=checked_config,
-        )
-        if is_disabled(ext_state.name):
-            return None
-        if request is not None:
-            return request
-        return call_extension(ext_state.name, self._default_config, extension, ext_state.params)
-
-    def _default_config(
-        self, extension: ChartExtension, params: dict[str, Any],
-    ) -> ChartExtensionConfig:
-        label = checked_name(extension.label())
-        defaults = checked_params(extension.default_params())
-        # Settings added after an instance was saved appear with their defaults.
-        dialog_params = defaults | params
-        for key, default in defaults.items():
-            value = dialog_params[key]
-            if isinstance(default, FloatParam) and type(value) in (int, float):
-                dialog_params[key] = replace(default, value=float(value))
-        return ChartExtensionConfig(label=label, params=dialog_params)
+        return config_request(ext_state, series_key, self._params_for_state)
 
     def apply_config(
         self,
@@ -730,33 +685,10 @@ class ChartExtensionRuntime:
         ext_state = self._state.get_extension_by_series_key(series_key)
         if ext_state is None:
             return None
-        extension = guarded_extension(ext_state.name)
-        if extension is None:
-            return None
-        if extension_adds_with(ext_state.name, extension, ChartExtensionAddMode.DIALOG):
-            duplicate = self.duplicate_extension(
-                extension, ChartExtensionState(ext_state.name, params), editing=ext_state,
-            )
-            if duplicate is not None:
-                return duplicate
-        if is_disabled(ext_state.name):
-            return None
-        mutation = call_extension(
-            ext_state.name,
-            extension.apply_config_to_series,
-            series_key,
-            self._params_for_state(ext_state),
-            params,
-            y_range=y_range,
-            check=checked_mutation,
+        return apply_config(
+            ext_state, series_key, params, self._state.extensions,
+            self._params_for_state, self.apply_mutation, y_range,
         )
-        if is_disabled(ext_state.name):
-            return None
-        if mutation is not None:
-            self.apply_mutation(mutation)
-        else:
-            ext_state.params = params
-        return None
 
     def remove(self, series_key: str) -> ChartExtensionRemoval | None:
         ext_state = self._state.get_extension_by_series_key(series_key)
@@ -814,23 +746,6 @@ class ChartExtensionRuntime:
     def _params_for_state(self, ext_state: ChartExtensionState) -> dict[str, Any]:
         return self._extension_store.params_for(ext_state.name, ext_state.params)
 
-    def _params_for_render(
-        self,
-        base_params: dict[str, Any],
-        daily_bars: list[Bar],
-        daily_reference_start: date | None,
-    ) -> dict[str, Any]:
-        # Keep daily reference history out of the stored params. Anchored
-        # extensions use _history_complete to tell if older bars may arrive.
-        params = {
-            **base_params,
-            "_daily_bars": daily_bars,
-            "_history_complete": self._history_complete and not self._older_history_may_arrive,
-        }
-        if daily_reference_start is not None:
-            params["_daily_reference_start"] = daily_reference_start
-        return params
-
     def daily_references_changed(self, series: OHLCVSeries) -> bool:
         if series.timeframe == Timeframe.DAILY:
             # Daily candles already carry their source into the worker's comparison.
@@ -879,6 +794,120 @@ class ChartExtensionRuntime:
         if 0 <= idx < len(series.bars) and abs(x - idx) <= 0.75:
             return idx
         return None
+
+
+def _find_duplicate(
+    extension: ChartExtension,
+    proposed: ChartExtensionState,
+    editing: ChartExtensionState | None,
+    states: list[ChartExtensionState],
+) -> ChartExtensionState | None:
+    keys = checked_identity(extension.identity_params(), checked_params(extension.default_params()))
+
+    def identity(params: dict[str, Any]) -> tuple[Any, ...]:
+        values = (params.get(key) for key in keys)
+        return tuple(
+            value.value if isinstance(value, (ChoiceParam, FloatParam)) else value
+            for value in values
+        )
+
+    proposed_identity = identity(proposed.params)
+    for existing in states:
+        if existing is not editing and existing.name == proposed.name:
+            if identity(existing.params) == proposed_identity:
+                return existing
+    return None
+
+
+def config_request(
+    ext_state: ChartExtensionState,
+    series_key: str,
+    params_for_state: Callable[[ChartExtensionState], dict[str, Any]],
+) -> ChartExtensionConfig | None:
+    extension = guarded_extension(ext_state.name)
+    if extension is None:
+        return None
+    params = params_for_state(ext_state)
+    request = call_extension(
+        ext_state.name,
+        extension.config_for_series,
+        series_key,
+        params,
+        check=checked_config,
+    )
+    if is_disabled(ext_state.name):
+        return None
+    if request is not None:
+        return request
+    return call_extension(ext_state.name, _default_config, extension, ext_state.params)
+
+
+def _default_config(
+    extension: ChartExtension, params: dict[str, Any],
+) -> ChartExtensionConfig:
+    label = checked_name(extension.label())
+    defaults = checked_params(extension.default_params())
+    # Settings added after an instance was saved appear with their defaults.
+    dialog_params = defaults | params
+    for key, default in defaults.items():
+        value = dialog_params[key]
+        if isinstance(default, FloatParam) and type(value) in (int, float):
+            dialog_params[key] = replace(default, value=float(value))
+    return ChartExtensionConfig(label=label, params=dialog_params)
+
+
+def apply_config(
+    ext_state: ChartExtensionState,
+    series_key: str,
+    params: dict[str, Any],
+    states: list[ChartExtensionState],
+    params_for_state: Callable[[ChartExtensionState], dict[str, Any]],
+    apply_mutation: Callable[[ChartExtensionMutation], None],
+    y_range: tuple[float, float] | None = None,
+) -> ChartExtensionState | None:
+    extension = guarded_extension(ext_state.name)
+    if extension is None:
+        return None
+    if extension_adds_with(ext_state.name, extension, ChartExtensionAddMode.DIALOG):
+        duplicate = call_extension(
+            ext_state.name, _find_duplicate, extension,
+            ChartExtensionState(ext_state.name, params), ext_state, states,
+        )
+        if duplicate is not None:
+            return duplicate
+    if is_disabled(ext_state.name):
+        return None
+    mutation = call_extension(
+        ext_state.name,
+        extension.apply_config_to_series,
+        series_key,
+        params_for_state(ext_state),
+        params,
+        y_range=y_range,
+        check=checked_mutation,
+    )
+    if is_disabled(ext_state.name):
+        return None
+    if mutation is not None:
+        apply_mutation(mutation)
+    else:
+        ext_state.params = params
+    return None
+
+
+def _params_for_render(
+    base_params: dict[str, Any],
+    daily_bars: list[Bar],
+    daily_reference_start: date | None,
+    *,
+    history_complete: bool,
+) -> dict[str, Any]:
+    # Keep daily reference history out of the stored params. Anchored
+    # extensions use _history_complete to tell if older bars may arrive.
+    params = {**base_params, "_daily_bars": daily_bars, "_history_complete": history_complete}
+    if daily_reference_start is not None:
+        params["_daily_reference_start"] = daily_reference_start
+    return params
 
 
 def guarded_extension(name: str) -> ChartExtension | None:

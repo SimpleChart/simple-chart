@@ -1425,11 +1425,12 @@ def test_timeframe_switch_uncached_two_stage_merge_preserves_centred_view(
     backfill_reached = threading.Event()
     release_backfill = threading.Event()
     window = _alpaca_window(qtbot, tmp_path / "test.db", monkeypatch, source)
+    hours = window._route_for_symbol(_SYMBOL).aggregator.trading_hours(_SYMBOL)
     recent_start = history_policy.recent_history_start(
         Timeframe.MIN30,
         _ALPACA_FETCH_START,
         _NOW,
-        window._single_pane._extensions.lookback_bars_for(_SYMBOL, Timeframe.MIN30),
+        window._single_pane._extensions.lookback_bars_for(_SYMBOL, Timeframe.MIN30, hours),
         hours=US_EQUITY,
     )
 

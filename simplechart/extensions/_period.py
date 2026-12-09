@@ -1,7 +1,8 @@
 import weakref
 from collections.abc import Callable
+from contextvars import ContextVar
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import date, datetime, tzinfo
 from enum import Enum
 from typing import cast
 
@@ -22,6 +23,12 @@ from simplechart.extensions._series_arrays import series_arrays
 
 
 _ROLLING_CHUNK_VALUES = 65_536
+_smoothing_time: ContextVar[datetime | None] = ContextVar("_smoothing_time", default=None)
+
+
+def _smoothing_now(zone: tzinfo) -> datetime:
+    fixed = _smoothing_time.get()
+    return datetime.now(zone) if fixed is None else fixed.astimezone(zone)
 
 
 class PeriodUnit(Enum):
@@ -273,7 +280,7 @@ def smooth_intraday(
                 if view._raw_session_dates is not None
                 else session_dates(hours, wall_times(hours, timestamps_ms))
             )
-        fractions = session_blend_fractions(hours, timestamps_ms, dates, bar_minutes, datetime.now(hours.timezone))
+        fractions = session_blend_fractions(hours, timestamps_ms, dates, bar_minutes, _smoothing_now(hours.timezone))
 
     previous = view.prior_close()
     anchors = np.where(np.isnan(previous.current), np.nan, formula(previous))
@@ -303,7 +310,7 @@ def _regular_blend_fractions(
     last = np.r_[first[1:] - 1, len(timestamps_ms) - 1]
     open_minutes = minutes_since_midnight(hours.open)
     bar_ends = (local_times - sample_dates) / np.timedelta64(1, "m") - open_minutes + bar_minutes
-    today_date = datetime.now(hours.timezone).date()
+    today_date = _smoothing_now(hours.timezone).date()
     today = np.datetime64(today_date, "D")
     duration = hours.duration_minutes
     session_lengths = np.where(sessions < today, np.minimum(bar_ends[last], duration), duration)

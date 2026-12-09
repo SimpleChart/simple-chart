@@ -141,7 +141,7 @@ def test_daily_and_regular_sma_share_the_add_menu_chart_and_legend(
     legend = window._single_pane._chart.legend
     drawn = window._single_pane._chart.plot_manager._drawn
     assert {key: item.text() for key, item in legend._labels.items()} == {
-        "sma_5": "Daily SMA 5", _DAILY_20: "Daily SMA 20", "sma_50": "Daily SMA 50",
+        "five_day_moving_average": "5-Day Moving Average", _DAILY_20: "Daily SMA 20", "sma_50": "Daily SMA 50",
         "five_day_marker": "5-Day Marker",
     }
     _legend_click(window, monkeypatch, _DAILY_20, "Remove")

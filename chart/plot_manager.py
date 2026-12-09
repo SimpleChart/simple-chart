@@ -20,7 +20,6 @@ from dataclasses import dataclass
 from datetime import tzinfo
 from functools import partial
 from itertools import count
-from sys import float_info
 from typing import Any, Callable, Protocol, cast
 
 import numpy as np
@@ -49,6 +48,7 @@ from chart.viewport import (
 from data.models import ChartTimeMode, OHLCVSeries, Timeframe
 from data.session import daily_bar_date
 from data.trading_hours import US_EQUITY, TradingHours
+from simplechart._draw_checks import validate_series_values
 from simplechart.api import (
     AxisPriceLabelRender,
     FillBetweenRender,
@@ -580,7 +580,7 @@ class PlotManager:
     ) -> None:
         """Draw or update a single extension plot line directly from a numpy array."""
         expected_len = len(self._bar_timestamps_ns) if self._bar_timestamps_ns is not None else None
-        _validate_series_values(values, expected_len)
+        validate_series_values(values, expected_len)
         pen = _make_pen(color, width, style)
 
         raw = np.asarray(values, dtype=float)
@@ -954,21 +954,8 @@ class PlotManager:
 
 
 # ------------------------------------------------------------------
-# Private helpers — validation and bar coordinate conversion
+# Private helpers — bar coordinate conversion
 # ------------------------------------------------------------------
-
-def _validate_series_values(values: np.ndarray, bar_count: int | None) -> None:
-    array = np.asarray(values)
-    if array.ndim != 1 or (bar_count is not None and len(array) != bar_count):
-        raise ValueError("Series must have one value per bar")
-    if array.dtype.kind not in "biuf":
-        raise TypeError("Series values must have a real numeric dtype")
-    if array.dtype.kind == "f":
-        largest = np.fmax.reduce(np.abs(array), initial=0.0)
-        limit = min(float_info.max, float(np.finfo(array.dtype).max)) / 4
-        if float(largest) > limit:
-            raise ValueError("Series values exceed the range supported by the chart")
-
 
 def _bar_timestamps_ms(series: OHLCVSeries) -> np.ndarray:
     """

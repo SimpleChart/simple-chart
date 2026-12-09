@@ -43,8 +43,8 @@ Reference tools — model new tools on these:
 
 - `tools/vertical_line/` — minimal one-click tool; both persistence axes `USER`,
   with two Configure toggles.
-- `tools/fib_retracement/` — two-anchor click-drag-out tool; both axes
-  `FIXED_OFF` (timeframe-scoped, volatile); per-level segments with handles and
+- `tools/fib_retracement/` — two-anchor click-drag-out tool; timeframe axis
+  `FIXED_OFF`, session axis `USER`; per-level segments with handles and
   labels.
 
 Note: built-in line tools under `tools/` share internal helpers (`tools/_line/`,
@@ -88,10 +88,8 @@ base reads it via `wants_timeframe_persistence` / `wants_session_persistence`.
 
 Research the tool's accepted definition, interaction model, and any geometry
 (anchors, levels, price/time math). Cite primary or authoritative references.
-Summarize for the user — what it draws, the exact interaction rules, the chart
-coordinates involved, timeframe/session assumptions, and any ambiguities — and
-wait for approval before finalizing the spec. Do not add a dependency or
-copy/adapt code without explicit approval.
+Summarize what the tool draws, the interaction rules, chart coordinates,
+timeframe/session assumptions, and open questions.
 
 ---
 
@@ -101,6 +99,7 @@ copy/adapt code without explicit approval.
 Tool name / label:
 Add mode:                 TOOLBAR | CONTEXT
 Drawing interaction:      one-click commit | click-drag-out two anchors | ...
+Geometry / formula:
 Record model:             frozen dataclass fields (incl. timeframe, updated_at_ms, age_off_days, and any USER flags)
 Render keys:              stable per-drawing key scheme
 Render primitives:        segments / vertical lines / markers used
@@ -109,6 +108,8 @@ Config / removal:         Configure params (incl. persistence toggles for USER a
 Persistence:              timeframe axis = FIXED_ON | FIXED_OFF | USER
                           session axis   = FIXED_ON | FIXED_OFF | USER
                           defaults for any USER axis
+Kernel decision:
+File plan:
 Test plan:
 ```
 
@@ -135,29 +136,25 @@ Test plan:
   sees only a fixed notice naming the extension's label.
 - Plugins never receive credentials, and must not try to read them. Plugins
   are trusted code: they run in the app's process with its permissions.
-- If a tool needs a change outside its own package (app, chart, runtime, data,
-  public API), stop and treat each as a separate boundary-specific side task:
-  name the boundary, explain why the tool-only change is insufficient, list the
-  files, identify behavioral risk, and define focused tests before editing.
+- If an extension requires changes outside its own package or module, stop and
+  treat each app, chart, runtime, data, or public API change as a separate
+  boundary-specific side task. The same rule applies to new dependencies,
+  copied or adapted code, and changes to approved behavior. Before editing,
+  produce a short plan that names the boundary, explains why the extension-only
+  change is insufficient, lists the proposed files, identifies behavioral risk,
+  and defines focused tests. Wait for approval.
 
 ---
 
 ## Phase Gates
 
-Proceed in order. Stop after each gate, explain what changed, and wait for
-explicit user approval before continuing.
+1. Share the questions and research summary. Wait for the user's answers.
+2. Submit one spec for approval covering the geometry or formula, settings,
+   keys, kernel decision, file plan, and test plan.
+3. Build to the end without stopping, including tests.
+4. The user tries the tool in the app and accepts it.
 
-1. Requirements clarified
-2. Domain research completed and summarized
-3. Spec approved
-4. Reference files read
-5. File plan approved
-6. Record model + tool behavior implemented
-7. Drawing interaction implemented
-8. Hit testing and drag implemented
-9. Config / removal implemented
-10. DrawingStore subclass implemented
-11. Tests and verification completed
+If building needs a workaround, stop and report the cause.
 
 ---
 
@@ -263,8 +260,8 @@ contract no longer exists.
   switch timeframes (does it show/hide as declared, and reappear on return?) and
   restart the app (does it survive only if session-durable?). For a `USER` axis,
   flip the Configure toggle and re-check.
-- If you need a focused mypy check, ask the user before choosing the target, then
-  run `python -m mypy --follow-imports=skip path/to/touched_file.py`.
+- For a focused mypy check in the approved test plan, run
+  `python -m mypy --follow-imports=skip path/to/touched_file.py`.
 
 ---
 

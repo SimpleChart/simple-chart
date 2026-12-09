@@ -125,7 +125,8 @@ def test_user_days_declaration_drives_reference_window_lookback_and_reference_on
     displayed = window._single_pane._current_series
     assert request is not None and displayed is not None
     assert request.lookback_bars == 0
-    assert window._single_pane._extensions.lookback_bars_for(_SYMBOL, Timeframe.DAILY) == 10_000
+    hours = window._route_for_symbol(_SYMBOL).aggregator.trading_hours(_SYMBOL)
+    assert window._single_pane._extensions.lookback_bars_for(_SYMBOL, Timeframe.DAILY, hours) == 10_000
     assert renders[0] == (timeframe == Timeframe.WEEKLY, True)
     assert any(tf == Timeframe.DAILY and start == source.floor for tf, start, _ in source.calls)
     references = window._cache.get_bars(
@@ -356,12 +357,54 @@ def test_valid_lookbacks_keep_their_sizing_and_deferral(
     timeframe = Timeframe.MIN5
     window._single_pane._extensions.loaded_symbol = _SYMBOL
     window._single_pane._state.extensions = [ChartExtensionState(_FAULT, {"period": 3})]
-    assert window._single_pane._extensions.lookback_bars_for(_SYMBOL, timeframe) == bars
+    hours = window._route_for_symbol(_SYMBOL).aggregator.trading_hours(_SYMBOL)
+    assert window._single_pane._extensions.lookback_bars_for(_SYMBOL, timeframe, hours) == bars
     series = OHLCVSeries(_SYMBOL, timeframe, [_price_bar(_at(date(2026, 10, 26), 9, 30), 100)])
     runtime = window._single_pane._extension_runtime
     assert bool(runtime.render_all(series, history_complete=False)) == (periods == 0)
     assert bool(runtime.render_all(series))
     assert not _guard.is_disabled(_FAULT)
+
+
+@pytest.mark.parametrize(("symbol", "lookback_bars"), [
+    (_SYMBOL, 390), ("ES=F", 1380), ("BTC-USD", 1440), ("VOD.L", 510),
+])
+def test_bars_day_lookback_uses_declared_hours(
+    symbol: str, lookback_bars: int,
+    qtbot: QtBot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class LookbackProbe(_BarsProbe):
+        def name(self) -> str:
+            return _FAULT
+
+        def lookback_periods(self, params: dict[str, Any]) -> None:
+            return None
+
+        def history_lookback_days(self, params: dict[str, Any]) -> int:
+            return 5
+
+    register_extension(LookbackProbe)
+    window = _window(qtbot, tmp_path / "chart.db", monkeypatch, _LimitedDailySource(None))
+    monkeypatch.setattr(controller, "INITIAL_EXTENSIONS", [(_FAULT, {})])
+    pane = window._single_pane
+    pane._state.timeframe = Timeframe.MIN5
+    pane.set_symbol(symbol)
+    request = pane._load_state.current_request
+    assert request is not None
+
+    pane._extensions.switch_symbol_state(symbol)
+    aggregator = window._route_for_symbol(symbol).aggregator
+    start = _at(date(2026, 10, 26), 9, 30)
+    bars = [
+        _price_bar(start + timedelta(minutes=5 * i), float(100 + i))
+        for i in range(INITIAL_VISIBLE_BARS + lookback_bars)
+    ]
+    runtime = pane._extension_runtime
+    almost = aggregator.series(symbol, Timeframe.MIN5, bars[1:])
+    ready = aggregator.series(symbol, Timeframe.MIN5, bars)
+    assert runtime.render_all(almost, history_complete=False) == []
+    assert [result.state.name for result in runtime.render_all(ready, history_complete=False)] == [_FAULT]
+    assert request.lookback_bars == lookback_bars
 
 
 def test_partial_lookback_estimate_stays_inside_datetime_range(

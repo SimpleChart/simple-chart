@@ -13,11 +13,9 @@ timeframe/session persistence, use `docs/skills/drawing-tool.md` instead. This
 skill is for interactive *indicators* (e.g. Anchored VWAP), which compute from
 data, are added via context menu, and always persist.
 
-**Core rule — extensions are stateless.** Never store mutable state on `self`;
-all state flows through `params`, the event/session objects, and your
-`DrawingStore`. The framework constructs, discards, and may share instances
-freely, so `self`-held state would bleed across drawings, symbols, and
-timeframes.
+**Core rule — extensions are stateless.** Keep state off `self` and pass it
+through `params`, event or session objects, and store handlers as needed
+(checked by C7 for covered indicators).
 
 ## Read First
 
@@ -55,14 +53,11 @@ understanding before implementation. Include:
   code, or proposed dependencies
 - Ambiguities or choices the user must resolve
 
-Prefer external libraries for formulas and validation. Do not add a dependency
-or copy/adapt implementation code without explicit user approval.
-
-Wait for user approval of the research summary before finalizing the spec.
+Prefer external libraries for formulas and validation.
 
 ## Indicator Spec
 
-Before editing code, produce this spec and wait for user approval:
+Put these decisions in one spec for approval before editing code.
 
 ```text
 Indicator type:
@@ -80,6 +75,7 @@ Persistence:
 Kernel decision:
 Plugin location:
 Default indicator:
+File plan:
 Test plan:
 ```
 
@@ -108,31 +104,23 @@ Test plan:
 - Numeric hot paths live in `_kernel.py` and take/return numpy arrays.
 - Project plugins may be `.py` files or packages under `indicators/`. User
   plugins under `~/.simplechart/plugins/` are currently loaded as `.py` files.
-- If an indicator requires changes outside its own package or module, stop and
+- If an extension requires changes outside its own package or module, stop and
   treat each app, chart, runtime, data, or public API change as a separate
-  boundary-specific side task. Before editing those files, produce a short plan
-  that names the boundary, explains why the indicator-only change is
-  insufficient, lists the proposed files, identifies behavioral risk, and
-  defines focused tests.
+  boundary-specific side task. The same rule applies to new dependencies,
+  copied or adapted code, and changes to approved behavior. Before editing,
+  produce a short plan that names the boundary, explains why the extension-only
+  change is insufficient, lists the proposed files, identifies behavioral risk,
+  and defines focused tests. Wait for approval.
 
 ## Phase Gates
 
-Proceed through these gates in order. Stop after each gate, explain what changed
-or what decision was made, and wait for explicit user approval before continuing.
+1. Share the questions and research summary. Wait for the user's answers.
+2. Submit one spec for approval covering the formula, settings, keys, kernel
+   decision, file plan, and test plan.
+3. Build to the end without stopping, including tests and the indicator check.
+4. The user tries the indicator in the app and accepts it.
 
-1. Requirements clarified
-2. Domain research completed and summarized
-3. Requirements spec approved
-4. Conditional reference files read
-5. Boundary and file plan approved
-6. Indicator behavior implemented
-7. Add capability implemented
-8. Context actions implemented, if needed
-9. Hit testing and drag behavior implemented, if needed
-10. Per-series behavior implemented, if needed
-11. Store handler implemented, if needed
-12. Kernel implemented, if needed
-13. Tests and verification completed
+If building needs a workaround, stop and report the cause.
 
 ## Implementation Order
 
@@ -188,7 +176,7 @@ or what decision was made, and wait for explicit user approval before continuing
    - It handles mutations, active-state creation, cleanup, and param injection.
    - Runtime and controller must not know the handler exists.
 
-8. Decide whether a compiled kernel is needed.
+8. Build a compiled kernel if the spec calls for one.
    - Use a kernel for recurrence relations where `result[i]` depends on
      `result[i-1]`.
    - Use a kernel for long numeric per-bar loops that cannot be expressed clearly
@@ -199,14 +187,29 @@ or what decision was made, and wait for explicit user approval before continuing
    - Do not create a kernel for interaction, persistence, key construction, or
      small render-array assembly.
 
-9. Verify.
+9. Verify. Run these checks yourself before installing the indicator or
+   handing it to the user. They need no window or network.
    - Add focused tests for render keys, context action, drag, config/remove, and store behavior.
    - Run:
      `python -m pytest`
      `python -m compileall main.py app chart data indicators providers simplechart tools tests`
-   - If you need a focused mypy check, ask the user before choosing the target,
-     then run:
+   - For a focused mypy check in the approved test plan, run
      `python -m mypy --follow-imports=skip path/to/touched_file.py`
+   - Run the indicator check on the project module or the user plugin file.
+     Check a user plugin while it is still a draft outside
+     `~/.simplechart/plugins/`, because the app loads plugins from that
+     folder at launch. Copy it there only after the check reports no `FAIL`.
+
+     ```sh
+     python -m simplechart.check_indicator indicators.sma
+     python -m simplechart.check_indicator path/to/draft/my_indicator.py
+     ```
+
+     The check uses bars, daily references, and settings to verify dialog-added
+     indicators. It prints `NOT COVERED` if the module registers a store handler,
+     the indicator overrides a chart interaction hook, or it uses another add
+     mode. Verify AVWAP-style indicators outside that scope with their own tests.
+     A failing check leaves the indicator unfinished.
 
 ## Anti-Patterns
 

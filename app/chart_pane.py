@@ -731,13 +731,14 @@ class ChartPane(QWidget):
         history_start: datetime | None = None,
         earliest_display_start: datetime | None = None,
     ) -> ChartLoadRequest:
+        hours = self._route_for_symbol(symbol).aggregator.trading_hours(symbol)
         return ChartLoadRequest(
             generation=self._load_state.next_generation(),
             symbol=symbol,
             timeframe=timeframe,
             connection=connection,
             requested_at=requested_at or self._services.monotonic(),
-            lookback_bars=self._extensions.lookback_bars_for(symbol, timeframe),
+            lookback_bars=self._extensions.lookback_bars_for(symbol, timeframe, hours),
             history_start=history_start,
             earliest_display_start=earliest_display_start,
         )

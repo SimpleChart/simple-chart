@@ -5,6 +5,7 @@ from typing import Any
 
 import numpy as np
 import pytest
+from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import QCheckBox, QDialog, QSpinBox
 from pytestqt.qtbot import QtBot
 
@@ -13,12 +14,15 @@ from app.controller import MainWindow
 from app.extension_config import ExtensionConfigDialog
 from chart.window import ChartWidget
 from data import history_policy
+from data.bar_sync import history_chunks
 from data.models import OHLCVSeries, Timeframe
 from data.trading_hours import US_EQUITY
 from data.provider.base import DataProvider
 from data.provider.config import ProviderConnection
 from data.provider.registry import ProviderRegistry
-from simplechart.api import ChartExtension, ChoiceParam, SeriesRender, get_extension, register_extension
+from simplechart.api import (
+    ChartExtension, ChoiceParam, FillBetweenRender, SeriesRender, get_extension, register_extension,
+)
 from simplechart.extensions import _period, _registry
 from simplechart.extensions._guard import is_disabled
 from test_basis_change import (
@@ -100,6 +104,24 @@ def _compute(window: MainWindow, name: str, days: int, smooth: bool) -> np.ndarr
     return get_extension(name).compute(series, params)[f"{name}_{days}"]
 
 
+def test_new_chart_opens_with_unshaded_amber_five_day_moving_average_first(
+    open_chart: tuple[Callable[[], MainWindow], _AdjustedSource], qtbot: QtBot,
+) -> None:
+    open_window, _ = open_chart
+    window = open_window()
+    _settled(qtbot, window)
+    chart = window._single_pane._chart
+    key = "five_day_moving_average"
+    assert [(name, label.text()) for name, label in chart.legend._labels.items()][:3] == [
+        (key, "5-Day Moving Average"), ("sma_20", "Daily SMA 20"), ("sma_50", "Daily SMA 50"),
+    ]
+    assert "sma_5" not in chart.legend._labels
+    drawn = chart.plot_manager._drawn[key]
+    pen = drawn[SeriesRender].item.opts["pen"]
+    assert (pen.color().name(), pen.style(), pen.widthF()) == ("#ffa500", Qt.PenStyle.SolidLine, 1.0)
+    assert FillBetweenRender not in drawn
+
+
 def test_daily_average_defaults_and_per_line_config_survive_chart_loads(
     open_chart: tuple[Callable[[], MainWindow], _AdjustedSource],
     qtbot: QtBot, monkeypatch: pytest.MonkeyPatch,
@@ -109,17 +131,22 @@ def test_daily_average_defaults_and_per_line_config_survive_chart_loads(
     plots = _capture_plots(window, monkeypatch)
     request = window._single_pane._load_state.current_request
     assert request is not None and request.lookback_bars == 50
-    assert [state.params["smooth_intraday"] for state in window._single_pane._state.extensions] == [True] * 3
+    assert [
+        state.params["smooth_intraday"] for state in window._single_pane._state.extensions if state.name == "sma"
+    ] == [True, True]
 
     window._on_timeframe_changed(Timeframe.MIN30)
     _settled(qtbot, window)
     request = window._single_pane._load_state.current_request
-    assert request is not None and request.lookback_bars == 0
-    first_start, end = next((start, end) for tf, start, end in source.calls if tf == Timeframe.MIN30)
+    assert request is not None and request.lookback_bars == 65
+    fetches = {(start, end) for tf, start, end in source.calls if tf == Timeframe.MIN30}
+    end = max(end for _, end in fetches)
     floor = history_policy.history_start(Timeframe.MIN30, window._selected_route.aggregator, end, US_EQUITY)
-    assert first_start == history_policy.recent_history_start(Timeframe.MIN30, floor, end, 0, hours=US_EQUITY)
+    recent_start = history_policy.recent_history_start(Timeframe.MIN30, floor, end, 65, hours=US_EQUITY)
+    page_span = source.history_page_span(Timeframe.MIN30)
+    assert page_span is not None and set(history_chunks(recent_start, end, page_span)) <= fetches
 
-    for days in (5, 20, 50):
+    for days in (20, 50):
         key = f"sma_{days}"
         assert key in window._single_pane._chart.plot_manager.active_series_keys()
         np.testing.assert_array_equal(plots[key], _compute(window, "sma", days, True))
@@ -161,7 +188,7 @@ def test_daily_average_defaults_and_per_line_config_survive_chart_loads(
     assert original_symbol is not None
     window._on_symbol_changed("QQQ" if original_symbol != "QQQ" else "SPY")
     _settled(qtbot, window)
-    for days in (5, 20, 50):
+    for days in (20, 50):
         np.testing.assert_array_equal(plots[f"sma_{days}"], _compute(window, "sma", days, True))
     _smoothing_dialog(window, monkeypatch, "sma_20", True)
 

@@ -17,6 +17,7 @@ Included indicators:
 - Anchored VWAP
 - Daily Pivot Points
 - Daily Relative Strength Index (RSI)
+- 5-Day Moving Average
 - 5-Day Marker
 
 Included drawing tools:

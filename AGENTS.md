@@ -241,3 +241,5 @@ Read the appropriate skill file before starting any indicator, tool, or
 data provider work.
 Before editing code, produce the spec requested by that skill file and
 wait for approval.
+Before installing an indicator or handing it to the user, run
+`python -m simplechart.check_indicator <plugin.py | module.name>` and fix every `FAIL`.

@@ -9,6 +9,7 @@ from PyQt6.QtGui import QColor, QPainter, QPainterPath
 from PyQt6.QtWidgets import QGraphicsItem, QStyleOptionGraphicsItem, QWidget
 
 from chart._items import YScale
+from simplechart._draw_checks import validate_fill
 from simplechart.api import FillBetweenRender
 
 # Limit Qt's raster work on paths with many disjoint subpaths. A contiguous
@@ -42,30 +43,7 @@ class FillBetweenItem(QGraphicsItem):
         self._viewbox.sigRangeChanged.disconnect(self._view_changed)  # type: ignore[attr-defined]
 
     def set_fill(self, fill: FillBetweenRender, bar_count: int | None) -> None:
-        count = bar_count if bar_count is not None else len(fill.first)
-        for values in (fill.first, fill.second):
-            array = np.asarray(values)
-            if array.shape != (count,):
-                raise ValueError("Fill endpoints must have one value per bar")
-            if array.dtype.kind not in "biuf":
-                # Paint converts the visible slice to float. Check the entire
-                # input here, including slices outside the current viewport.
-                np.asarray(values, dtype=float)
-        if not 0 <= fill.opacity <= 1:
-            raise ValueError("Fill opacity must be between 0 and 1")
-        colors: set[str | None]
-        if isinstance(fill.color, str):
-            colors = {fill.color}
-        else:
-            if len(fill.color) != count:
-                raise ValueError("Fill colors must have one entry per bar")
-            colors = set(fill.color)
-        for color in colors:
-            if color is not None:
-                if not isinstance(color, str):
-                    raise TypeError("Fill colors must be strings or None")
-                brush = pg.mkColor(color)
-                brush.setAlphaF(brush.alphaF() * fill.opacity)
+        validate_fill(fill, bar_count)
 
         self._fill = fill
         self._cache_key = None
