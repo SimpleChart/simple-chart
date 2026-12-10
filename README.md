@@ -3,11 +3,11 @@
 # Simple Chart
 
 Simple Chart is a free desktop stock charting application for swing traders with a 
-clean and intuitive UI.  No more paying for a subscription to use Anchored VWAP or 
-limited configuration indicators. The app comes with customizable indicators and
-drawing tools, along with a robust API for creating
+clean and intuitive UI for works for equites, futures, and crypto.  No more paying 
+for a subscription to use Anchored VWAP or limited configuration indicators. 
+The app comes with customizable indicators and drawing tools, along with a robust API for creating
 [custom extensions](#custom-extensions) using the AI agent of your choice.  
-Supports equities, futures, and crypto so you can use the same tools in a single charting application.
+A single app that lets you use your favorite indicators on equities, crypto, and futures.  
 
 Included indicators:
 
@@ -19,6 +19,7 @@ Included indicators:
 - Daily Relative Strength Index (RSI)
 - 5-Day Moving Average
 - 5-Day Marker
+- Bollinger Bands
 
 Included drawing tools:
 

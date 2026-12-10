@@ -1,8 +1,8 @@
 # Simple Chart Help Guide
 
-Simple Chart is designed to be simple and easy to use; no cruft or complicated UI. It runs natively on Linux, and is supported on macOS and Windows, fully extensible, customizable, and FREE.
+Simple Chart is designed to be simple and easy to use; no cruft or complicated UI. It runs natively on Linux, macOS and Windows, is fully extensible and customizable, and its FREE.
 Extensible because it comes equipped with a robust Indicator and Tool API so you can build your own custom indicators and tools. The API is built specifically to facilitate agentic coding with your AI platform of choice.
-Customizable because the application is source-available and you are free to change it to whatever suits your personal preference. This charting app allows you to customize literally everything; just tell your agent what you want and set it loose.
+Customizable because the application is source-available and you are free to clone and change it to suite your personal preference. This charting app allows you to customize literally everything; just tell your agent what you want and set it loose.
 
 
 ## Chart Navigation
@@ -59,6 +59,7 @@ The price axis should answer "how tall should price movement look?"
 ### Shortcuts
 
 - `Ctrl+r`: Reset the chart view
+- `Ctrl+g`: Go to a specific date
 - `Enter`: Commit a multi-point drawing (such as Poly-Line)
 - `Esc`: Cancel an in-progress drawing or drag, or deactivate the active drawing tool
 
