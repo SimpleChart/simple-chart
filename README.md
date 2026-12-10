@@ -35,31 +35,19 @@ The app runs locally from this source repository on Linux, MacOS, and Windows.
 It uses Python 3.14, and was built natively on Linux and seems to work well on
 both MacOS and Windows.
 
-## Quick Start
-
-The setup process has four basic steps:
-
-1. Create a virtual environment with Python 3.14.
-2. Clone this repository.
-3. Install the app into the virtual environment.
-4. Launch Simple Chart.
-
-Windows users can use `setup.bat`. MacOS and Linux users can use `setup.sh`.
-Manual setup commands are also included below.
 
 
 ## Linux Setup
 
-For Linux, `setup.sh` installs `uv`, creates a Python 3.14 virtual environment, and installs
-Simple Chart in that environment.
-
-From the project folder, run:
+1. Clone or download this repository
+2. From the project folder, run:
 
 ```bash
 sh setup.sh
 ```
+This installs `uv`, creates a Python 3.14 virtual environment, and installs Simple Chart in that environment.
 
-To launch on Linux, or on macOS with terminal diagnostics:
+3. To launch on Linux, or on macOS with terminal diagnostics:
 
 ```bash
 . .venv/bin/activate
@@ -79,7 +67,7 @@ You can also drag the launcher to the Dock.
 
 To "install" the app: 
 
-1. Clone or download this repository.
+1. Clone or download this repository. 
 2. Run `sh setup.sh`
 3. Wait until it says setup is complete.  A shortcut will appear on your desktop.
 4. Double-click the **Simple Chart** desktop shortcut to launch the app.
