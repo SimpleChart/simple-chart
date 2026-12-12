@@ -41,7 +41,7 @@ class RSIIndicator(ChartExtension):
     def default_params(self) -> dict[str, Any]:
         return {
             "days":             14,        # RSI period in trading days
-            "color":            "#DA70D6", # orchid
+            "color":            "#3d3846", # dark charcoal
             "overbought_level": 70.0,
             "oversold_level":   30.0,
         }

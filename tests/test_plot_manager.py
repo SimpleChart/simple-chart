@@ -13,6 +13,7 @@ from app.chart_pane import ChartPane
 from app.controller import MainWindow
 from chart._items import CandlestickItem, _downsample_ohlc, classify_candles
 from chart.plot_manager import _bar_timestamps_ms
+from chart.viewport import _translate_by_pixels
 from chart.window import ChartWidget
 from data.models import Bar, OHLCVSeries, Timeframe
 from data.provider.registry import ProviderRegistry
@@ -582,6 +583,51 @@ def test_wheel_zoom_out_works_immediately_after_overlay_load_without_pan(qtbot: 
     assert after.left() < before.left() - 10.0
     assert after.right() > before.right() + 10.0
     assert wanted[-1] > len(bars)
+
+
+def test_released_extension_panel_does_not_widen_price_pan(qtbot: QtBot) -> None:
+    chart = ChartWidget(
+        on_toggle=lambda _key: None,
+        on_configure=lambda _key: None,
+        on_remove=lambda _key: None,
+        on_add=lambda: None,
+        on_drawing_tool=lambda _name: None,
+        drawing_tools=[],
+    )
+    qtbot.addWidget(chart)
+    chart.resize(1200, 700)
+    chart.show()
+    qtbot.waitExposed(chart)
+    manager = chart.plot_manager
+    series = _minute_series(300, datetime(2026, 6, 1, 13, 30, tzinfo=timezone.utc))
+    manager.draw_candles(series)
+    manager.draw_volume(series)
+    manager.refresh()
+    price_vb = manager.price_viewbox()
+    panel = chart.ensure_extension_panel("rsi")
+    panel_vb = panel.ax.vb
+    QApplication.processEvents()
+    assert panel.ax.isVisible()
+    assert panel_vb.linkedView(0) is price_vb
+
+    chart.release_extension_panel("rsi")
+    QApplication.processEvents()
+    assert not panel.ax.isVisible()
+    # Reproduce the wider pixel geometry seen on the hidden panel in the live chart.
+    panel_vb.resize(price_vb.width() * 1.045, panel_vb.height())
+    assert panel_vb.screenGeometry().width() > price_vb.screenGeometry().width()
+    before = price_vb.viewRect()
+    _translate_by_pixels(price_vb, 30.0, 0.0, axis=0)
+    after = price_vb.viewRect()
+    assert after.left() < before.left()
+    assert after.width() == pytest.approx(before.width())
+    assert panel_vb.linkedView(0) is None
+
+    assert chart.ensure_extension_panel("rsi") is panel
+    QApplication.processEvents()
+    assert panel_vb.linkedView(0) is price_vb
+    _translate_by_pixels(price_vb, -30.0, 0.0, axis=0)
+    assert panel_vb.viewRange()[0] == pytest.approx(price_vb.viewRange()[0])
 
 
 def test_price_axis_formats_currency_to_at_least_two_decimals(qtbot: QtBot) -> None:

@@ -29,7 +29,7 @@ def test_legacy_compute_output_adapts_to_indicator_render() -> None:
         "rsi_14_ref_oversold",
     ]
     assert render.series[0].label == "Daily RSI 14"
-    assert render.series[0].color == "#DA70D6"
+    assert render.series[0].color == "#3d3846"
     assert render.series[0].line_width == 1.0
     assert render.series[0].line_style == "solid"
     assert render.series[0].render_target == "rsi"

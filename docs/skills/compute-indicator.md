@@ -301,6 +301,7 @@ def render_target(self) -> str:
 ```
 
 Chart indicators do not override this method.
+Panel indicators stay on across symbol switches with their settings, and overlay indicators are remembered per symbol.
 
 **History while a chart loads**
 

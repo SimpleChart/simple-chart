@@ -30,6 +30,7 @@ from app.extension_runtime import (
     ChartExtensionRuntime,
     _declared_extensions,
     _extension_lookback_bars,
+    _render_target,
     extension_adds_with,
     guarded_extension,
 )
@@ -104,6 +105,20 @@ def preserves_ui_state_per_symbol(extension_name: str) -> bool:
         return False
     return bool(
         call_extension(extension_name, extension.preserve_ui_state_per_symbol, check=checked_truth)
+    )
+
+
+def _is_panel_extension(name: str) -> bool:
+    target = _render_target(name)
+    return target is not None and target != RENDER_CHART
+
+
+def _copy_extension_ui_state(state: ChartExtensionState) -> ChartExtensionState:
+    return ChartExtensionState(
+        name=state.name,
+        params=copy.deepcopy(state.params),
+        visible=state.visible,
+        series_visibility=copy.deepcopy(state.series_visibility),
     )
 
 
@@ -220,6 +235,16 @@ class ExtensionPresenter(QObject):
     # Per-symbol state & lookback
     # ------------------------------------------------------------------
 
+    def _states_for_symbol(self, symbol: str) -> list[ChartExtensionState]:
+        if symbol == self.loaded_symbol:
+            return self._state.extensions
+        source = self.per_symbol_state.get(symbol)
+        if source is None:
+            source = initial_extension_states(self._get_initial_extensions())
+        overlays = [state for state in source if not _is_panel_extension(state.name)]
+        panels = [state for state in self._state.extensions if _is_panel_extension(state.name)]
+        return overlays + panels
+
     def lookback_bars_for(
         self, symbol: str, timeframe: Timeframe, hours: TradingHours | None,
     ) -> int:
@@ -227,12 +252,7 @@ class ExtensionPresenter(QObject):
         Longest history lookback among the extensions the symbol's chart will
         show, mirroring the extension set switch_symbol_state restores for it.
         """
-        if symbol == self.loaded_symbol:
-            states = self._state.extensions
-        elif symbol in self.per_symbol_state:
-            states = self.per_symbol_state[symbol]
-        else:
-            states = initial_extension_states(self._get_initial_extensions())
+        states = self._states_for_symbol(symbol)
         declared = _declared_extensions(state.name for state in states)
         lookbacks: list[tuple[str, int]] = []
         for state in states:
@@ -248,31 +268,18 @@ class ExtensionPresenter(QObject):
         )
 
     def switch_symbol_state(self, symbol: str) -> None:
-        """Save preserved extension UI state for the leaving symbol and restore for symbol."""
-        if self.loaded_symbol is not None and self.loaded_symbol != symbol:
+        """Restore symbol-specific overlays and carry the current panel indicators."""
+        if self.loaded_symbol == symbol:
+            return
+        if self.loaded_symbol is not None:
             self.per_symbol_state[self.loaded_symbol] = [
-                ChartExtensionState(
-                    name=s.name,
-                    params=copy.deepcopy(s.params),
-                    visible=s.visible,
-                    series_visibility=copy.deepcopy(s.series_visibility),
-                )
-                for s in self._state.extensions
-                if preserves_ui_state_per_symbol(s.name)
+                _copy_extension_ui_state(state)
+                for state in self._state.extensions
+                if not _is_panel_extension(state.name) and preserves_ui_state_per_symbol(state.name)
             ]
-        if self.loaded_symbol != symbol:
-            if symbol in self.per_symbol_state:
-                self._state.extensions = [
-                    ChartExtensionState(
-                        name=s.name,
-                        params=copy.deepcopy(s.params),
-                        visible=s.visible,
-                        series_visibility=copy.deepcopy(s.series_visibility),
-                    )
-                    for s in self.per_symbol_state[symbol]
-                ]
-            else:
-                self._state.extensions = initial_extension_states(self._get_initial_extensions())
+        self._state.extensions = [
+            _copy_extension_ui_state(state) for state in self._states_for_symbol(symbol)
+        ]
         self.loaded_symbol = symbol
 
     # ------------------------------------------------------------------

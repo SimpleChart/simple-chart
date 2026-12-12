@@ -10,7 +10,7 @@ from pytestqt.qtbot import QtBot
 import app.controller as controller_module
 from app.chart_pane import ChartPane
 from app.controller import MainWindow
-from app.extension_presenter import ExtensionPresenter
+from app.extension_presenter import DEFAULT_INITIAL_EXTENSIONS, ExtensionPresenter, initial_extension_states
 from app.extension_runtime import ChartExtensionRenderPass
 from app.state import ChartExtensionState
 from chart._items import CandlestickItem
@@ -32,6 +32,7 @@ from simplechart.api import (
     VerticalLineRender,
 )
 from test_basis_change import _NOW, _settled, _window
+from test_period_model_ui import _RSI, _accept, _add, _legend_click, _period
 
 
 def test_main_window_renders_hollow_red_candle(
@@ -415,6 +416,7 @@ def test_symbol_switch_from_long_to_short_with_rsi_panel_resets_view_and_bar_cou
     window = _window(qtbot, tmp_path / "switch.db", monkeypatch, provider)
     monkeypatch.setattr(controller_module, "INITIAL_EXTENSIONS", [("rsi", {})])
 
+    window._single_pane._state.extensions = initial_extension_states(controller_module.INITIAL_EXTENSIONS)
     window._single_pane._state.timeframe = Timeframe.MIN5
     window._on_symbol_changed("LONG")
     long_bars = _settled(qtbot, window)
@@ -438,6 +440,92 @@ def test_symbol_switch_from_long_to_short_with_rsi_panel_resets_view_and_bar_cou
     assert price_rect.left() < len(short_bars)
     assert price_rect.right() > 0.0
     assert price_rect.right() <= len(short_bars) + 10.0
+
+
+def test_symbol_switch_carries_rsi_settings_and_restores_symbol_overlays(
+    qtbot: QtBot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    window = _window(qtbot, tmp_path / "carry.db", monkeypatch, _SizedSymbolProvider({}))
+    monkeypatch.setattr(controller_module, "INITIAL_EXTENSIONS", DEFAULT_INITIAL_EXTENSIONS)
+    pane = window._single_pane
+    default_keys = {"five_day_moving_average", "sma_20", "sma_50"}
+
+    window._on_symbol_changed("SPY")
+    _settled(qtbot, window)
+    assert default_keys <= pane._chart.legend._labels.keys()
+    _accept(monkeypatch, _RSI)
+    _add(window, monkeypatch, _RSI)
+    _accept(monkeypatch, _RSI, _period(7, "Days"))
+    _legend_click(window, monkeypatch, "rsi_14", "Configure...")
+    _accept(monkeypatch, "Daily Simple Moving Average", _period(25, "Days"))
+    _legend_click(window, monkeypatch, "sma_20", "Configure...")
+    rsi = pane._state.get_extension("rsi")
+    assert rsi is not None and rsi.params["days"] == 7
+    _legend_click(window, monkeypatch, "rsi_7")
+    assert not rsi.visible
+    rsi.series_visibility["rsi_7_ref_overbought"] = True
+    params = rsi.params.copy()
+
+    window._on_symbol_changed("QQQ")
+    _settled(qtbot, window)
+    carried = pane._state.get_extension("rsi")
+    assert carried is not None and carried.params == params
+    assert not carried.visible
+    assert carried.series_visibility == {"rsi_7_ref_overbought": True}
+    assert carried is not rsi and carried.params is not rsi.params
+    assert carried.series_visibility is not rsi.series_visibility
+    assert default_keys | {"rsi_7"} <= pane._chart.legend._labels.keys()
+    assert "sma_25" not in pane._chart.legend._labels
+
+    window._on_symbol_changed("SPY")
+    _settled(qtbot, window)
+    restored = pane._state.get_extension("rsi")
+    assert restored is not None and restored.params == params
+    assert not restored.visible
+    assert restored.series_visibility == carried.series_visibility
+    assert {"rsi_7", "sma_25"} <= pane._chart.legend._labels.keys()
+    assert "sma_20" not in pane._chart.legend._labels
+
+
+def test_first_visit_requests_carried_rsi_lookback(
+    qtbot: QtBot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    window = _window(qtbot, tmp_path / "lookback.db", monkeypatch, _SizedSymbolProvider({}))
+    monkeypatch.setattr(controller_module, "INITIAL_EXTENSIONS", DEFAULT_INITIAL_EXTENSIONS)
+    window._on_symbol_changed("SPY")
+    _settled(qtbot, window)
+    _accept(monkeypatch, _RSI)
+    _add(window, monkeypatch, _RSI)
+
+    pane = window._single_pane
+    hours = window._route_for_symbol("QQQ").aggregator.trading_hours("QQQ")
+    assert pane._extensions.lookback_bars_for("QQQ", Timeframe.DAILY, hours) == 14 * 8
+    window._on_symbol_changed("QQQ")
+    request = pane._load_state.current_request
+    assert request is not None and request.lookback_bars == 14 * 8
+    _settled(qtbot, window)
+
+
+def test_removing_rsi_on_one_symbol_removes_it_from_a_visited_symbol(
+    qtbot: QtBot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    window = _window(qtbot, tmp_path / "remove.db", monkeypatch, _SizedSymbolProvider({}))
+    monkeypatch.setattr(controller_module, "INITIAL_EXTENSIONS", [("rsi", {})])
+    pane = window._single_pane
+    pane._state.extensions = initial_extension_states(controller_module.INITIAL_EXTENSIONS)
+
+    window._on_symbol_changed("SPY")
+    _settled(qtbot, window)
+    assert "rsi_14" in pane._chart.legend._labels
+    window._on_symbol_changed("QQQ")
+    _settled(qtbot, window)
+    _legend_click(window, monkeypatch, "rsi_14", "Remove")
+    assert pane._state.get_extension("rsi") is None
+
+    window._on_symbol_changed("SPY")
+    _settled(qtbot, window)
+    assert pane._state.get_extension("rsi") is None
+    assert all(slot.name != "rsi" for slot in pane._chart._extension_slots)
 
 
 def test_main_window_switching_from_long_series_to_short_series_refits_viewport(

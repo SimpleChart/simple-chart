@@ -480,6 +480,8 @@ class ChartWidget(QWidget):
         """Release the slot assigned to name, hiding the panel."""
         for i, slot in enumerate(self._extension_slots):
             if slot.name == name:
+                slot.panel.ax.vb.setXLink(None)
+                slot.behavior_installed = False
                 slot.panel.ax.reset()
                 slot.panel.ax.hide()
                 self._master.ci.layout.setRowStretchFactor(i + 2, 0)

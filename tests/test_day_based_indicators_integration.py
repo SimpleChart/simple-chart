@@ -12,6 +12,7 @@ import indicators.ema  # noqa: F401
 import indicators.rsi  # noqa: F401
 import indicators.sma  # noqa: F401
 from app.controller import MainWindow
+from app.extension_presenter import initial_extension_states
 from app.state import ChartExtensionState
 from data import history_policy
 from data.aggregator import Aggregator
@@ -406,6 +407,7 @@ def test_weekly_load_fetches_daily_floor_without_requesting_indicator_history(
     monkeypatch.setattr(controller, "INITIAL_EXTENSIONS", [
         (name, get_extension(name).default_params() | {"days": 200}) for name in _NAMES
     ])
+    window._single_pane._state.extensions = initial_extension_states(controller.INITIAL_EXTENSIONS)
     plots = _capture_plots(window, monkeypatch)
     _show(qtbot, window, Timeframe.WEEKLY)
 
