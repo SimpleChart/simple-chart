@@ -386,7 +386,6 @@ def test_large_price_horizontal_line_tool_places_at_candle(
     vb = pm.price_viewbox()
     assert vb.yscale.scalef == 1_000_000.0
 
-    candle_y = _candle_scene_y(window._single_pane._chart)
     scene_pt = vb.mapViewToScene(QPointF(20.0, vb.yscale.invxform(_PRICE)))
     viewport = window._single_pane._chart._master.viewport()
     assert viewport is not None
@@ -408,6 +407,7 @@ def test_large_price_horizontal_line_tool_places_at_candle(
     ]
     assert len(hline_items) == 1
     assert len(tag_items) == 1
+    candle_y = _candle_scene_y(window._single_pane._chart)
     hline_scene_y = float(vb.mapViewToScene(QPointF(20.0, float(hline_items[0].value()))).y())
     assert hline_scene_y == pytest.approx(candle_y, abs=2.0)
     assert float(tag_items[0].pos().y()) == pytest.approx(candle_y, abs=2.0)

@@ -831,7 +831,7 @@ def test_time_labels_before_1970_use_a_platform_safe_conversion(qtbot: Any) -> N
         )
         chart.plot_manager.draw_candles(daily_series)
         volume_bottom.tickValues(0.0, 1.0, 400.0)
-        assert volume_bottom.tickStrings([0.0], 1.0, 1.0) == ["Jan 2"]
+        assert volume_bottom.tickStrings([0.0], 1.0, 1.0) == ["02"]
         crosshair.update(QPointF(0.0, 51.0), show_hline=True)
         assert crosshair.xtext.toPlainText().strip() == "1962-01-02"
 
@@ -857,13 +857,18 @@ def test_time_labels_before_1970_use_a_platform_safe_conversion(qtbot: Any) -> N
             _SYMBOL,
             Timeframe.MIN5,
             [
-                Bar(datetime(2026, 3, 9, 14, 35, tzinfo=UTC), 100.0, 101.0, 99.0, 100.5, 1_000),
-                Bar(datetime(2026, 3, 9, 14, 40, tzinfo=UTC), 100.5, 101.5, 99.5, 101.0, 1_000),
+                Bar(datetime(2026, 3, 9, 13, 55, tzinfo=UTC), 100.0, 101.0, 99.0, 100.5, 1_000),
+                Bar(datetime(2026, 3, 9, 14, 0, tzinfo=UTC), 100.5, 101.5, 99.5, 101.0, 1_000),
             ],
         )
         chart.plot_manager.draw_candles(session_series)
-        volume_bottom.tickValues(0.0, 1.0, 400.0)
-        assert volume_bottom.tickStrings([0.0], 1.0, 1.0) == ["10:35"]
+        ticks = volume_bottom.tickValues(0.0, 1.0, 400.0)
+        assert [
+            label
+            for spacing, values in ticks
+            for x, label in zip(values, volume_bottom.tickStrings(values, 1.0, spacing), strict=True)
+            if x == 1.0
+        ] == ["10:00"]
     finally:
         if previous_tz is None:
             os.environ.pop("TZ", None)
@@ -961,7 +966,7 @@ def test_time_labels_before_1970_avoid_the_local_zone_lookup(
         monkeypatch.undo()
         time_module.tzset()
 
-    assert axis_labels == ["Jan 2"]
+    assert axis_labels == ["02"]
     assert crosshair_label == "1962-01-02"
     assert direct_label == "1962-01-02 12:00"
     assert capfd.readouterr().err == ""

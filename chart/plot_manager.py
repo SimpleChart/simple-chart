@@ -46,7 +46,7 @@ from chart.viewport import (
     unlock_x_pan,
 )
 from data.models import ChartTimeMode, OHLCVSeries, Timeframe
-from data.session import daily_bar_date
+from data.session import daily_bar_date, intraday_session_dates
 from data.trading_hours import US_EQUITY, TradingHours
 from simplechart._draw_checks import validate_series_values
 from simplechart.api import (
@@ -257,7 +257,11 @@ class PlotManager:
         timestamps_ms = _bar_timestamps_ms(series)
         self._bar_timestamps_ns = timestamps_ms * 1_000_000
         self._series_hours = series.hours
-        is_daily = series.timeframe in (Timeframe.DAILY, Timeframe.WEEKLY)
+        bar_minutes = series.timeframe.minutes
+        session_dates = (
+            intraday_session_dates(timestamps_ms, series.hours, []) if bar_minutes is not None else None
+        )
+        bars_per_week = 1 if series.timeframe == Timeframe.WEEKLY else len((series.hours or US_EQUITY).weekdays)
         display_tz = self._display_tz()
 
         for ax in self._all_axes():
@@ -265,7 +269,9 @@ class PlotManager:
             if isinstance(bottom, TimeAxisItem):
                 bottom.set_timestamps(
                     timestamps_ms,
-                    is_daily_or_weekly=is_daily,
+                    session_dates=session_dates,
+                    bar_minutes=bar_minutes,
+                    bars_per_week=bars_per_week,
                     display_tz=display_tz,
                 )
 
