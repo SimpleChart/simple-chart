@@ -20,12 +20,14 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import UTC, date, datetime, time, timedelta
 from numbers import Real
+from threading import Lock
 from typing import Any, Never, cast
 from urllib.parse import urlsplit
 
 import pandas as pd
 import yfinance as yf
 from curl_cffi.requests import exceptions as curl_exceptions
+from yfinance import cache as yf_cache
 from yfinance.exceptions import YFPricesMissingError, YFRateLimitError
 
 from data.aggregator import combine_bars
@@ -57,7 +59,29 @@ from data.session import MARKET_TIMEZONE, daily_bar_date, daily_date_start
 from providers.yahoo import PROVIDER
 
 
+# yfinance leaves per-thread connections open, and its first use is not thread-safe.
+class _ClosingTzCache:
+    def __init__(self) -> None:
+        self._cache = yf_cache._TzCache()
+        self._lock = Lock()
+
+    def lookup(self, key: str) -> str | None:
+        with self._lock:
+            try:
+                return cast(str | None, self._cache.lookup(key))
+            finally:
+                yf_cache._TzDBManager.close_db()
+
+    def store(self, key: str, value: str | None) -> None:
+        with self._lock:
+            try:
+                self._cache.store(key, value)
+            finally:
+                yf_cache._TzDBManager.close_db()
+
+
 yf.config.debug.hide_exceptions = False
+yf_cache._TzCacheManager._tz_cache = _ClosingTzCache()
 
 
 # Mapping from our Timeframe enum to yfinance interval strings.

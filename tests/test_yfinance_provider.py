@@ -1,12 +1,21 @@
-from datetime import UTC, datetime, timedelta
+import gc
 import logging
+from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
+from importlib.util import module_from_spec
+from pathlib import Path
+from threading import Barrier, Thread, current_thread
 
 import pandas as pd
 import pytest
+from yfinance import cache as yf_cache
+from yfinance.data import YfData
 from yfinance.exceptions import YFPricesMissingError
 
 from data.models import Timeframe
 from data.provider.base import HistoryUnavailableError
+from providers.yahoo import implementation
 from providers.yahoo.implementation import (
     YFinanceProvider,
     _level1_from_info,
@@ -16,6 +25,150 @@ from providers.yahoo.implementation import (
     _snapshot_from_fast_info,
     _snapshot_from_price_fields,
 )
+from test_yahoo_history_integration import _Response, _YahooTransport
+
+
+@pytest.fixture
+def isolated_tz_cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
+    cache_dir = tmp_path / "yfinance"
+    with monkeypatch.context() as patch:
+        patch.setattr(yf_cache._TzDBManager, "_db", None)
+        patch.setattr(yf_cache._TzDBManager, "_cache_dir", str(cache_dir))
+        patch.setattr(yf_cache._TzCacheManager, "_tz_cache", None)
+        patch.setattr(yf_cache.tz_db_proxy, "obj", None)
+        spec = implementation.__spec__
+        assert spec is not None and spec.loader is not None
+        try:
+            spec.loader.exec_module(module_from_spec(spec))
+            yield cache_dir
+        finally:
+            yf_cache._TzDBManager.close_db()
+            gc.collect()
+
+
+@pytest.fixture
+def cache_fd_dir() -> Iterator[Path]:
+    fd_dir = Path("/proc/self/fd")
+    if not fd_dir.is_dir():
+        pytest.skip("/proc/self/fd is unavailable")
+
+    gc_was_enabled = gc.isenabled()
+    gc.disable()
+    try:
+        yield fd_dir
+    finally:
+        if gc_was_enabled:
+            gc.enable()
+
+
+def _open_tz_cache_files(fd_dir: Path, cache_dir: Path) -> list[str]:
+    cache_files = {cache_dir / f"tkr-tz.db{suffix}" for suffix in ("", "-wal", "-shm")}
+    open_cache_files: list[str] = []
+    for fd in fd_dir.iterdir():
+        try:
+            target = fd.readlink()
+        except FileNotFoundError:
+            continue
+        if target in cache_files:
+            open_cache_files.append(target.name)
+    return open_cache_files
+
+
+def test_tz_cache_is_installed_without_opening_database(isolated_tz_cache: Path) -> None:
+    assert yf_cache._TzDBManager._db is None
+    assert not isolated_tz_cache.exists()
+    cache = yf_cache.get_tz_cache()
+    assert type(cache).__module__ == implementation.__name__
+    assert cache is yf_cache._TzCacheManager._tz_cache
+
+
+def test_tz_cache_reads_updates_and_deletes_shared_values(isolated_tz_cache: Path) -> None:
+    cache = yf_cache.get_tz_cache()
+    cache.store("SPY", "America/New_York")
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        assert worker.submit(cache.lookup, "SPY").result(timeout=5) == "America/New_York"
+        worker.submit(cache.store, "SPY", "America/Chicago").result(timeout=5)
+        assert cache.lookup("SPY") == "America/Chicago"
+        worker.submit(cache.store, "SPY", None).result(timeout=5)
+        assert cache.lookup("SPY") is None
+
+
+def test_tz_cache_concurrent_first_use(isolated_tz_cache: Path, cache_fd_dir: Path) -> None:
+    cache_type = type(yf_cache.get_tz_cache())
+    worker_count = 14
+    open_cache_files: list[str] = []
+    errors: list[BaseException] = []
+
+    def use_cache(index: int) -> None:
+        key = f"TEST{index}"
+        barrier.wait(timeout=5)
+        if index % 2:
+            assert cache.lookup(key) is None
+        cache.store(key, "America/New_York")
+        assert cache.lookup(key) == "America/New_York"
+
+    for attempt in range(16):
+        cache_dir = isolated_tz_cache / str(attempt)
+        cache_dir.mkdir(parents=True)
+        yf_cache._TzDBManager._db = None
+        yf_cache._TzDBManager._cache_dir = str(cache_dir)
+        yf_cache.tz_db_proxy.initialize(None)
+        cache = cache_type()
+        barrier = Barrier(worker_count)
+        with ThreadPoolExecutor(max_workers=worker_count) as executor:
+            futures = [executor.submit(use_cache, index) for index in range(worker_count)]
+            for future in futures:
+                if (error := future.exception(timeout=5)) is not None:
+                    errors.append(error)
+        open_cache_files.extend(_open_tz_cache_files(cache_fd_dir, cache_dir))
+
+    assert not open_cache_files and not errors, (
+        f"{len(open_cache_files)} open handles and {len(errors)} worker errors: {errors[:3]!r}"
+    )
+
+
+@pytest.mark.parametrize("path", ["bars", "snapshots"])
+def test_tz_cache_does_not_leave_open_handles(
+    path: str, isolated_tz_cache: Path, cache_fd_dir: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    transport = _YahooTransport()
+    request_threads: set[Thread] = set()
+
+    def get(
+        _data: YfData, url: str, params: dict[str, object] | None = None, timeout: float = 30,
+    ) -> _Response:
+        request_threads.add(current_thread())
+        return transport.request(url)
+
+    monkeypatch.setattr(YfData, "get", get)
+    monkeypatch.setattr(YfData, "cache_get", get)
+    provider = YFinanceProvider()
+    start = datetime(2026, 10, 27, tzinfo=UTC)
+    end = datetime(2026, 10, 29, tzinfo=UTC)
+
+    def fetch() -> None:
+        if path == "bars":
+            bars = provider.fetch_bars("SPY", Timeframe.DAILY, start, end)
+            assert [bar.close for bar in bars] == [100.0, 110.0]
+        else:
+            snapshots = provider.fetch_snapshots(["SPY", "QQQ"])
+            assert {symbol: row.last_price for symbol, row in snapshots.items()} == {
+                "SPY": 110.0, "QQQ": 110.0,
+            }
+
+    caller_threads: set[Thread] = set()
+    for _ in range(12):
+        with ThreadPoolExecutor(max_workers=1) as worker:
+            caller_threads.add(worker.submit(current_thread).result(timeout=5))
+            worker.submit(fetch).result(timeout=5)
+
+    assert (isolated_tz_cache / "tkr-tz.db").is_file()
+    assert len(request_threads) >= 12
+    if path == "snapshots":
+        assert request_threads.isdisjoint(caller_threads)
+    else:
+        assert request_threads == caller_threads
+    assert _open_tz_cache_files(cache_fd_dir, isolated_tz_cache) == []
 
 
 def test_fetch_bars_propagates_yahoo_history_errors(
