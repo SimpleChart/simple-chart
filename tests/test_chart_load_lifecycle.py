@@ -52,7 +52,7 @@ def _window(
 def _set_route_provider(window: MainWindow, provider: DataProvider) -> None:
     route = window._selected_route
     replacement = DataRoute(
-        route.registry.aggregator(route.connection, provider),
+        route.registry.aggregator(route.connection, provider, window._provider_session.credential_store),
         route.connection,
         route.registry,
     )
@@ -486,7 +486,9 @@ def test_cancelled_chart_worker_before_run_emits_only_completion(
 
     worker = _FetchWorker(
         window._db_path,
-        provider_registry.aggregator(request.connection, UnexpectedProvider()),
+        provider_registry.aggregator(
+            request.connection, UnexpectedProvider(), window._provider_session.credential_store,
+        ),
         request,
         cancelled,
         registry=provider_registry,
@@ -559,7 +561,9 @@ def test_cancel_during_provider_call_persists_range_then_skips_next_call(
 
     worker = _FetchWorker(
         window._db_path,
-        provider_registry.aggregator(request.connection, BlockingProvider()),
+        provider_registry.aggregator(
+            request.connection, BlockingProvider(), window._provider_session.credential_store,
+        ),
         request,
         cancelled,
         registry=provider_registry,
@@ -912,7 +916,9 @@ def test_fetch_worker_uses_completed_boundaries_for_repeat_load(
         Timeframe.MIN5,
         window._selected_route.connection,
     )
-    aggregator = provider_registry.aggregator(request.connection, EmptyProvider())
+    aggregator = provider_registry.aggregator(
+        request.connection, EmptyProvider(), window._provider_session.credential_store,
+    )
     results: list[OHLCVSeries] = []
     errors: list[str] = []
 
@@ -1027,7 +1033,9 @@ def test_fetch_worker_uses_complete_premarket_equity_cache(
     errors: list[str] = []
     worker = _FetchWorker(
         window._db_path,
-        provider_registry.aggregator(request.connection, NoCallProvider()),
+        provider_registry.aggregator(
+            request.connection, NoCallProvider(), window._provider_session.credential_store,
+        ),
         request,
         registry=provider_registry,
     )
@@ -1128,7 +1136,9 @@ def test_fetch_worker_repairs_stale_premarket_equity_cache(
     errors: list[str] = []
     worker = _FetchWorker(
         window._db_path,
-        provider_registry.aggregator(request.connection, RepairProvider()),
+        provider_registry.aggregator(
+            request.connection, RepairProvider(), window._provider_session.credential_store,
+        ),
         request,
         registry=provider_registry,
     )
@@ -1240,13 +1250,14 @@ def test_real_alpaca_factory_worker_materializes_65m_from_cached_5m(
 
     results: list[OHLCVSeries] = []
     errors: list[str] = []
+    store = SyntheticCredentialStore()
     provider = window._provider_registry.create_provider(
         connection,
-        cast(CredentialStore, SyntheticCredentialStore()),
+        cast(CredentialStore, store),
     )
     worker = _FetchWorker(
         window._db_path,
-        provider_registry.aggregator(connection, provider),
+        provider_registry.aggregator(connection, provider, cast(CredentialStore, store)),
         request,
         registry=provider_registry,
     )
@@ -1489,7 +1500,7 @@ def test_real_alpaca_factory_and_cache_support_two_chart_workers(
         connection, cast(CredentialStore, store),
     )
     window._router.selected_route = DataRoute(
-        provider_registry.aggregator(connection, provider),
+        provider_registry.aggregator(connection, provider, cast(CredentialStore, store)),
         connection,
         provider_registry,
     )

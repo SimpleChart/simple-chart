@@ -1385,7 +1385,7 @@ def test_a_reset_on_a_paged_source_renders_the_recent_window_first(
     request = ChartLoadRequest(1, _SYMBOL, timeframe, connection)
     worker = chart_workers_module.FetchWorker(
         str(db_path),
-        registry.aggregator(request.connection, provider),
+        registry.aggregator(request.connection, provider, UnavailableCredentialStore("test")),
         request,
         registry=registry,
     )

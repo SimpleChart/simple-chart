@@ -15,6 +15,7 @@ from typing import Any
 import pytest
 
 import app.controller as controller_module
+import indicators.avwap  # noqa: F401  (registers the extension and its store)
 from app.controller import MainWindow
 from data.history_policy import OLDEST_HISTORY_START
 from data.session import first_session_open_at_or_after as _first_session_open_at_or_after
@@ -608,6 +609,40 @@ def test_an_anchor_older_than_any_history_renders_once_history_is_exhausted(
 
     assert bars[0].timestamp == _FLOOR
     assert window._single_pane._load_state.older_history_is_stopped()
+
+
+def test_avwap_before_the_history_floor_is_hidden_with_a_status_notice(
+    qtbot: Any,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    db_path = tmp_path / "test.db"
+    timeframe = Timeframe.MIN30
+    floor = _at(date(2025, 3, 10))
+    anchor = _at(date(2025, 3, 5), 10)
+    _seed(db_path, timeframe, _bars(timeframe, floor.date(), _WEDNESDAY), floor, _WEDNESDAY_CLOSE, _ALPACA)
+    with Cache(str(db_path), registry=startup_registry()) as cache:
+        record = cache.put_extension_record(
+            "avwap.anchors", _SYMBOL, _ms(anchor),
+            {"label": "2025-03-05", "color": "#ffffff", "line_width": 1.0,
+             "line_style": "solid", "show_anchor": True},
+        )
+    provider = _FlooredSource(floor)
+    window = _alpaca_window(qtbot, db_path, monkeypatch, provider)
+    _show(qtbot, window, timeframe)
+    pane = window._single_pane
+    qtbot.waitUntil(pane._load_state.older_history_is_stopped, timeout=20_000)
+    bars = _settled(qtbot, window)
+
+    assert bars[0].timestamp == floor
+    assert pane._state.get_extension("avwap") is not None
+    assert pane._extension_runtime.pending_history_start_ms is None
+    assert f"avwap_anchor_{record.record_id}" not in pane._chart.plot_manager.active_series_keys()
+    status_bar = window.statusBar()
+    assert status_bar is not None
+    assert status_bar.currentMessage() == (
+        "AVWAP 2025-03-05 is anchored before the oldest bar available on this chart, so it is not shown."
+    )
 
 
 # ------------------------------------------------------------------

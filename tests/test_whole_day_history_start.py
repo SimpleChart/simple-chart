@@ -29,6 +29,7 @@ from data.session import first_session_open_at_or_after
 from data.trading_hours import US_EQUITY, TradingHours
 from providers.alpaca.implementation import AlpacaProvider
 from data.provider.base import DataProvider
+from data.provider.credentials import UnavailableCredentialStore
 from providers.alpaca import MarketDataFeed
 from provider_support import alpaca_paper_connection, startup_registry
 from providers.yahoo.implementation import YFinanceProvider
@@ -318,7 +319,7 @@ def _load(
     request = _ChartLoadRequest(1, "XBI", timeframe, alpaca_paper_connection())
     worker = _FetchWorker(
         str(db_path),
-        registry.aggregator(request.connection, provider),
+        registry.aggregator(request.connection, provider, UnavailableCredentialStore("test")),
         request,
         registry=registry,
     )

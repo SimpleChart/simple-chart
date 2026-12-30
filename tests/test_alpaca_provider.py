@@ -528,6 +528,27 @@ class _PooledFakeClient(_FakeClient):
         return super().get_stock_snapshot(request_params)
 
 
+def test_close_drains_idle_clients_and_retires_borrowed_clients(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    borrowed, idle = _PooledFakeClient(), _PooledFakeClient()
+    clients = iter((borrowed, idle))
+
+    def create_client(_key: str, _secret: str) -> _PooledFakeClient:
+        return next(clients)
+
+    monkeypatch.setattr(alpaca_provider, "_create_stock_historical_data_client", create_client)
+    provider = AlpacaProvider("key", "secret", MarketDataFeed.IEX)
+    with provider._borrow_client():
+        with provider._borrow_client():
+            pass
+        provider.close()
+        assert idle._session.closed
+        assert not borrowed._session.closed
+    assert borrowed._session.closed
+    assert provider._idle_clients == []
+
+
 def test_production_client_is_created_lazily_and_reused_across_threads_lifo(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -85,6 +85,7 @@ def build_startup_routes(
         registry.aggregator(
             fallback_connection,
             registry.create_provider(fallback_connection, credential_store),
+            credential_store,
         ),
         fallback_connection,
         registry,
@@ -118,7 +119,7 @@ def build_startup_routes(
         )
     return StartupRoutes(
         DataRoute(
-            registry.aggregator(selected_connection, selected_provider),
+            registry.aggregator(selected_connection, selected_provider, credential_store),
             selected_connection,
             registry,
         ),
@@ -280,7 +281,7 @@ class ProviderSession(QObject):
             return
 
         self._pending_route = DataRoute(
-            self._registry.aggregator(connection, provider),
+            self._registry.aggregator(connection, provider, self.credential_store),
             connection,
             self._registry,
         )

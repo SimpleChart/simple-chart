@@ -321,6 +321,7 @@ SAMPLES_BY_PROVIDER: dict[str, tuple[ConformanceSample, ...]] = {
 }
 
 _ALL_SAMPLES = tuple(s for group in SAMPLES_BY_PROVIDER.values() for s in group)
+SAMPLES_BY_PROVIDER["combined"] = SAMPLES_BY_PROVIDER["yfinance"]
 
 
 def test_all_yahoo_recordings_are_registered() -> None:
@@ -503,6 +504,8 @@ def test_discovered_provider_trading_hours_regression_check(package: str) -> Non
 
     spec = import_module(package).PROVIDER
     blocked = [module for module, _dist in spec.required_modules] + [f"{package}.implementation"]
+    if package == "providers.combined":
+        blocked += ["providers.yahoo.implementation", "providers.alpaca.implementation", "alpaca"]
     symbols = list(dict.fromkeys([*(s.symbol for s in SAMPLES_BY_PROVIDER.get(spec.name, ())), *_STRUCTURAL_SYMBOLS]))
     script = """
 import datetime as dt, importlib, json, socket, sys

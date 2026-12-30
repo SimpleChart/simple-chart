@@ -23,7 +23,7 @@ from data.provider.config import ProviderConnection
 from data.provider.credentials import CredentialStore
 from data.provider.registry import ProviderRegistry
 from data.provider.spec import Capability, NamespaceSpec, ProviderSpec
-from data.session import daily_date_start
+from data.session import daily_date_start, first_session_open_at_or_after
 from data.trading_hours import TradingHours
 
 
@@ -250,9 +250,11 @@ class BarComparisonService:
                 request.connection,
                 self._credential_store,
             )
-            aggregator = self._registry.aggregator(request.connection, provider)
+            aggregator = self._registry.aggregator(request.connection, provider, self._credential_store)
             hours = aggregator.trading_hours(symbol)
             earliest = aggregator.earliest_history_start(timeframe, datetime.now(UTC))
+            if earliest is not None and timeframe.is_intraday:
+                earliest = first_session_open_at_or_after(earliest, hours)
             if earliest is not None and timestamp < earliest:
                 return _failed_row(
                     request,

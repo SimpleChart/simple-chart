@@ -233,7 +233,9 @@ def test_whole_load_error_dialog_and_refresh_status_are_shielded(
     exc = _real_error(error_server, label)
     route = window._selected_route
     failing_route = _DataRoute(
-        provider_registry.aggregator(route.connection, _FailingProvider(exc)),
+        provider_registry.aggregator(
+            route.connection, _FailingProvider(exc), window._provider_session.credential_store,
+        ),
         route.connection,
         provider_registry,
     )
@@ -280,7 +282,9 @@ def test_background_history_error_status_bar_is_shielded(
     window._single_pane._on_chart_recent_ready(request, _series(300))
     worker = _FetchWorker(
         window._db_path,
-        provider_registry.aggregator(request.connection, _FailingProvider(exc)),
+        provider_registry.aggregator(
+            request.connection, _FailingProvider(exc), window._provider_session.credential_store,
+        ),
         request,
         registry=provider_registry,
     )
@@ -317,7 +321,9 @@ def test_cached_refresh_error_status_bar_is_shielded(
     window._single_pane._on_chart_cached_ready(request, _series(300))
     worker = _FetchWorker(
         window._db_path,
-        provider_registry.aggregator(request.connection, _FailingProvider(exc)),
+        provider_registry.aggregator(
+            request.connection, _FailingProvider(exc), window._provider_session.credential_store,
+        ),
         request,
         registry=provider_registry,
     )

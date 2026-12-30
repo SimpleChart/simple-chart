@@ -19,17 +19,18 @@ import threading
 from collections import deque
 from collections.abc import Callable, Iterator
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from data import history_policy as policy
-from data.adjustment import BasisChange, detect_basis_change
+from data.adjustment import BasisChange, detect_basis_change, history_join_agrees
 from data.aggregator import Aggregator
 from data.cache import Cache
 from data.errors import describe
 from data.models import Bar, OHLCVSeries, Timeframe
 from data.provider.base import (
+    HistoryJoinError,
     HistoryUnavailableError,
     RequestCancelledError,
     background_request_order_scope,
@@ -485,7 +486,8 @@ def fetch_older_history(
     hours = aggregator.trading_hours(symbol)
     native = aggregator.native_timeframe(timeframe)
     want = policy.older_history_start(timeframe, displayed_start, bars_wanted, hours)
-    limit = aggregator.earliest_history_start(native, now)
+    open_older = aggregator.older_source(symbol, native)
+    limit = aggregator.earliest_history_start(native, now) if open_older is None else None
     if limit is None:
         floor = policy.OLDEST_HISTORY_START
     elif native.is_intraday:
@@ -519,7 +521,9 @@ def fetch_older_history(
                 hours,
                 policy.revisable_daily_start(hours, native, now),
             )
-            if seam:
+            if open_older is not None and not seam:
+                return None, OLDER_EXHAUSTED
+            if open_older is None and seam:
                 # The seam range has cached bars, so the provider has them too:
                 # a refusal here is an error, not missing history.
                 fetched = aggregator.fetch_bars(
@@ -544,21 +548,32 @@ def fetch_older_history(
                     return None, OLDER_RESET
             check_cancelled(cancellation_event)
             coverage_start = ms_to_datetime(coverage[0])
-            try:
-                fetch_bar_range(
-                    aggregator,
-                    cache,
-                    cache_namespace,
-                    symbol,
-                    native,
-                    ms_to_datetime(max(want_ms, floor_ms)),
-                    coverage_start,
-                    coverage_end=coverage_start,
-                    cancellation_event=cancellation_event,
-                    on_history_progress=on_history_progress,
-                )
-            except HistoryUnavailableError:
-                return None, OLDER_EXHAUSTED
+            with open_older() if open_older is not None else nullcontext(aggregator) as source:
+                try:
+                    if open_older is not None:
+                        fetched = source.fetch_bars(
+                            symbol, native, seam[0].timestamp, seam[-1].timestamp + policy.bar_span(native),
+                        )
+                        check_cancelled(cancellation_event)
+                        if not fetched:
+                            return None, OLDER_EXHAUSTED
+                        if not history_join_agrees(seam, fetched):
+                            raise HistoryJoinError()
+                    fetch_bar_range(
+                        source,
+                        cache,
+                        cache_namespace,
+                        symbol,
+                        native,
+                        ms_to_datetime(max(want_ms, floor_ms)),
+                        coverage_start,
+                        coverage_end=coverage_start,
+                        replace_bars=open_older is not None,
+                        cancellation_event=cancellation_event,
+                        on_history_progress=on_history_progress,
+                    )
+                except HistoryUnavailableError:
+                    return None, OLDER_EXHAUSTED
             coverage = cache.get_bar_fetch_coverage(cache_namespace, symbol, native)
             assert coverage is not None
         exhausted = policy.older_history_exhausted(
@@ -952,6 +967,7 @@ def _materialize_synthesized_history_unlocked(
         materialized,
         start_ms,
         target_coverage[1],
+        prune_corrections=aggregator.older_source(symbol, base_timeframe) is not None,
     )
 
 
@@ -1268,7 +1284,10 @@ def reset_for_basis_change(
     """Reset a native timeframe's cache and dependents for a new adjustment basis."""
     check_cancelled(cancellation_event)
     hours = aggregator.trading_hours(symbol)
-    if aggregator.earliest_history_start(timeframe, now) is None:
+    if (
+        aggregator.older_source(symbol, timeframe) is not None
+        or aggregator.earliest_history_start(timeframe, now) is None
+    ):
         boundary_ms = policy.OLDEST_TIMESTAMP_MS
         shown_from_ms = policy.OLDEST_TIMESTAMP_MS
     else:
@@ -1376,6 +1395,7 @@ def fetch_bar_range(
     *,
     coverage_end: datetime | None = None,
     replace_coverage: bool = False,
+    replace_bars: bool = False,
     cancellation_event: threading.Event | None = None,
     on_history_progress: Callable[[int], None] | None = None,
 ) -> None:
@@ -1394,10 +1414,14 @@ def fetch_bar_range(
             replace_coverage,
             cancellation_event,
             on_history_progress,
+            replace_bars=replace_bars,
         )
         return
     new_bars = aggregator.fetch_bars(symbol, timeframe, start, end)
-    if new_bars:
+    start_ms = datetime_to_ms(start)
+    if replace_bars:
+        cache.replace_history_bars(cache_namespace, symbol, timeframe, start_ms, datetime_to_ms(end), new_bars)
+    elif new_bars:
         cache.put_bars(
             cache_namespace, symbol, timeframe, new_bars, hours=aggregator.trading_hours(symbol),
         )
@@ -1408,7 +1432,6 @@ def fetch_bar_range(
         if replace_coverage
         else cache.extend_bar_fetch_coverage
     )
-    start_ms = datetime_to_ms(start)
     coverage_writer(
         cache_namespace,
         symbol,
@@ -1446,6 +1469,8 @@ def fetch_bar_range_chunked(
     replace_coverage: bool,
     cancellation_event: threading.Event | None,
     on_progress: Callable[[int], None] | None = None,
+    *,
+    replace_bars: bool = False,
 ) -> None:
     """
     Fetch newest-first chunks concurrently and commit them in order.
@@ -1467,7 +1492,13 @@ def fetch_bar_range_chunked(
         nonlocal committed, replace_next
         while committed in results:
             bars = results.pop(committed)
-            if bars:
+            chunk_start, chunk_end = chunks[committed]
+            chunk_start_ms = datetime_to_ms(chunk_start)
+            if replace_bars:
+                cache.replace_history_bars(
+                    cache_namespace, symbol, timeframe, chunk_start_ms, datetime_to_ms(chunk_end), bars,
+                )
+            elif bars:
                 cache.put_bars(cache_namespace, symbol, timeframe, bars, hours=hours)
             if replace_next:
                 check_cancelled(cancellation_event)
@@ -1476,7 +1507,6 @@ def fetch_bar_range_chunked(
                 if replace_next
                 else cache.extend_bar_fetch_coverage
             )
-            chunk_start_ms = datetime_to_ms(chunks[committed][0])
             coverage_writer(
                 cache_namespace,
                 symbol,

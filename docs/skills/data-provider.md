@@ -49,6 +49,15 @@ List optional dependencies as `(import_name, distribution_name)` pairs in
   `(value, label)` choices and a default from those choices. Use
   `user_editable` and template `fixed_options` to control which settings
   appear in the connection dialog. SQLite persists these choices.
+- Set `older_history=OlderHistorySource(connection_id, options)` to fetch
+  older intraday bars from another connection once the chart needs history
+  before its cached bars. Both providers must declare `Capability.BARS`.
+  The target must be a registered connection owned by a different provider
+  with no `older_history` declaration. Supply options as a tuple of
+  `(key, value)` pairs with unique keys, declared values, and no conflicts
+  with the target template's fixed options. Omitted options use the target
+  connection's defaults. Discovery skips an invalid declaration and shows a
+  notice.
 - Declare each credential as a `CredentialField` with a label and a
   unique key matching `[a-z][a-z0-9_]*`. Settings generates a masked input
   for each field. The factory receives the connection's validated
@@ -77,6 +86,13 @@ concurrently across worker threads (chart loads, live refreshes, older-history
 paging, and quotes), so any mutable client or transport state must be
 thread-safe. The aggregator synthesizes only 39m and 65m, from 5m or 1m bars.
 Temporary daily bars need native 5m bars.
+
+An `older_history` connection is used only for eligible intraday symbols
+with matching declared trading hours. The registry opens it for each
+older-history request using the target connection's current credentials.
+It calls `DataProvider.close()` when the request ends, including on failure
+or cancellation. The default `close()` does nothing. Override it to release
+any pooled connections or other resources that the provider owns.
 
 Translate SDK failures using the error types in `data/provider/base.py`.
 Pass the application-controlled arguments those types expect. When an error

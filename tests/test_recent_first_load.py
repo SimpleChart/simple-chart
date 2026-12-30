@@ -29,6 +29,7 @@ from data.provider.base import (
     is_background_request,
     request_cancellation,
 )
+from data.provider.credentials import UnavailableCredentialStore
 from provider_support import alpaca_paper_connection, startup_registry
 from data.session import exchange_day_start, is_regular_session_timestamp
 from data.trading_hours import US_EQUITY
@@ -228,7 +229,7 @@ def _load(
     request = _ChartLoadRequest(1, "XBI", timeframe, alpaca_paper_connection())
     worker = _FetchWorker(
         str(db_path),
-        registry.aggregator(request.connection, provider),
+        registry.aggregator(request.connection, provider, UnavailableCredentialStore("test")),
         request,
         cancellation_event,
         registry=registry,
@@ -546,7 +547,7 @@ def _start_worker(
     request = _ChartLoadRequest(1, "XBI", Timeframe.MIN5, alpaca_paper_connection())
     worker = _FetchWorker(
         str(db_path),
-        registry.aggregator(request.connection, provider),
+        registry.aggregator(request.connection, provider, UnavailableCredentialStore("test")),
         request,
         cancellation_event,
         registry=registry,

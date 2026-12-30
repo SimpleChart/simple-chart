@@ -68,7 +68,7 @@ def test_discovered_provider_conformance(package: str, monkeypatch: pytest.Monke
 
         if Capability.NEWS in spec.capabilities:
             # A new news provider must supply a raw SDK response fixture here.
-            if package == "providers.yahoo":
+            if package in ("providers.yahoo", "providers.combined"):
                 from providers.yahoo import implementation
 
                 def get_news(_ticker: object, *, count: int) -> list[dict[str, object]]:

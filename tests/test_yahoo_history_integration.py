@@ -211,11 +211,11 @@ def test_fetch_worker_real_yahoo_failure_emits_error_without_coverage(
     yahoo_transport.fail_history = True
     db_path = str(tmp_path / "test.db")
     request = _ChartLoadRequest(1, "SPY", Timeframe.MIN5, yfinance_connection())
+    store = UnavailableCredentialStore("not needed")
     aggregator = provider_registry.aggregator(
         request.connection,
-        provider_registry.create_provider(
-            request.connection, UnavailableCredentialStore("not needed"),
-        ),
+        provider_registry.create_provider(request.connection, store),
+        store,
     )
     worker = _FetchWorker(db_path, aggregator, request, registry=provider_registry)
     errors: list[str] = []

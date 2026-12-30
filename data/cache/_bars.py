@@ -7,6 +7,7 @@ from threading import Event
 
 import numpy as np
 
+from data.adjustment import SAME_BASIS_TOLERANCE
 from data.cache._common import (
     MAX_TIMESTAMP_MS,
     MIN_TIMESTAMP_MS,
@@ -253,6 +254,78 @@ class _BarsMixin:
             if cancellation is not None and cancellation.is_set():
                 self._conn.rollback()
 
+    def replace_history_bars(
+        self,
+        cache_namespace: str,
+        symbol: str,
+        timeframe: Timeframe,
+        start_ts_ms: int,
+        end_ts_ms: int,
+        bars: list[Bar],
+    ) -> None:
+        """
+        Replace the bars in [start_ts_ms, end_ts_ms) in one transaction. A bar
+        at end_ts_ms belongs to the newer range and is ignored.
+        """
+        owned = [bar for bar in bars if start_ts_ms <= datetime_to_ms(bar.timestamp) < end_ts_ms]
+        with self._conn:
+            self._conn.execute("BEGIN IMMEDIATE")
+            self._prune_replaced_corrections(
+                cache_namespace, symbol, timeframe, start_ts_ms, end_ts_ms - 1, owned,
+            )
+            replace_bar_range(
+                self._conn,
+                cache_namespace,
+                symbol,
+                timeframe,
+                start_ts_ms,
+                end_ts_ms - 1,
+                owned,
+                or_replace=True,
+            )
+
+    def _prune_replaced_corrections(
+        self,
+        cache_namespace: str,
+        symbol: str,
+        timeframe: Timeframe,
+        start_ts_ms: int,
+        end_ts_ms: int,
+        bars: list[Bar],
+    ) -> None:
+        """
+        Delete corrections in the range whose cached bar is about to be removed
+        or replaced on another basis. One without a cached bar is kept: the app
+        removed that bar itself and has already rescaled the correction.
+        """
+        key = (cache_namespace, symbol, timeframe.value)
+        corrected = self._conn.execute(
+            """
+            SELECT bars.timestamp, bars.open, bars.close
+            FROM bar_corrections JOIN bars USING (cache_namespace, symbol, timeframe, timestamp)
+            WHERE cache_namespace = ? AND symbol = ? AND timeframe = ?
+              AND timestamp BETWEEN ? AND ?
+            """,
+            (*key, start_ts_ms, end_ts_ms),
+        )
+        replacements = {datetime_to_ms(bar.timestamp): bar for bar in bars}
+        discarded: list[tuple[str, str, str, int]] = []
+        for stamp, old_open, old_close in corrected:
+            replacement = replacements.get(stamp)
+            if (
+                replacement is None
+                or abs(replacement.open - old_open) > old_open * SAME_BASIS_TOLERANCE
+                or abs(replacement.close - old_close) > old_close * SAME_BASIS_TOLERANCE
+            ):
+                discarded.append((*key, stamp))
+        self._conn.executemany(
+            """
+            DELETE FROM bar_corrections
+            WHERE cache_namespace = ? AND symbol = ? AND timeframe = ? AND timestamp = ?
+            """,
+            discarded,
+        )
+
     def replace_materialized_bars(
         self,
         cache_namespace: str,
@@ -263,9 +336,16 @@ class _BarsMixin:
         bars: list[Bar],
         coverage_start_ts_ms: int,
         coverage_end_ts_ms: int,
+        *,
+        prune_corrections: bool = False,
     ) -> None:
         """Replace materialized bars in [start_ts_ms, end_ts_ms] and coverage in one transaction."""
         with self._conn:
+            if prune_corrections:
+                self._conn.execute("BEGIN IMMEDIATE")
+                self._prune_replaced_corrections(
+                    cache_namespace, symbol, timeframe, start_ts_ms, end_ts_ms, bars,
+                )
             replace_bar_range(
                 self._conn,
                 cache_namespace,

@@ -69,7 +69,7 @@ def _window(
 def _set_route_provider(window: MainWindow, provider: DataProvider) -> None:
     route = window._selected_route
     replacement = DataRoute(
-        route.registry.aggregator(route.connection, provider),
+        route.registry.aggregator(route.connection, provider, window._provider_session.credential_store),
         route.connection,
         route.registry,
     )

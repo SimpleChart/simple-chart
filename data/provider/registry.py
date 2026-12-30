@@ -3,7 +3,8 @@ from __future__ import annotations
 import logging
 import pkgutil
 import re
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from importlib import import_module
 from itertools import chain, product
@@ -25,6 +26,7 @@ from data.provider.spec import (
     ConnectionTemplate,
     CredentialField,
     NamespaceSpec,
+    OlderHistorySource,
     OptionField,
     ProviderSpec,
 )
@@ -85,11 +87,31 @@ class ProviderRegistry:
         entry = self._namespaces.get(namespace)
         return namespace if entry is None else entry[1].label
 
-    def aggregator(self, connection: ProviderConnection, provider: DataProvider) -> Aggregator:
-        from data.aggregator import Aggregator
+    def aggregator(
+        self, connection: ProviderConnection, provider: DataProvider, store: CredentialStore,
+    ) -> Aggregator:
+        from data.aggregator import Aggregator, OlderSource
 
         spec, _ = self.connection_template(connection.connection_id)
-        return Aggregator(provider, spec.trading_hours)
+        older = spec.older_history
+        if older is None:
+            return Aggregator(provider, spec.trading_hours)
+
+        older_connection = self.build_connection(older.connection_id, dict(older.options))
+        older_spec, _ = self.connection_template(older.connection_id)
+
+        @contextmanager
+        def open_older() -> Iterator[Aggregator]:
+            older_provider = self.create_provider(older_connection, store)
+            try:
+                yield Aggregator(older_provider, older_spec.trading_hours)
+            finally:
+                older_provider.close()
+
+        return Aggregator(
+            provider, spec.trading_hours,
+            OlderSource(older_spec.serves_symbol, older_spec.trading_hours, open_older),
+        )
 
     def trading_hours_for_namespace(self, namespace: str, symbol: str) -> TradingHours | None:
         entry = self._namespaces.get(namespace)
@@ -246,6 +268,7 @@ def discover_providers(
 
     providers: dict[str, ProviderSpec] = {}
     connections: dict[str, tuple[ProviderSpec, ConnectionTemplate]] = {}
+    module_names: dict[str, str] = {}
     namespaces: set[str] = set()
     for source in all_modules:
         name = source if isinstance(source, str) else source.__name__
@@ -259,16 +282,24 @@ def discover_providers(
             ):
                 raise ValueError("Duplicate provider declaration.")
         except Exception:
-            notice = f"Plugin '{name}' could not be loaded and was skipped."
-            _LOGGER.warning("%s", notice)
-            if notify is not None:
-                notify(notice)
+            _notice_skipped(name, notify)
             continue
 
         providers[spec.name] = spec
+        module_names[spec.name] = name
         for template in spec.connections:
             connections[template.connection_id] = (spec, template)
         namespaces.update(namespace.namespace for namespace in spec.namespaces)
+
+    skipped = [
+        spec for spec in providers.values()
+        if spec.older_history is not None and not _valid_older_history(spec, spec.older_history, connections)
+    ]
+    for spec in skipped:
+        _notice_skipped(module_names[spec.name], notify)
+        del providers[spec.name]
+        for template in spec.connections:
+            del connections[template.connection_id]
 
     fallback = providers.get(FALLBACK_PROVIDER)
     if (
@@ -278,6 +309,38 @@ def discover_providers(
     ):
         raise ProviderConfigurationError("The fallback data provider is unavailable.")
     return ProviderRegistry(providers, connections)
+
+
+def _notice_skipped(name: str, notify: Callable[[str], None] | None) -> None:
+    notice = f"Plugin '{name}' could not be loaded and was skipped."
+    _LOGGER.warning("%s", notice)
+    if notify is not None:
+        notify(notice)
+
+
+def _valid_older_history(
+    spec: ProviderSpec,
+    older: OlderHistorySource,
+    connections: Mapping[str, tuple[ProviderSpec, ConnectionTemplate]],
+) -> bool:
+    if (
+        type(older) is not OlderHistorySource
+        or not _text(older.connection_id)
+        or Capability.BARS not in spec.capabilities
+    ):
+        return False
+    target = connections.get(older.connection_id)
+    if target is None:
+        return False
+    owner, template = target
+    fixed = dict(template.fixed_options)
+    return (
+        owner is not spec
+        and Capability.BARS in owner.capabilities
+        and owner.older_history is None
+        and _valid_options(older.options, {field.key: dict(field.choices) for field in owner.option_fields})
+        and all(key not in fixed or fixed[key] == value for key, value in older.options)
+    )
 
 
 def _text(value: object) -> bool:

@@ -27,6 +27,8 @@ Grouping strategy:
 """
 
 from collections.abc import Callable
+from contextlib import AbstractContextManager
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 
 from data.models import (
@@ -61,6 +63,13 @@ SYNTHESIS_BASES: dict[Timeframe, tuple[Timeframe, ...]] = {
 SYNTHESIZED_TIMEFRAMES: tuple[Timeframe, ...] = tuple(SYNTHESIS_BASES)
 
 
+@dataclass(frozen=True, slots=True)
+class OlderSource:
+    serves_symbol: Callable[[str], bool]
+    trading_hours: Callable[[str], TradingHours | None]
+    open: Callable[[], AbstractContextManager[Aggregator]]
+
+
 class Aggregator:
     """
     Wraps a DataProvider and transparently synthesizes non-native timeframes.
@@ -73,9 +82,22 @@ class Aggregator:
         self,
         provider: DataProvider,
         trading_hours: Callable[[str], TradingHours | None] = default_trading_hours,
+        older: OlderSource | None = None,
     ) -> None:
         self._provider = provider
         self.trading_hours = trading_hours
+        self._older = older
+
+    def older_source(
+        self, symbol: str, timeframe: Timeframe,
+    ) -> Callable[[], AbstractContextManager[Aggregator]] | None:
+        older = self._older
+        if older is None or not timeframe.is_intraday or not older.serves_symbol(symbol):
+            return None
+        hours = self.trading_hours(symbol)
+        if hours is not None and older.trading_hours(symbol) == hours:
+            return older.open
+        return None
 
     def series(self, symbol: str, timeframe: Timeframe, bars: list[Bar]) -> OHLCVSeries:
         return OHLCVSeries(symbol, timeframe, bars, self.trading_hours(symbol))

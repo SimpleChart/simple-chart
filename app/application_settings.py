@@ -486,6 +486,9 @@ class ApplicationSettingsDialog(QDialog):
         availability: ProviderAvailability,
     ) -> str:
         spec, _ = self._cache.registry.connection_template(connection.connection_id)
+        if spec.older_history is not None:
+            _, older_connection = self._cache.registry.connection_template(spec.older_history.connection_id)
+            return f"Uses {older_connection.display_name}"
         if not spec.requires_credentials:
             return "Not required"
         if not availability.available:

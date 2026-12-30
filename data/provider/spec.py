@@ -42,6 +42,12 @@ class NamespaceSpec:
     comparable: bool
 
 
+@dataclass(frozen=True, slots=True)
+class OlderHistorySource:
+    connection_id: str
+    options: tuple[tuple[str, str], ...] = ()
+
+
 class Capability(StrEnum):
     BARS = auto()
     SNAPSHOTS = auto()
@@ -77,6 +83,7 @@ class ProviderSpec:
     # Scope of the one-time split-only cache migration. None means all timeframes.
     legacy_dividend_adjusted_timeframes: tuple[Timeframe, ...] | None = ()
     trading_hours: Callable[[str], TradingHours | None] = default_trading_hours
+    older_history: OlderHistorySource | None = None
 
     @property
     def requires_credentials(self) -> bool:

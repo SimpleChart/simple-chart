@@ -14,7 +14,7 @@ HOW AVWAP ANCHORS WORK IN THIS SYSTEM
   5. The runtime calls compute() which resolves each anchor timestamp to
      a bar index and takes running sums of typical price x volume and of
      volume from that bar.
-  6. compute() returns one named array per anchor.
+  6. compute() returns one named array per drawable anchor.
   7. The chart layer draws each generic render series.
 
 The anchor timestamp is stored in UTC milliseconds (integer). It is calendar
@@ -30,8 +30,8 @@ MULTIPLE ANCHORS
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
 There is one AVWAPIndicator instance on the chart. It holds all anchors
-for the current symbol in its params["anchors"] list. Each anchor produces
-one plot series, keyed by stable anchor identity. Persisted anchors use
+for the current symbol in its params["anchors"] list. Each drawable anchor
+produces one plot series, keyed by stable anchor identity. Persisted anchors use
 "avwap_anchor_{anchor_id}" so the key does not change when an anchor is
 dragged to a new timestamp. Adding a new anchor appends to the list and
 triggers a recompute; removing one removes it from the list.
@@ -43,7 +43,7 @@ time proportional to the bars after the anchor, not to all loaded bars.
 """
 
 from dataclasses import replace
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 import numpy as np
@@ -66,6 +66,7 @@ from simplechart.api import (
     OHLCVSeries,
     SeriesRender,
     daily_bar_date,
+    intraday_session_dates,
     register_extension,
     register_store_handler,
     series_arrays,
@@ -88,7 +89,7 @@ _ANCHOR_GRAB_RADIUS_PX = 6.0
 _ANCHOR_GRAB_MIN_BARS = 0.75
 # Intraday charts draw anchors at most this many calendar days before their
 # newest bar: the app's initial intraday window. Older anchors would make an
-# intraday chart load years of bars; daily and weekly charts draw them.
+# intraday chart load years of bars.
 _MAX_INTRADAY_ANCHOR_DAYS = 600
 
 
@@ -112,8 +113,7 @@ class AVWAPIndicator(ChartExtension):
         return False
 
     def history_lookback_days(self, params: dict[str, Any]) -> int | None:
-        # Each anchor needs bars back to its own timestamp; anchors older than
-        # the loaded bars are omitted until history reaches them (render()).
+        # Each anchor requests its own history through render().
         return 0
 
     def compute(
@@ -121,8 +121,8 @@ class AVWAPIndicator(ChartExtension):
         series: OHLCVSeries,
         params: dict[str, Any],
     ) -> dict[str, np.ndarray]:
-        """Compute one AVWAP series per loaded anchor in params["anchors"]."""
-        loaded, _, _ = _partition_anchors(series, params)
+        """Compute one AVWAP series per drawable anchor in params["anchors"]."""
+        loaded, _, _, _ = _partition_anchors(series, params)
         return _compute_anchors(series, loaded)
 
     def render(
@@ -130,10 +130,13 @@ class AVWAPIndicator(ChartExtension):
         series: OHLCVSeries,
         params: dict[str, Any],
     ) -> ChartExtensionRender:
-        loaded, unloaded, too_far_back = _partition_anchors(series, params)
+        loaded, unloaded, too_far_back, before_oldest = _partition_anchors(series, params)
         result = _compute_anchors(series, loaded)
         render = ChartExtensionRender()
-        render.notice = _too_far_back_notice(too_far_back)
+        render.notice = " ".join(filter(None, (
+            _too_far_back_notice(too_far_back),
+            _before_oldest_bar_notice(before_oldest),
+        ))) or None
         if unloaded:
             render.pending_history_start_ms = max(
                 anchor.anchor_ts for anchor in unloaded
@@ -413,21 +416,26 @@ def _too_far_back_notice(anchors: list[AnchorRecord]) -> str | None:
     )
 
 
+def _before_oldest_bar_notice(anchors: list[AnchorRecord]) -> str | None:
+    if not anchors:
+        return None
+    if len(anchors) == 1:
+        subject = f"AVWAP {anchors[0].label} is"
+        pronoun = "it is"
+    else:
+        subject = f"{len(anchors)} AVWAPs are"
+        pronoun = "they are"
+    return f"{subject} anchored before the oldest bar available on this chart, so {pronoun} not shown."
+
+
 def _partition_anchors(
     series: OHLCVSeries,
     params: dict[str, Any],
-) -> tuple[list[AnchorRecord], list[AnchorRecord], list[AnchorRecord]]:
-    """
-    Partition anchors in a single pass into (loaded, unloaded, too_far_back).
-
-    Intraday charts omit anchors more than _MAX_INTRADAY_ANCHOR_DAYS before
-    the newest bar. While older history can still arrive, anchors older than
-    the first loaded bar are returned as unloaded so the chart loads back to
-    them.
-    """
+) -> tuple[list[AnchorRecord], list[AnchorRecord], list[AnchorRecord], list[AnchorRecord]]:
+    """Partition anchors into drawable, pending, beyond the age limit, and before available history."""
     anchors: list[AnchorRecord] = params.get("anchors", [])
     if not anchors:
-        return [], [], []
+        return [], [], [], []
 
     cutoff_ms: int | None = None
     if series.timeframe.is_intraday and series.bars:
@@ -444,18 +452,41 @@ def _partition_anchors(
         else:
             eligible.append(anchor)
 
-    if params.get("_history_complete", True) or not series.bars:
-        return eligible, [], too_far_back
+    if not series.bars:
+        return eligible, [], too_far_back, []
 
     first_ts_ms = int(series_arrays(series).timestamps_ms[0])
-    loaded: list[AnchorRecord] = []
-    unloaded: list[AnchorRecord] = []
+    if not params.get("_history_complete", True):
+        loaded = [anchor for anchor in eligible if anchor.anchor_ts >= first_ts_ms]
+        unloaded = [anchor for anchor in eligible if anchor.anchor_ts < first_ts_ms]
+        return loaded, unloaded, too_far_back, []
+
+    first_day = _first_available_day(series, first_ts_ms)
+    drawable: list[AnchorRecord] = []
+    before_oldest: list[AnchorRecord] = []
     for anchor in eligible:
-        if anchor.anchor_ts >= first_ts_ms:
-            loaded.append(anchor)
+        if (
+            anchor.anchor_ts < first_ts_ms
+            and daily_bar_date(_utc_from_ms(anchor.anchor_ts), series.hours) < first_day
+        ):
+            before_oldest.append(anchor)
         else:
-            unloaded.append(anchor)
-    return loaded, unloaded, too_far_back
+            drawable.append(anchor)
+    return drawable, [], too_far_back, before_oldest
+
+
+def _first_available_day(series: OHLCVSeries, first_ts_ms: int) -> date:
+    """
+    The earliest day whose anchors can start on the first bar: its trading day
+    on an intraday chart, or its week's Monday on daily and weekly charts,
+    where a weekly bar's stamp can precede a stock's first daily bar.
+    """
+    if series.timeframe.is_intraday:
+        session_dates = intraday_session_dates(np.array([first_ts_ms]), series.hours, [])
+        first_session: date = session_dates[0].item()
+        return first_session
+    first_day = daily_bar_date(series.bars[0].timestamp, series.hours)
+    return first_day - timedelta(days=first_day.weekday())
 
 
 def avwap_anchor_for_key(

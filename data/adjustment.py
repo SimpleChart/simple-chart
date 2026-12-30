@@ -55,6 +55,26 @@ _MIN_BASIS_SHIFT = 2e-4
 # a corporate action.
 _MAX_BASIS_RATIO = 50.0
 _MIN_CHANGED_BARS = 2
+# Two prices for the same bar on one adjustment basis differ by no more than
+# this. The smallest corporate action worth withholding history for is larger.
+SAME_BASIS_TOLERANCE = 0.005
+
+
+def history_join_agrees(cached: Sequence[Bar], fetched: Sequence[Bar]) -> bool:
+    """
+    Whether two sources price the same session on one basis, judged by the
+    median open and close ratio. False when they share no bars.
+    """
+    fetched_by_ms = {_ms(bar): bar for bar in fetched}
+    ratios: list[float] = []
+    for cached_bar in cached:
+        fetched_bar = fetched_by_ms.get(_ms(cached_bar))
+        if fetched_bar is not None and _has_positive_prices(cached_bar, fetched_bar):
+            ratios.extend((
+                fetched_bar.open / cached_bar.open,
+                fetched_bar.close / cached_bar.close,
+            ))
+    return bool(ratios) and abs(median(ratios) - 1.0) <= SAME_BASIS_TOLERANCE
 
 
 def detect_basis_change(

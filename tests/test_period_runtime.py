@@ -467,7 +467,7 @@ def test_paged_5m_keeps_all_waiting_instances_when_the_short_one_renders(
     provider = _GatedPagedProvider(recent_start)
     route = window._selected_route
     replacement = DataRoute(
-        route.registry.aggregator(route.connection, provider),
+        route.registry.aggregator(route.connection, provider, window._provider_session.credential_store),
         route.connection,
         route.registry,
     )

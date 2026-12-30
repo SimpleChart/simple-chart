@@ -276,3 +276,57 @@ def test_provider_probe_hides_an_unlabelled_secret(
         ("Connection Failed", "Could not activate Fake Source Work.\n\n"
          "Testing Fake Source Work failed. Details were logged."),
     ]
+
+
+def test_activate_combined_through_mainwindow_settings(
+    provider_window: ProviderWindow, qtbot: QtBot, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.provider_session import build_startup_routes
+    from data.provider.base import DataProvider
+    from providers.alpaca import implementation as alpaca
+
+    window = provider_window.window
+    session = window._provider_session
+
+    def check_connection(_provider: DataProvider) -> None:
+        pass
+
+    monkeypatch.setattr(yahoo.YFinanceProvider, "check_connection", check_connection)
+    assert window._cache.get_provider_connection("combined") is not None
+
+    def select_combined() -> None:
+        dialog = QApplication.activeModalWidget()
+        assert isinstance(dialog, ApplicationSettingsDialog)
+        try:
+            index = dialog._active_source.findData("combined")
+            assert index >= 0
+            dialog._active_source.setCurrentIndex(index)
+            dialog._active_source.activated.emit(index)
+            buttons = dialog.findChild(QDialogButtonBox)
+            assert buttons is not None
+            ok_button = buttons.button(QDialogButtonBox.StandardButton.Ok)
+            assert ok_button is not None
+            ok_button.click()
+        finally:
+            if dialog.isVisible():
+                dialog.reject()
+
+    settings_button = window.findChild(QToolButton, "applicationSettingsButton")
+    assert settings_button is not None
+    QTimer.singleShot(0, select_combined)
+    settings_button.click()
+    qtbot.waitUntil(lambda: not session.busy)
+    assert window._cache.get_active_provider_connection_id() == "combined"
+    route = session.route_for_symbol("SPY")
+    assert route.connection.connection_id == "combined"
+    for timeframe in (Timeframe.MIN5, Timeframe.MIN15, Timeframe.MIN30, Timeframe.MIN39, Timeframe.MIN65):
+        assert callable(route.aggregator.older_source("SPY", timeframe))
+
+    store = session.credential_store
+    store.put("alpaca-paper", ProviderCredentials({"api_key_id": "fixture-id", "api_secret": "fixture-secret"}))
+    alpaca_routes = build_startup_routes(
+        window._cache, "alpaca-paper", store, session.availability, window._provider_registry,
+    )
+    assert isinstance(alpaca_routes.selected.aggregator._provider, alpaca.AlpacaProvider)
+    for timeframe in Timeframe:
+        assert alpaca_routes.selected.aggregator.older_source("SPY", timeframe) is None

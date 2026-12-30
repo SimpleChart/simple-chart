@@ -75,7 +75,7 @@ class _MemoryCredentialStore:
         self.credentials.pop(connection_id, None)
 
 
-def test_cache_creates_three_fixed_connections_with_yahoo_active(
+def test_cache_creates_fixed_connections_with_yahoo_active(
     tmp_path: Path,
 ) -> None:
     with Cache(str(tmp_path / "test.db"), registry=startup_registry()) as cache:
@@ -85,6 +85,7 @@ def test_cache_creates_three_fixed_connections_with_yahoo_active(
             YFINANCE_CONNECTION_ID,
             ALPACA_PAPER_CONNECTION_ID,
             ALPACA_LIVE_CONNECTION_ID,
+            "combined",
         ]
         assert dict(connections[0].options).get("environment") is None
         assert dict(connections[0].options).get("feed") is None

@@ -43,6 +43,7 @@ from provider_support import startup_registry
 _AVAILABLE_PROVIDERS = {
     "yfinance": ProviderAvailability(True, None),
     "alpaca": ProviderAvailability(True, None),
+    "combined": ProviderAvailability(True, None),
 }
 
 
@@ -98,9 +99,9 @@ def test_application_settings_has_fixed_connections_and_ui_tabs(
         ]
         assert tabs.tabText(tabs.currentIndex()) == "UI"
         assert table is not None
-        assert table.rowCount() == 3
+        assert table.rowCount() == 4
         connection_names: list[str] = []
-        for row in range(3):
+        for row in range(table.rowCount()):
             item = table.item(row, 0)
             assert item is not None
             connection_names.append(item.text())
@@ -108,6 +109,7 @@ def test_application_settings_has_fixed_connections_and_ui_tabs(
             "Yahoo Finance",
             "Alpaca Paper",
             "Alpaca Live",
+            "Combined (Yahoo + Alpaca)",
         ]
         assert theme is not None
         assert theme.isEnabled()

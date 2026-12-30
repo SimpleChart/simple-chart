@@ -160,6 +160,11 @@ class HistoryUnavailableError(UserFacingError, RuntimeError):
         )
 
 
+class HistoryJoinError(UserFacingError, RuntimeError):
+    def __init__(self) -> None:
+        super().__init__("Older history was not added because its prices do not line up with the recent bars.")
+
+
 class UnsupportedCapabilityError(UserFacingError, RuntimeError):
     pass
 
@@ -179,6 +184,9 @@ class DataProvider:
     is shared concurrently across worker threads, so any mutable client or
     transport state must be thread-safe.
     """
+
+    def close(self) -> None:
+        """Release pooled connections. Called when a short-lived provider is finished."""
 
     def check_connection(self) -> None:
         raise UnsupportedCapabilityError("The provider does not support connection testing.")

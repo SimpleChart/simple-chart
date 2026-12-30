@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import numpy as np
@@ -7,6 +8,7 @@ import simplechart.extensions._series_arrays as series_arrays_module
 from data.models import Timeframe
 from indicators.avwap import AVWAPIndicator
 from indicators.avwap.models import AnchorRecord, avwap_anchor_key
+from providers.yahoo._trading_hours import trading_hours
 from simplechart.api import (
     Bar,
     ChartEvent,
@@ -18,13 +20,19 @@ from simplechart.api import (
 _FIRST = datetime(2026, 3, 2, 14, 30, tzinfo=UTC)
 
 
-def _series(count: int = 300, timeframe: Timeframe = Timeframe.MIN5, step: timedelta = timedelta(minutes=5)) -> OHLCVSeries:
+def _series(
+    count: int = 300,
+    timeframe: Timeframe = Timeframe.MIN5,
+    step: timedelta = timedelta(minutes=5),
+    *,
+    first: datetime = _FIRST,
+) -> OHLCVSeries:
     return OHLCVSeries(
         "XBI",
         timeframe,
         [
             Bar(
-                _FIRST + step * i,
+                first + step * i,
                 100.0 + (i % 7),
                 101.5 + (i % 7),
                 99.0 + (i % 5),
@@ -293,21 +301,112 @@ def test_an_intraday_anchor_beyond_the_span_is_hidden_with_a_notice() -> None:
 def test_an_intraday_anchor_within_the_span_waits_for_older_history() -> None:
     series = _series()
     within = _anchor(_ms(series.bars[-1].timestamp - timedelta(days=599)))
+    extension = AVWAPIndicator()
+    params = {"anchors": [within], "_history_complete": False}
 
-    render = AVWAPIndicator().render(
-        series, {"anchors": [within], "_history_complete": False},
-    )
+    render = extension.render(series, params)
 
+    assert extension.compute(series, params) == {}
     assert render.series == []
     assert render.pending_history_start_ms == within.anchor_ts
     assert render.notice is None
 
 
-def test_a_daily_anchor_far_back_is_still_drawn() -> None:
-    daily = _series(30, Timeframe.DAILY, timedelta(days=1))
-    far = _anchor(_ms(daily.bars[-1].timestamp - timedelta(days=2000)))
+@pytest.mark.parametrize(
+    ("anchor_times", "notice"),
+    [
+        ([_FIRST - timedelta(days=3)],
+         "AVWAP test is anchored before the oldest bar available on this chart, so it is not shown."),
+        ([_FIRST - timedelta(days=3), _FIRST - timedelta(days=4)],
+         "2 AVWAPs are anchored before the oldest bar available on this chart, so they are not shown."),
+    ],
+    ids=["one", "several"],
+)
+def test_intraday_anchors_before_the_first_trading_day_are_hidden(
+    anchor_times: list[datetime], notice: str,
+) -> None:
+    series = _series(10)
+    anchors = [_anchor(_ms(stamp), i) for i, stamp in enumerate(anchor_times, 1)]
+    near = _anchor(_ms(series.bars[1].timestamp), anchor_id=3)
+    params = {"anchors": [*anchors, near], "_history_complete": True}
+    extension = AVWAPIndicator()
 
-    render = AVWAPIndicator().render(daily, {"anchors": [far], "_history_complete": True})
+    render = extension.render(series, params)
 
-    assert [line.key for line in render.series] == [avwap_anchor_key(far)]
+    assert [line.key for line in render.series] == [avwap_anchor_key(near)]
+    assert list(extension.compute(series, params)) == [avwap_anchor_key(near)]
+    assert render.pending_history_start_ms is None
+    assert render.notice == notice
+
+
+@pytest.mark.parametrize(
+    ("timeframe", "step", "first", "stamp"),
+    [
+        (Timeframe.MIN5, timedelta(minutes=5), _FIRST, datetime(2026, 3, 2, tzinfo=UTC)),
+        (Timeframe.DAILY, timedelta(days=1), datetime(2026, 3, 4, 5, tzinfo=UTC),
+         datetime(2026, 3, 2, 5, tzinfo=UTC)),
+        (Timeframe.WEEKLY, timedelta(weeks=1), datetime(2026, 3, 2, 5, tzinfo=UTC),
+         datetime(2026, 3, 2, tzinfo=UTC)),
+    ],
+    ids=["daily-stamp-on-intraday", "listing-week-on-daily", "same-week-on-weekly"],
+)
+def test_anchor_before_the_first_bar_in_the_same_period_draws_from_it(
+    timeframe: Timeframe, step: timedelta, first: datetime, stamp: datetime,
+) -> None:
+    series = _series(3, timeframe, step, first=first)
+    anchor = _anchor(_ms(stamp))
+    params = {"anchors": [anchor], "_history_complete": True}
+    extension = AVWAPIndicator()
+
+    render = extension.render(series, params)
+
+    assert [line.key for line in render.series] == [avwap_anchor_key(anchor)]
+    expected = _reference_avwap(series, 0)
+    np.testing.assert_allclose(render.series[0].values, expected)
+    np.testing.assert_allclose(extension.compute(series, params)[avwap_anchor_key(anchor)], expected)
     assert render.notice is None
+
+
+@pytest.mark.parametrize("timeframe", [Timeframe.DAILY, Timeframe.WEEKLY])
+def test_anchor_before_the_first_week_is_hidden(timeframe: Timeframe) -> None:
+    step = timedelta(days=1 if timeframe == Timeframe.DAILY else 7)
+    series = _series(30, timeframe, step)
+    anchor = _anchor(_ms(_FIRST - timedelta(days=2000)))
+    params = {"anchors": [anchor], "_history_complete": True}
+    extension = AVWAPIndicator()
+
+    render = extension.render(series, params)
+
+    assert render.series == []
+    assert extension.compute(series, params) == {}
+    assert render.pending_history_start_ms is None
+    assert render.notice == (
+        "AVWAP test is anchored before the oldest bar available on this chart, so it is not shown."
+    )
+
+
+def test_futures_anchor_in_the_session_before_the_first_bar_is_hidden() -> None:
+    # Tuesday's session closes hours before Wednesday's opens on the same UTC date.
+    series = replace(
+        _series(10, first=datetime(2026, 3, 3, 23, tzinfo=UTC)), hours=trading_hours("ES=F"),
+    )
+    tuesday = _anchor(_ms(datetime(2026, 3, 3, 19, tzinfo=UTC)), anchor_id=1)
+    opening = _anchor(_ms(series.bars[0].timestamp), anchor_id=2)
+
+    render = AVWAPIndicator().render(series, {"anchors": [tuesday, opening], "_history_complete": True})
+
+    assert [line.key for line in render.series] == [avwap_anchor_key(opening)]
+
+
+def test_history_floor_and_intraday_span_notices_are_both_shown() -> None:
+    series = _series(10)
+    floor = _anchor(_ms(_FIRST - timedelta(days=3)), anchor_id=1)
+    far = _anchor(_ms(_FIRST - timedelta(days=601)), anchor_id=2)
+    params = {"anchors": [floor, far], "_history_complete": True}
+
+    render = AVWAPIndicator().render(series, params)
+
+    assert render.notice is not None
+    assert "anchored before the oldest bar available on this chart" in render.notice
+    assert "anchored more than 600 days back, so it shows only on daily and weekly charts." in render.notice
+    assert render.series == []

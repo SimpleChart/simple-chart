@@ -333,6 +333,18 @@ class AlpacaProvider(DataProvider):
         self._idle_clients: list[_MarketDataClient] = []
         self._pool_generation = 0
 
+    def close(self) -> None:
+        with self._pool_lock:
+            to_close = self._drain_idle_clients_locked()
+        for client in to_close:
+            _close_client_session(client)
+
+    def _drain_idle_clients_locked(self) -> list[_MarketDataClient]:
+        clients = self._idle_clients
+        self._idle_clients = []
+        self._pool_generation += 1
+        return clients
+
     @contextmanager
     def _borrow_client(self) -> Iterator[_MarketDataClient]:
         if self._injected_client is not None:
@@ -360,9 +372,7 @@ class AlpacaProvider(DataProvider):
                 if flush:
                     to_close.append(client)
                     if generation == self._pool_generation:
-                        to_close.extend(self._idle_clients)
-                        self._idle_clients.clear()
-                        self._pool_generation += 1
+                        to_close.extend(self._drain_idle_clients_locked())
                 elif (
                     keep
                     and generation == self._pool_generation

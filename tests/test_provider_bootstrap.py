@@ -29,7 +29,7 @@ from data.provider.registry import ProviderRegistry
 assert logging.Logger.callHandlers.__module__ == "simplechart.output_safety"
 assert not Path(__main__.db_path).parent.exists()
 registry = __main__.discovered_registry
-assert set(registry.providers) == {"alpaca", "yfinance"}
+assert set(registry.providers) == {"alpaca", "combined", "yfinance"}
 try:
     registry.providers["plugin"] = registry.providers["yfinance"]
 except TypeError:
@@ -106,7 +106,7 @@ main()
 def test_discovery_finds_provider_declarations_in_packages(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    assert set(discover_providers("providers").providers) == {"alpaca", "yfinance"}
+    assert set(discover_providers("providers").providers) == {"alpaca", "combined", "yfinance"}
 
     package = tmp_path / "fixture_sources"
     package.mkdir()

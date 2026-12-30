@@ -1158,6 +1158,7 @@ class MainWindow(QMainWindow):
         )
         hides_older_intraday = any(
             route.aggregator.earliest_history_start(timeframe, now) is not None
+            and route.aggregator.older_source(symbol, timeframe) is None
             for timeframe in history_starts
             if timeframe.is_intraday
         )

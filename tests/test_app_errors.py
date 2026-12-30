@@ -254,7 +254,7 @@ def test_unregistered_provider_guidance_is_shown() -> None:
     )
 
     assert _create_provider_message(connection) == (
-        "Provider 'not-registered' is not available. Available: alpaca, yfinance"
+        "Provider 'not-registered' is not available. Available: alpaca, combined, yfinance"
     )
 
 

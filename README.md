@@ -183,6 +183,12 @@ also resolved through Yahoo Finance, stored in the provider-neutral SQLite
 reference table, and refreshed automatically after 30 days. A failed refresh
 keeps the last known name and is retried later.
 
+Combined (Yahoo + Alpaca) uses Yahoo Finance for the chart and live updates
+and uses your Alpaca Paper keys to load older intraday bars for US stocks.
+If Alpaca is unavailable, the Yahoo chart keeps updating and a notice
+explains why older bars could not be loaded. Choose Combined in Settings or
+launch with `simplechart --provider combined`.
+
 ## Optional Linux Launcher
 
 Running from a terminal after `pip install -e .` is enough to use the app.

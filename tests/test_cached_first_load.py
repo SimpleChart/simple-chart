@@ -31,6 +31,7 @@ from data.adjustment import BasisChange, BasisChangeChoice
 from data.aggregator import Aggregator
 from data.cache import Cache
 from data.models import Bar, BarCorrection, OHLCVSeries, Timeframe
+from data.provider.credentials import UnavailableCredentialStore
 from data.provider.registry import FALLBACK_PROVIDER as YFINANCE_CONNECTION_ID
 from data.trading_hours import US_EQUITY
 from provider_support import startup_registry
@@ -143,7 +144,7 @@ def test_not_eligible_cases_emit_no_cached_ready(tmp_path: Path) -> None:
     registry = startup_registry()
     conn = registry.build_connection(YFINANCE_CONNECTION_ID)
     source = _AdjustedSource(_YAHOO_LIMIT)
-    aggregator = registry.aggregator(conn, source)
+    aggregator = registry.aggregator(conn, source, UnavailableCredentialStore("test"))
     now = _NOW
     end_5m = history_policy.history_end(Timeframe.MIN5, aggregator, now)
     start_5m = history_policy.history_start(Timeframe.MIN5, aggregator, end_5m, US_EQUITY)
